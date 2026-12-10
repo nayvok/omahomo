@@ -620,8 +620,10 @@ def set_mode(mode):
 
 
 def select(name):
-    name = str(name or "").strip()
-    if not name:
+    # Provider node names may carry a meaningful leading or trailing space
+    # ("🇬🇧 Великобритания "). Keep the exact name; only reject an empty one.
+    name = str(name or "")
+    if not name.strip():
         raise CommandFailure("empty node name")
     st = _load()
     if manager.controller_up():
@@ -635,6 +637,25 @@ def select(name):
     st.setdefault("meta", {})["exit_ip"] = ""
     st["meta"]["exit_ip_at"] = 0
     _clear(st)
+    state.save(st)
+    return _status(st)
+
+
+def restore_selection():
+    """Put the user's saved node back after the core or the session restarts.
+
+    ``select`` already persists ``last_node``; this reapplies it when mihomo
+    comes up on its own (for example the systemd service reconnecting before
+    the panel is opened) and the core is sitting on AUTO or on another node.
+    Missing nodes fall back to AUTO inside :func:`_select_existing`.
+    """
+    st = _load()
+    if not _runtime(st).get("enabled"):
+        return _status(st)
+    api_obj = manager.api()
+    if not api_obj.is_up():
+        return _status(st)
+    _select_existing(st, api_obj)
     state.save(st)
     return _status(st)
 

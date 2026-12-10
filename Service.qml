@@ -41,6 +41,7 @@ Item {
   property bool refreshPending: false
   property bool autoconnectTried: false
   property bool autoconnectRunning: false
+  property bool selectionRestored: false
 
   readonly property bool installed: !!core.installed
   readonly property bool running: !!core.running
@@ -132,6 +133,7 @@ Item {
     if (value.indexOf("the system proxy needs SOCKS5") !== -1) return t("vpn.captureLocked", "Turn off the system proxy first — it relies on SOCKS5")
     if (value.indexOf("no profiles configured") !== -1) return t("vpn.noProfiles", "No profiles")
     if (value.indexOf("unknown capture layer") !== -1) return t("vpn.actionFailed", "Action failed")
+    if (value.indexOf("unknown node") !== -1) return t("vpn.nodeUnknown", "Server not found")
     return value
   }
 
@@ -193,6 +195,13 @@ Item {
       if (root.settingsState.connect_on_login === true && !root.connected && root.hasProfiles) {
         Qt.callLater(function() { root.startAutoconnect() })
       }
+    }
+    if (!root.selectionRestored) {
+      var wantedNode = String(root.settingsState.last_node || "")
+      var needsRestore = root.connected && wantedNode !== "" && wantedNode !== "AUTO"
+        && String(root.connection.selected || "") !== wantedNode
+      if (!needsRestore) root.selectionRestored = true
+      else if (root.startAction(["restore-selection"], "", "select")) root.selectionRestored = true
     }
     return true
   }

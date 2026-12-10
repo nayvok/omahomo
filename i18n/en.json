@@ -165,5 +165,6 @@
   "vpn.actionTimeout": "The action timed out. Try again.",
   "vpn.onLogin": "At system login",
   "vpn.connectAutomatically": "Connect automatically",
-  "vpn.routingAddByLink": "Add by link"
+  "vpn.routingAddByLink": "Add by link",
+  "vpn.nodeUnknown": "Server not found"
 }

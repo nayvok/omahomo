@@ -71,6 +71,7 @@ def main(argv=None):
 
     select = sub.add_parser("select")
     select.add_argument("name")
+    sub.add_parser("restore-selection")
 
     profile = sub.add_parser("profile")
     profile_sub = profile.add_subparsers(dest="profile_command")
@@ -164,6 +165,8 @@ def main(argv=None):
                 return 2
         elif args.command == "select":
             result = commands.select(args.name)
+        elif args.command == "restore-selection":
+            result = commands.restore_selection()
         elif args.command == "test":
             result = commands.test_all()
         elif args.command == "exit-ip":

@@ -167,5 +167,6 @@
   "vpn.actionTimeout": "Действие зависло. Попробуй ещё раз.",
   "vpn.onLogin": "При входе в систему",
   "vpn.connectAutomatically": "Подключаться автоматически",
-  "vpn.routingAddByLink": "Добавить по ссылке"
+  "vpn.routingAddByLink": "Добавить по ссылке",
+  "vpn.nodeUnknown": "Сервер не найден"
 }

@@ -203,6 +203,53 @@ class ManualProfileTests(IsolatedCase):
             commands.profile_add_links("nope")
 
 
+class SelectionTests(IsolatedCase):
+    def test_select_keeps_trailing_space_in_node_name(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        self.write_state(modern_state())
+        name = "🇬🇧 Великобритания "
+        env.manager.node_names.return_value = [name, "🇵🇱 Польша"]
+        env.manager.current_node.return_value = (name, "")
+
+        result = commands.select(name)
+
+        self.assertEqual(result["connection"]["selected"], name)
+        self.assertEqual(result["connection"]["selected_kind"], "node")
+        self.assertIn(("select", name), env.calls)
+        self.assertEqual(state.load()["settings"]["last_node"], name)
+
+    def test_restore_selection_reapplies_saved_node(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        data = modern_state(enabled=True)
+        data["settings"]["last_node"] = "Beta"
+        data["runtime"]["selected"] = "AUTO"
+        self.write_state(data)
+        env.manager.node_names.return_value = ["Alpha", "Beta"]
+        env.manager.current_node.return_value = ("AUTO", "")
+
+        commands.restore_selection()
+
+        self.assertIn(("select", "Beta"), env.calls)
+        saved = state.load()
+        self.assertEqual(saved["settings"]["last_node"], "Beta")
+        self.assertEqual(saved["runtime"]["selected"], "Beta")
+
+    def test_restore_selection_falls_back_when_node_is_gone(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        data = modern_state(enabled=True)
+        data["settings"]["last_node"] = "Gone"
+        self.write_state(data)
+        env.manager.node_names.return_value = ["Alpha", "Beta"]
+
+        commands.restore_selection()
+
+        self.assertIn(("select", "AUTO"), env.calls)
+        self.assertEqual(state.load()["settings"]["last_node"], "AUTO")
+
+
 class ConfigRenderingTests(IsolatedCase):
     def test_build_from_proxies_and_idle(self):
         text = config.build_from_proxies("proxies:\n  - name: One\n    type: vless\n", "s", "/tmp/sock")
