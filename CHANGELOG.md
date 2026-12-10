@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.2
+
+- README rewritten around what the plugin does, with install, first-run,
+  routing, login, keyboard, IPC, privacy, security and troubleshooting sections.
+- English screenshots throughout, matching the marketplace preview.
+- Removed the internal marketplace draft, redundant screenshots and dead QML,
+  model and helper code.
+
 ## 1.2.1
 
 - New English marketplace preview with the headline, feature list and the

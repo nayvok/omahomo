@@ -40,7 +40,6 @@
   "vpn.refreshHint": "Download the subscription again",
   "vpn.refreshNow": "Refresh now",
   "vpn.expires": "until %1",
-  "vpn.expiryUnknown": "no expiry",
   "vpn.addSubscription": "Add subscription",
   "vpn.subscriptionHint": "Clash/Mihomo link",
   "vpn.remove": "Remove",

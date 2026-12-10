@@ -42,7 +42,6 @@
   "vpn.refreshHint": "Скачать подписку заново",
   "vpn.refreshNow": "Обновить",
   "vpn.expires": "до %1",
-  "vpn.expiryUnknown": "срок не указан",
   "vpn.addSubscription": "Добавить подписку",
   "vpn.subscriptionHint": "Ссылка Clash/Mihomo",
   "vpn.remove": "Удалить",

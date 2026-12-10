@@ -345,11 +345,6 @@ def test_all():
     return node_delays()
 
 
-def flush_dns():
-    run(["resolvectl", "flush-caches"], timeout=5)
-    run(["systemd-resolve", "--flush-caches"], timeout=5)
-
-
 def exit_ip(port, use_proxy=True):
     argv = ["curl", "-fsS", "--max-time", "8"]
     if use_proxy:

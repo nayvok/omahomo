@@ -6,9 +6,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import paths
 from .config import detect_format, proxy_names, validate_proxy_names
-from .util import atomic_write, decode_b64_text, now_ts, parse_userinfo
+from .util import decode_b64_text, now_ts, parse_userinfo
 
 MAX_BODY = 8 * 1024 * 1024
 USER_AGENT = "mihomo/1.19.34"
@@ -121,8 +120,3 @@ def metadata(headers, body):
         "sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
         "fetched_at": now_ts(),
     }
-
-
-def store(body):
-    paths.ensure_dirs()
-    atomic_write(paths.source_file(), body, 0o600)

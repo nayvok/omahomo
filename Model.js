@@ -31,14 +31,6 @@ function formatDelay(delay, fmt) {
   return value > 0 ? f(value) + " ms" : "—"
 }
 
-function formatGiB(value, fmt) {
-  var f = typeof fmt === "function" ? fmt : function(v, d) { return d === undefined ? String(v) : Number(v).toFixed(d) }
-  var number = Number(value)
-  if (!isFinite(number) || number <= 0) return ""
-  if (number < 1024 ** 3) return f(number / (1024 ** 2), 1) + " MiB"
-  return f(number / (1024 ** 3), number >= 10 * 1024 ** 3 ? 0 : 1) + " GiB"
-}
-
 function formatBytes(value, fmt) {
   var f = typeof fmt === "function" ? fmt : function(v, d) { return d === undefined ? String(v) : Number(v).toFixed(d) }
   var number = Number(value)
@@ -53,35 +45,6 @@ function formatBytes(value, fmt) {
 function usedTraffic(userinfo) {
   var info = userinfo || {}
   return intValue(info.upload, 0) + intValue(info.download, 0)
-}
-
-function subscriptionLine(sub, tr, fmt, locale) {
-  var t = typeof tr === "function" ? tr : function(key, english) { return english }
-  if (!sub) return ""
-  var parts = []
-  parts.push(String(sub.provider || "VPN"))
-  if (sub.node_count) parts.push(String(sub.node_count))
-  var info = sub.userinfo || {}
-  var used = usedTraffic(info)
-  var total = intValue(info.total, 0)
-  if (used > 0 && total > 0) parts.push(formatBytes(used, fmt) + " / " + formatBytes(total, fmt))
-  return parts.join(" · ")
-}
-
-function expiryLine(sub, tr, locale) {
-  var t = typeof tr === "function" ? tr : function(key, english) { return english }
-  if (!sub) return ""
-  var info = sub.userinfo || {}
-  var expire = intValue(info.expire, 0)
-  if (expire <= 0) return t("vpn.expiryUnknown", "no expiry")
-  var date = new Date(expire * 1000)
-  return t("vpn.expires", "until %1").replace("%1", String(Qt.formatDate(date, "dd.MM.yyyy")))
-}
-
-function formatUpdated(timestamp, locale) {
-  var value = intValue(timestamp, 0)
-  if (value <= 0) return ""
-  return String(Qt.formatDateTime(new Date(value * 1000), "dd.MM.yyyy HH:mm"))
 }
 
 function captureLabel(mode, tr) {
@@ -202,12 +165,8 @@ if (typeof module !== "undefined") {
     filterNodes: filterNodes,
     nodeIndex: nodeIndex,
     formatDelay: formatDelay,
-    formatGiB: formatGiB,
     formatBytes: formatBytes,
     usedTraffic: usedTraffic,
-    subscriptionLine: subscriptionLine,
-    expiryLine: expiryLine,
-    formatUpdated: formatUpdated,
     captureLabel: captureLabel,
     layersOf: layersOf,
     captureSummary: captureSummary,

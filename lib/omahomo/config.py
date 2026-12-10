@@ -452,16 +452,6 @@ def commit_idle(secret, socket_path, mihomo_bin, target=None):
     return target
 
 
-def commit_from_proxies(proxies, secret, socket_path, mihomo_bin, target=None, routing_plan=None):
-    target = Path(target or paths.config_file())
-    atomic_write(paths.check_file(), build_check_from_proxies(proxies, secret, socket_path, routing_plan=routing_plan), 0o600)
-    ok, output = validate(mihomo_bin, paths.check_file())
-    if not ok:
-        raise ValueError("mihomo rejected the generated config: %s" % tail(output, lines=6))
-    atomic_write(target, build_from_proxies(proxies, secret, socket_path, routing_plan=routing_plan), 0o600)
-    return target
-
-
 def build_check_from_proxies(proxies, secret, socket_path, routing_plan=None):
     text = build_from_proxies(proxies, secret, socket_path, mixed_port=0, routing_plan=routing_plan)
     blocks = split_blocks(text)

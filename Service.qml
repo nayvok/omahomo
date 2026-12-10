@@ -31,13 +31,11 @@ Item {
   property int errorAt: 0
   property var doctorResult: null
   property var lastSummary: null
-  property string lastSummaryAction: ""
 
   property bool busy: false
   property bool testing: false
   property string actionName: ""
   property bool subscribing: false
-  property string pendingCapture: ""
   property bool refreshPending: false
   property bool autoconnectTried: false
   property bool autoconnectRunning: false
@@ -56,7 +54,6 @@ Item {
     if (value && typeof value === "object") return layersFrom(value)
     return layersForMode(String(settingsState.mode || "socks"))
   }
-  readonly property string capture: pendingCapture !== "" ? pendingCapture : primaryOf(captureLayers)
   readonly property string mode: String(connection.mode || "rule")
   readonly property int port: intValue(connection.port, intValue(settingsState.port, 7890))
   readonly property bool tunReady: !!core.tun_caps
@@ -78,15 +75,6 @@ Item {
   }
   readonly property string errorText: localizedError(lastError)
   readonly property int nodeCount: profile ? intValue(profile.node_count, nodes.length) : nodes.length
-  readonly property string statusTitle: {
-    if (!statusReady) return root.t("vpn.checking")
-    if (!installed) return root.t("vpn.coreMissing")
-    if (lastError !== "") return root.t("vpn.error")
-    if (busy) return root.t("vpn.working")
-    if (!profile) return root.t("vpn.noProfiles", "No profiles")
-    if (connected) return selectedKind === "auto" && autoNow !== "" ? autoNow : (selected === "AUTO" ? root.t("vpn.auto") : selected)
-    return root.t("vpn.disconnected")
-  }
   readonly property string tooltip: {
     if (!statusReady) return root.t("vpn.checking")
     if (!installed) return root.t("vpn.coreMissing")
@@ -401,7 +389,6 @@ Item {
       root.busy = false
       root.testing = false
       root.subscribing = false
-      root.pendingCapture = ""
       root.pendingLayer = ""
       root.actionName = ""
       root.lastError = root.t("vpn.actionTimeout", "The action timed out. Try again")
@@ -431,7 +418,6 @@ Item {
       if (payload && typeof payload === "object") {
         if (payload.summary && typeof payload.summary === "object") {
           root.lastSummary = payload.summary
-          root.lastSummaryAction = root.actionName
         }
         if (payload.ok === false) {
           // Another bar instance winning the shared helper lock is transient;
@@ -454,7 +440,6 @@ Item {
       root.busy = false
       root.testing = false
       root.subscribing = false
-      root.pendingCapture = ""
       root.pendingLayer = ""
       root.actionName = ""
       if (applied) root.maybeScheduleReconcile()
@@ -481,19 +466,6 @@ Item {
     return connect()
   }
 
-  function setCapture(value) {
-    if (busy || (value !== "socks" && value !== "system" && value !== "tun")) return false
-    if (value === "tun" && !tunReady) {
-      lastError = t("vpn.tunNotReady", "TUN access is not configured")
-      return false
-    }
-    pendingCapture = value
-    var layers = value === "system" ? "socks,system" : (value === "tun" ? "socks,tun" : "socks")
-    var started = startAction(["capture", "set", layers], "", "capture")
-    if (!started) pendingCapture = ""
-    return started
-  }
-
   function toggleCapture(layer) {
     if (busy || String(layer) === "") return false
     if (layer === "tun" && !tunReady) {
@@ -516,10 +488,6 @@ Item {
   function testAll() {
     if (busy || !running) return false
     return startAction(["test"], "", "test")
-  }
-
-  function setSubscription(url) {
-    return addSubscription(url)
   }
 
   function addSubscription(url) {
@@ -586,19 +554,9 @@ Item {
     return startAction(["profile", "remove-node", String(profileId), String(node)], "", "profile")
   }
 
-  function refreshSubscription() {
-    if (busy || !profile) return false
-    return refreshProfile(profile.id)
-  }
-
   function setSetting(key, value) {
     if (busy) return false
     return startAction(["setting", "set", String(key), String(value)], "", "setting")
-  }
-
-  function removeSubscription() {
-    if (busy || !profile || profile.kind !== "subscription") return false
-    return removeProfile(profile.id)
   }
 
   function dismissError() {

@@ -1,7 +1,6 @@
 import base64
 import json
 import os
-import re
 import subprocess
 import tempfile
 import time
@@ -130,18 +129,6 @@ def parse_userinfo(raw: str) -> dict:
             except ValueError:
                 pass
     return result
-
-
-def format_gib(value) -> str:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return ""
-    return "%.2f" % (number / (1024.0 ** 3))
-
-
-def safe_username(name: str) -> str:
-    return name if re.match(r"^[a-z_][a-z0-9_-]*$", name or "") else ""
 
 
 def tail(text: str, lines: int = 8, width: int = 400) -> str:
