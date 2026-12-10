@@ -4,68 +4,15 @@ import re
 import tempfile
 from pathlib import Path
 
-from . import paths
+from . import paths, routing
 from .util import atomic_write, run, tail
 
 TOP_KEY = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*):(.*)$")
 
-# Rule data is maintained by the RoscomVPN routing project and consumed as
-# mihomo MRS sets. The generated policy is the DEFAULT RoscomVPN model:
-# RU/BY and private destinations direct, blocked services rejected, everything
-# else through the selected proxy.
-RULE_PROVIDERS = {
-    "private-domains": ("domain", "geosite", "private", 2592000),
-    "category-ru": ("domain", "geosite", "category-ru", 86400),
-    "whitelist": ("domain", "geosite", "whitelist", 86400),
-    "microsoft": ("domain", "geosite", "microsoft", 86400),
-    "apple": ("domain", "geosite", "apple", 86400),
-    "google-play": ("domain", "geosite", "google-play", 86400),
-    "epicgames": ("domain", "geosite", "epicgames", 86400),
-    "origin": ("domain", "geosite", "origin", 86400),
-    "riot": ("domain", "geosite", "riot", 86400),
-    "escapefromtarkov": ("domain", "geosite", "escapefromtarkov", 86400),
-    "steam": ("domain", "geosite", "steam", 86400),
-    "twitch": ("domain", "geosite", "twitch", 86400),
-    "pinterest": ("domain", "geosite", "pinterest", 86400),
-    "faceit": ("domain", "geosite", "faceit", 86400),
-    "github": ("domain", "geosite", "github", 86400),
-    "twitch-ads": ("domain", "geosite", "twitch-ads", 86400),
-    "youtube": ("domain", "geosite", "youtube", 86400),
-    "telegram": ("domain", "geosite", "telegram", 86400),
-    "win-spy": ("domain", "geosite", "win-spy", 86400),
-    "torrent-domains": ("domain", "geosite", "torrent", 86400),
-    "category-ads": ("domain", "geosite", "category-ads", 2592000),
-    "private-ips": ("ipcidr", "geoip", "private", 2592000),
-    "direct-ips": ("ipcidr", "geoip", "direct", 86400),
-}
-
-RULES = [
-    "RULE-SET,private-ips,DIRECT,no-resolve",
-    "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT-DROP",
-    "RULE-SET,private-domains,DIRECT",
-    "RULE-SET,category-ads,REJECT-DROP",
-    "RULE-SET,win-spy,REJECT-DROP",
-    "RULE-SET,torrent-domains,DIRECT",
-    "RULE-SET,google-play,PROXY",
-    "RULE-SET,twitch-ads,PROXY",
-    "RULE-SET,youtube,PROXY",
-    "RULE-SET,telegram,PROXY",
-    "RULE-SET,github,PROXY",
-    "RULE-SET,epicgames,DIRECT",
-    "RULE-SET,origin,DIRECT",
-    "RULE-SET,riot,DIRECT",
-    "RULE-SET,escapefromtarkov,DIRECT",
-    "RULE-SET,steam,DIRECT",
-    "RULE-SET,faceit,DIRECT",
-    "RULE-SET,twitch,DIRECT",
-    "RULE-SET,microsoft,DIRECT",
-    "RULE-SET,apple,DIRECT",
-    "RULE-SET,pinterest,DIRECT",
-    "RULE-SET,category-ru,DIRECT",
-    "RULE-SET,whitelist,DIRECT",
-    "RULE-SET,direct-ips,DIRECT",
-    "MATCH,PROXY",
-]
+# Built-in routing rules live in routing.py so the UI, the importer and the
+# renderer share one source of truth.
+RULE_PROVIDERS = routing.BUILTIN_PROVIDERS
+RULES = routing.BUILTIN_RULES
 
 ROUTE_EXCLUDE = [
     "10.0.0.0/8",
@@ -150,12 +97,6 @@ def _quote(value):
     return json.dumps(str(value), ensure_ascii=False)
 
 
-def _provider_url(kind, name):
-    if kind == "geosite":
-        return "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/mihomo/%s.mrs" % name
-    return "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geoip/release/mihomo/%s.mrs" % name
-
-
 def _proxy_names_block(block):
     names = []
     for line in str(block or "").splitlines():
@@ -165,8 +106,107 @@ def _proxy_names_block(block):
     return names
 
 
-def build_from_proxies(proxies, secret, socket_path, mixed_port=0):
-    """Render a full mihomo profile around an existing ``proxies:`` block."""
+def _dns_block(overrides):
+    overrides = overrides if isinstance(overrides, dict) else {}
+
+    def values(key, fallback):
+        raw = overrides.get(key)
+        if not isinstance(raw, (list, tuple)) or not raw:
+            return list(fallback)
+        result = []
+        for item in raw[:8]:
+            text = str(item or "").strip()
+            if text and "\n" not in text and "\r" not in text:
+                result.append(text)
+        return result or list(fallback)
+
+    default_ns = values("default-nameserver", ["77.88.8.8", "8.8.8.8"])
+    direct_ns = values("direct-nameserver", ["https://77.88.8.8/dns-query"])
+    remote_ns = values("nameserver", ["https://8.8.8.8/dns-query#PROXY"])
+    lines = [
+        "dns:\n",
+        "  enable: true\n",
+        "  ipv6: false\n",
+        "  enhanced-mode: fake-ip\n",
+        "  fake-ip-range: 198.18.0.1/16\n",
+        "  use-hosts: true\n",
+        "  fake-ip-filter:\n",
+        "    - rule-set:private-domains\n",
+        "    - \"*.lan\"\n",
+        "    - \"*.local\"\n",
+        "    - \"*.msftconnecttest.com\"\n",
+        "    - \"*.msftncsi.com\"\n",
+        "  default-nameserver:\n",
+    ]
+    lines.extend("    - %s\n" % item for item in default_ns)
+    lines.append("  proxy-server-nameserver:\n")
+    lines.extend(["    - 77.88.8.8\n", "    - 1.1.1.1\n"])
+    lines.append("  direct-nameserver:\n")
+    lines.extend("    - %s\n" % item for item in direct_ns)
+    lines.append("  nameserver:\n")
+    lines.extend("    - %s\n" % item for item in remote_ns)
+    hosts = overrides.get("hosts")
+    if isinstance(hosts, dict) and hosts:
+        lines.append("  hosts:\n")
+        for key, value in list(hosts.items())[:512]:
+            lines.append("    %s: %s\n" % (_quote(key), _quote(value)))
+    return "".join(lines)
+
+
+def _providers_block(providers):
+    rows = []
+    for item in providers or []:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("key") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key):
+            continue
+        behavior = str(item.get("behavior") or "").strip()
+        if behavior not in ("domain", "ipcidr"):
+            continue
+        url = str(item.get("url") or "").strip()
+        if not url.startswith(("http://", "https://")) or "\n" in url or "\r" in url:
+            continue
+        try:
+            interval = max(3600, min(2592000, int(item.get("interval") or 86400)))
+        except (TypeError, ValueError):
+            interval = 86400
+        rows.append(
+            "  %s:\n"
+            "    type: http\n"
+            "    behavior: %s\n"
+            "    format: mrs\n"
+            "    url: %s\n"
+            "    path: ./ruleset/%s.mrs\n"
+            "    proxy: PROXY\n"
+            "    interval: %d\n" % (key, behavior, _quote(url), key, interval)
+        )
+    if not rows:
+        return ""
+    return "rule-providers:\n" + "".join(rows)
+
+
+def _rules_block(rules):
+    rows = []
+    for rule in rules or []:
+        text = str(rule or "").strip()
+        if not text or "\n" in text or "\r" in text or len(text) > 400:
+            continue
+        rows.append("  - %s\n" % text)
+        if len(rows) >= 5000:
+            break
+    if not rows:
+        rows = ["  - MATCH,DIRECT\n"]
+    return "rules:\n" + "".join(rows)
+
+
+def build_from_proxies(proxies, secret, socket_path, mixed_port=0, routing_plan=None):
+    """Render a full mihomo profile around an existing ``proxies:`` block.
+
+    ``routing_plan`` comes from :mod:`omahomo.routing`; the built-in RoscomVPN
+    policy is used when it is omitted so existing callers keep their behaviour.
+    """
+    plan = routing_plan or routing.builtin_plan()
     proxies = str(proxies or "").strip("\n")
     if not proxies:
         raise ValueError("profile has no proxies")
@@ -211,30 +251,7 @@ def build_from_proxies(proxies, secret, socket_path, mixed_port=0):
         + "".join("    - %s\n" % item for item in ROUTE_EXCLUDE)
     )
 
-    chunks.append(
-        "dns:\n"
-        "  enable: true\n"
-        "  ipv6: false\n"
-        "  enhanced-mode: fake-ip\n"
-        "  fake-ip-range: 198.18.0.1/16\n"
-        "  use-hosts: true\n"
-        "  fake-ip-filter:\n"
-        "    - rule-set:private-domains\n"
-        "    - \"*.lan\"\n"
-        "    - \"*.local\"\n"
-        "    - \"*.msftconnecttest.com\"\n"
-        "    - \"*.msftncsi.com\"\n"
-        "  default-nameserver:\n"
-        "    - 77.88.8.8\n"
-        "    - 8.8.8.8\n"
-        "  proxy-server-nameserver:\n"
-        "    - 77.88.8.8\n"
-        "    - 1.1.1.1\n"
-        "  direct-nameserver:\n"
-        "    - https://77.88.8.8/dns-query\n"
-        "  nameserver:\n"
-        "    - https://8.8.8.8/dns-query#PROXY\n"
-    )
+    chunks.append(_dns_block(plan.get("dns") or {}))
 
     chunks.append(
         "sniffer:\n"
@@ -269,30 +286,15 @@ def build_from_proxies(proxies, secret, socket_path, mixed_port=0):
         "    tolerance: 50\n"
     )
 
-    chunks.append("rule-providers:\n")
-    for key, (behavior, kind, name, interval) in RULE_PROVIDERS.items():
-        chunks.append(
-            "  %s:\n"
-            "    type: http\n"
-            "    behavior: %s\n"
-            "    format: mrs\n"
-            "    url: %s\n"
-            "    path: ./ruleset/%s.mrs\n"
-            "    proxy: PROXY\n"
-            "    interval: %d\n"
-            % (key, behavior, _provider_url(kind, name), key, interval)
-        )
-
-    chunks.append("rules:\n")
-    for rule in RULES:
-        chunks.append("  - %s\n" % rule)
+    chunks.append(_providers_block(plan.get("providers") or []))
+    chunks.append(_rules_block(plan.get("rules") or []))
 
     chunks.append("\n")
     chunks.append(proxies)
     return "".join(chunks)
 
 
-def build(source, secret, socket_path, mixed_port=0):
+def build(source, secret, socket_path, mixed_port=0, routing_plan=None):
     blocks = split_blocks(source)
     proxies = blocks.get("proxies")
     if not proxies:
@@ -300,14 +302,14 @@ def build(source, secret, socket_path, mixed_port=0):
     names = proxy_names(source)
     if not names:
         raise ValueError("subscription has no proxies")
-    return build_from_proxies(proxies, secret, socket_path, mixed_port)
+    return build_from_proxies(proxies, secret, socket_path, mixed_port, routing_plan)
 
 
-def build_check(source, secret, socket_path):
+def build_check(source, secret, socket_path, routing_plan=None):
     """A variant safe to run through ``mihomo -t`` while the daemon owns ports."""
     blocks = split_blocks(source)
     proxies = blocks.get("proxies", "")
-    text = build(source, secret, socket_path, mixed_port=0)
+    text = build(source, secret, socket_path, mixed_port=0, routing_plan=routing_plan)
     blocks = split_blocks(text)
     for key in ("tun", "external-controller-unix", "secret"):
         blocks.pop(key, None)
@@ -339,22 +341,22 @@ def build_check(source, secret, socket_path):
     return "".join(blocks[key] for key in order if key in blocks)
 
 
-def write(source, secret, socket_path, target=None):
+def write(source, secret, socket_path, target=None, routing_plan=None):
     target = Path(target or paths.config_file())
-    text = build(source, secret, socket_path, mixed_port=0)
+    text = build(source, secret, socket_path, mixed_port=0, routing_plan=routing_plan)
     atomic_write(target, text, 0o600)
-    atomic_write(paths.check_file(), build_check(source, secret, socket_path), 0o600)
+    atomic_write(paths.check_file(), build_check(source, secret, socket_path, routing_plan=routing_plan), 0o600)
     return target
 
 
-def commit(source, secret, socket_path, mihomo_bin, target=None):
+def commit(source, secret, socket_path, mihomo_bin, target=None, routing_plan=None):
     """Validate the candidate first, then replace the runtime config."""
     target = Path(target or paths.config_file())
-    atomic_write(paths.check_file(), build_check(source, secret, socket_path), 0o600)
+    atomic_write(paths.check_file(), build_check(source, secret, socket_path, routing_plan=routing_plan), 0o600)
     ok, output = validate(mihomo_bin, paths.check_file())
     if not ok:
         raise ValueError("mihomo rejected the generated config: %s" % tail(output, lines=6))
-    atomic_write(target, build(source, secret, socket_path, mixed_port=0), 0o600)
+    atomic_write(target, build(source, secret, socket_path, mixed_port=0, routing_plan=routing_plan), 0o600)
     return target
 
 
@@ -399,18 +401,18 @@ def commit_idle(secret, socket_path, mihomo_bin, target=None):
     return target
 
 
-def commit_from_proxies(proxies, secret, socket_path, mihomo_bin, target=None):
+def commit_from_proxies(proxies, secret, socket_path, mihomo_bin, target=None, routing_plan=None):
     target = Path(target or paths.config_file())
-    atomic_write(paths.check_file(), build_check_from_proxies(proxies, secret, socket_path), 0o600)
+    atomic_write(paths.check_file(), build_check_from_proxies(proxies, secret, socket_path, routing_plan=routing_plan), 0o600)
     ok, output = validate(mihomo_bin, paths.check_file())
     if not ok:
         raise ValueError("mihomo rejected the generated config: %s" % tail(output, lines=6))
-    atomic_write(target, build_from_proxies(proxies, secret, socket_path), 0o600)
+    atomic_write(target, build_from_proxies(proxies, secret, socket_path, routing_plan=routing_plan), 0o600)
     return target
 
 
-def build_check_from_proxies(proxies, secret, socket_path):
-    text = build_from_proxies(proxies, secret, socket_path, mixed_port=0)
+def build_check_from_proxies(proxies, secret, socket_path, routing_plan=None):
+    text = build_from_proxies(proxies, secret, socket_path, mixed_port=0, routing_plan=routing_plan)
     blocks = split_blocks(text)
     for key in ("tun", "external-controller-unix", "secret"):
         blocks.pop(key, None)

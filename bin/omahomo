@@ -78,6 +78,19 @@ def main(argv=None):
     subscription_sub.add_parser("remove")
     subscription_sub.add_parser("show")
 
+    routing = sub.add_parser("routing")
+    routing_sub = routing.add_subparsers(dest="routing_command")
+    routing_sub.add_parser("list")
+    routing_set = routing_sub.add_parser("set")
+    routing_set.add_argument("id")
+    routing_remove = routing_sub.add_parser("remove")
+    routing_remove.add_argument("id")
+    routing_import = routing_sub.add_parser("import")
+    routing_import.add_argument("value", nargs="?")
+    routing_import.add_argument("--stdin", action="store_true")
+    routing_refresh = routing_sub.add_parser("refresh")
+    routing_refresh.add_argument("id", nargs="?")
+
     setting = sub.add_parser("setting")
     setting_sub = setting.add_subparsers(dest="setting_command")
     setting_sub.add_parser("get")
@@ -180,6 +193,24 @@ def main(argv=None):
                 result = commands.subscription_show()
             else:
                 parser.error("subscription subcommand required")
+                return 2
+        elif args.command == "routing":
+            if args.routing_command == "list":
+                result = commands.status()
+                result = {"ok": True, "routing": result.get("routing") or {}}
+            elif args.routing_command == "set":
+                result = commands.routing_set(args.id)
+            elif args.routing_command == "remove":
+                result = commands.routing_remove(args.id)
+            elif args.routing_command == "import":
+                value = args.value
+                if not value and (args.stdin or not sys.stdin.isatty()):
+                    value = sys.stdin.read().strip()
+                result = commands.routing_import(value)
+            elif args.routing_command == "refresh":
+                result = commands.routing_refresh(args.id)
+            else:
+                parser.error("routing subcommand required")
                 return 2
         elif args.command == "setting":
             if args.setting_command == "get":

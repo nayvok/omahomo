@@ -23,6 +23,7 @@ Item {
   property var subscription: null
   property var profile: null
   property var profiles: []
+  property var routingState: ({})
   property string exitIp: ""
   property var nodes: []
   property var settingsState: ({})
@@ -63,6 +64,9 @@ Item {
   readonly property string autoNow: String(connection.auto_now || "")
   readonly property string provider: profile ? String(profile.provider || profile.name || "VPN") : ""
   readonly property bool hasProfiles: profiles.length > 0
+  readonly property var routingProfiles: routingState && Array.isArray(routingState.profiles) ? routingState.profiles : []
+  readonly property string routingId: routingState ? String(routingState.selected || "") : ""
+  readonly property string routingError: routingState ? String(routingState.error || "") : ""
   readonly property string profileId: profile ? String(profile.id || "") : ""
   readonly property string profileName: profile ? String(profile.name || profile.provider || "") : ""
   readonly property string errorText: localizedError(lastError)
@@ -118,6 +122,7 @@ Item {
     if (value.indexOf("subscription fetch failed") !== -1) return t("vpn.subscriptionFailed", "Subscription download failed")
     if (value.indexOf("subscription is larger") !== -1) return t("vpn.subscriptionFailed", "Subscription download failed")
     if (value.indexOf("unsupported subscription format") !== -1) return t("vpn.subscriptionFormatFailed", "Unsupported subscription format")
+    if (value.indexOf("routing profile") !== -1 || value.indexOf("routing download") !== -1 || value.indexOf("routing url") !== -1 || value.indexOf("routing deeplink") !== -1) return t("vpn.routingFailed", "Routing profile could not be loaded")
     if (value.indexOf("at least one capture layer") !== -1) return t("vpn.captureLast", "At least one capture layer must stay on")
     if (value.indexOf("the system proxy needs SOCKS5") !== -1) return t("vpn.captureLocked", "The system proxy needs SOCKS5; turn the system proxy off first")
     if (value.indexOf("no profiles configured") !== -1) return t("vpn.noProfiles", "No profiles")
@@ -180,6 +185,7 @@ Item {
     if (data.profile !== undefined) profile = data.profile && typeof data.profile === "object" ? data.profile : null
     if (Array.isArray(data.profiles)) profiles = data.profiles
     if (Array.isArray(data.nodes)) nodes = data.nodes
+    if (data.routing && typeof data.routing === "object") routingState = data.routing
     if (data.settings && typeof data.settings === "object") settingsState = data.settings
     if (data.error !== undefined) lastError = String(data.error || "").slice(0, 400)
     if (data.error_at !== undefined) errorAt = intValue(data.error_at, 0)
@@ -451,6 +457,30 @@ Item {
     var value = String(text || "").trim()
     if (value === "" || busy || subscribing) return false
     return startAction(["profile", "add-link", "--stdin"], value + "\n", "profile")
+  }
+
+  function setRouting(id) {
+    var value = String(id || "")
+    if (value === "" || busy) return false
+    return startAction(["routing", "set", value], "", "routing")
+  }
+
+  function addRouting(value) {
+    var text = String(value || "").trim()
+    if (text === "" || busy) return false
+    return startAction(["routing", "import", "--stdin"], text + "\n", "routing")
+  }
+
+  function removeRouting(id) {
+    var value = String(id || "")
+    if (value === "" || busy) return false
+    return startAction(["routing", "remove", value], "", "routing")
+  }
+
+  function refreshRouting(id) {
+    var value = String(id || "")
+    if (value === "" || busy) return false
+    return startAction(["routing", "refresh", value], "", "routing")
   }
 
   function setActiveProfile(id) {

@@ -1,0 +1,224 @@
+import base64
+import json
+import unittest
+from unittest import mock
+
+from support import FakeEnvironment, IsolatedCase, SAMPLE_SUB, headers_for, modern_state
+
+from omahomo import commands, config, paths, routing, state, util
+
+PROFILE = {
+    "Name": "TestRoute",
+    "GlobalProxy": "true",
+    "LastUpdated": "1700000000",
+    "RouteOrder": "block-proxy-direct",
+    "RemoteDNSDomain": "https://8.8.8.8/dns-query",
+    "RemoteDNSIP": "8.8.8.8",
+    "DomesticDNSDomain": "https://77.88.8.8/dns-query",
+    "DomesticDNSIP": "77.88.8.8",
+    "DnsHosts": {"lkfl2.nalog.ru": "213.24.64.175"},
+    "DirectSites": ["geosite:ru", "domain:example.ru"],
+    "DirectIp": ["geoip:ru", "10.0.0.0/8"],
+    "ProxySites": ["geosite:youtube", "full:only.example"],
+    "ProxyIp": ["1.1.1.1"],
+    "BlockSites": ["geosite:category-ads-all"],
+    "BlockIp": ["203.0.113.0/24"],
+}
+
+
+def encoded(profile=None):
+    return base64.b64encode(json.dumps(profile or PROFILE).encode("utf-8")).decode("ascii")
+
+
+class RoutingParseTests(unittest.TestCase):
+    def test_normalize_profile(self):
+        profile = routing.normalize_profile(PROFILE)
+        self.assertEqual(profile["Name"], "TestRoute")
+        self.assertTrue(profile["GlobalProxy"])
+        self.assertEqual(profile["LastUpdated"], 1700000000)
+        self.assertEqual(profile["RouteOrder"], "block-proxy-direct")
+        self.assertEqual(profile["DnsHosts"], {"lkfl2.nalog.ru": "213.24.64.175"})
+        minimal = routing.normalize_profile({"Name": "Minimal"})
+        self.assertEqual(minimal["Name"], "Minimal")
+        self.assertTrue(minimal["GlobalProxy"])
+        with self.assertRaises(routing.RoutingError):
+            routing.normalize_profile("nope")
+
+    def test_decode_value(self):
+        self.assertEqual(routing.decode_value(encoded())["data"]["Name"], "TestRoute")
+        link = routing.decode_value("incy://routing/onadd/" + encoded())
+        self.assertFalse(link["auto"])
+        self.assertEqual(link["data"]["Name"], "TestRoute")
+        auto = routing.decode_value("://autorouting/onadd/https://example.test/route.json")
+        self.assertEqual(auto["url"], "https://example.test/route.json")
+        self.assertTrue(auto["auto"])
+        self.assertIsNone(routing.decode_value("off"))
+        with self.assertRaises(routing.RoutingError):
+            routing.decode_value("not base64")
+
+    def test_extract_headers_and_body(self):
+        headers = {"routing": encoded(), "autorouting": "incy://autorouting/onadd/https://e.test/r.json"}
+        candidates = routing.extract(headers, "")
+        self.assertEqual([item["auto"] for item in candidates], [False, True])
+        body = "\n".join(["proxies: []", "://routing/onadd/" + encoded()])
+        candidates = routing.extract({}, body)
+        self.assertEqual(len(candidates), 1)
+        self.assertFalse(candidates[0]["auto"])
+        self.assertEqual(routing.extract({"routing": "off"}, ""), [])
+
+    def test_route_order_and_rules(self):
+        plan = routing.plan_from_data(PROFILE)
+        rules = plan["rules"]
+        block = next(index for index, item in enumerate(rules) if item.startswith("RULE-SET,site-category-ads-all,REJECT"))
+        proxy = next(index for index, item in enumerate(rules) if item.startswith("RULE-SET,site-youtube,PROXY"))
+        direct = next(index for index, item in enumerate(rules) if item.startswith("RULE-SET,site-category-ru,DIRECT"))
+        self.assertLess(block, proxy)
+        self.assertLess(proxy, direct)
+        self.assertIn("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve", rules)
+        self.assertIn("IP-CIDR,203.0.113.0/24,REJECT,no-resolve", rules)
+        self.assertEqual(rules[-1], "MATCH,PROXY")
+
+    def test_global_direct_profile(self):
+        profile = dict(PROFILE, GlobalProxy="false", DirectSites=[], DirectIp=[], ProxySites=[], ProxyIp=[], BlockSites=["geosite:category-ads"])
+        plan = routing.plan_from_data(profile)
+        self.assertEqual(plan["rules"][-1], "MATCH,DIRECT")
+
+    def test_roscom_base_uses_roscom_mrs(self):
+        profile = dict(PROFILE, Geositeurl="https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/geosite.dat",
+                       Geoipurl="https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geoip/release/geoip.dat")
+        plan = routing.plan_from_data(profile)
+        urls = [item["url"] for item in plan["providers"]]
+        self.assertTrue(any("roscomvpn-geosite" in item for item in urls))
+        self.assertTrue(any("roscomvpn-geoip" in item for item in urls))
+
+
+class RoutingInstallTests(IsolatedCase):
+    def test_install_updates_by_name_and_timestamp(self):
+        st = state.load()
+        first, changed = routing.import_value(st, json.dumps(PROFILE), source="manual")
+        self.assertTrue(changed)
+        before = first["updated_at"]
+        same, changed = routing.import_value(st, json.dumps(PROFILE), source="manual")
+        self.assertFalse(changed)
+        self.assertEqual(same["id"], first["id"])
+        self.assertEqual(same["updated_at"], before)
+        newer = dict(PROFILE, LastUpdated="1700000100", ProxySites=["geosite:telegram"])
+        updated, changed = routing.import_value(st, json.dumps(newer), source="manual")
+        self.assertTrue(changed)
+        self.assertEqual(updated["id"], first["id"])
+        self.assertEqual(updated["data"]["ProxySites"], ["geosite:telegram"])
+        older = dict(PROFILE, LastUpdated="1600000000", ProxySites=["geosite:youtube"])
+        kept, changed = routing.import_value(st, json.dumps(older), source="manual")
+        self.assertFalse(changed)
+        self.assertEqual(kept["data"]["ProxySites"], ["geosite:telegram"])
+
+    def test_remove_for_profile_resets_selection(self):
+        st = state.load()
+        profile, _ = routing.import_value(
+            st, json.dumps(PROFILE), source="subscription", source_profile="sub-test", source_name="TestVPN"
+        )
+        st["settings"]["routing"] = profile["id"]
+        removed = routing.remove_for_profile(st, "sub-test")
+        self.assertEqual(len(removed), 1)
+        self.assertEqual(routing.selected(st), routing.BUILTIN_DEFAULT)
+        self.assertEqual(st["settings"]["routing"], routing.BUILTIN_DEFAULT)
+        self.assertIsNone(routing.find(st, profile["id"]))
+
+    def test_build_renders_imported_plan(self):
+        plan = routing.plan_from_data(PROFILE)
+        text = config.build("proxies:\n  - name: One\n    type: vless\n", "s", "/tmp/sock", routing_plan=plan)
+        self.assertIn("rule-providers:", text)
+        self.assertIn("site-category-ru", text)
+        self.assertIn("RULE-SET,site-category-ru,DIRECT", text)
+        self.assertIn("MATCH,PROXY", text)
+        self.assertIn("lkfl2.nalog.ru", text)
+        self.assertNotIn("RULE-SET,category-ads,REJECT-DROP", text)
+
+    def test_import_command_selects_profile(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        self.write_state(modern_state())
+        result = commands.routing_import(json.dumps(PROFILE))
+        self.assertTrue(result["ok"])
+        selected = result["routing"]["selected"]
+        self.assertTrue(selected.startswith("route-"))
+        self.assertEqual(result["routing"]["profiles"][0]["name"], "TestRoute")
+        self.assertEqual(result["settings"]["routing"], selected)
+        self.assertEqual(len(state.load()["routing_profiles"]), 1)
+
+    def test_refresh_unknown_profile_is_an_error(self):
+        st = state.load()
+        with self.assertRaises(routing.RoutingError):
+            routing.refresh(st, "route-missing")
+
+    def test_set_and_remove_builtin(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        self.write_state(modern_state())
+        result = commands.routing_set("builtin:direct")
+        self.assertEqual(result["routing"]["selected"], "builtin:direct")
+        with self.assertRaises(commands.CommandFailure):
+            commands.routing_remove("builtin:direct")
+        result = commands.routing_import(json.dumps(PROFILE))
+        profile_id = result["routing"]["selected"]
+        removed = commands.routing_remove(profile_id)
+        self.assertEqual(removed["routing"]["selected"], "builtin:roscomvpn")
+
+
+class SubscriptionRoutingTests(IsolatedCase):
+    def test_subscription_header_installs_and_selects(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        self.write_state(modern_state())
+        headers = headers_for("TestVPN")
+        headers["routing"] = encoded()
+        self.patch_fetch((SAMPLE_SUB, headers, "u1"))
+        result = commands.profile_add_subscription("https://example.test/sub")
+        self.assertEqual(len(result["routing"]["profiles"]), 1)
+        route = result["routing"]["profiles"][0]
+        self.assertEqual(route["source"], "subscription")
+        self.assertEqual(route["source_name"], "TestVPN")
+        self.assertEqual(result["routing"]["selected"], route["id"])
+        self.assertIn("rule-providers:", self.read_config())
+        self.assertIn("site-category-ru", self.read_config())
+
+    def test_removing_subscription_removes_its_routes(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        self.write_state(modern_state())
+        headers = headers_for("TestVPN")
+        headers["routing"] = encoded()
+        self.patch_fetch((SAMPLE_SUB, headers, "u1"))
+        added = commands.profile_add_subscription("https://example.test/sub")
+        route_id = added["routing"]["profiles"][0]["id"]
+        removed = commands.profile_remove(added["profile"]["id"])
+        self.assertEqual(removed["routing"]["profiles"], [])
+        self.assertIsNone(routing.find(state.load(), route_id))
+        self.assertEqual(removed["routing"]["selected"], routing.BUILTIN_DEFAULT)
+
+    def test_autorouting_header_fetches_url(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        self.write_state(modern_state())
+        headers = headers_for("EdgeVPN")
+        headers["autorouting"] = "incy://autorouting/onadd/https://example.test/route.json"
+        self.patch_fetch((SAMPLE_SUB, headers, "u1"))
+        with mock.patch.object(routing, "fetch_json", return_value=PROFILE) as fetch:
+            result = commands.profile_add_subscription("https://example.test/sub")
+        fetch.assert_called_once_with("https://example.test/route.json")
+        route = result["routing"]["profiles"][0]
+        self.assertTrue(route["auto"])
+        self.assertEqual(route["url"], "https://example.test/route.json")
+        self.assertEqual(result["routing"]["selected"], route["id"])
+
+    def test_legacy_routing_setting_is_migrated(self):
+        data = modern_state()
+        data["settings"]["routing"] = "roscomvpn"
+        self.write_state(data)
+        result = commands.status()
+        self.assertEqual(result["routing"]["selected"], "builtin:roscomvpn")
+        self.assertEqual(self.read_state()["settings"]["routing"], "builtin:roscomvpn")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -3,7 +3,7 @@ import json
 import os
 import time
 
-from . import config, manager, paths, profiles, state, subscription, sysproxy
+from . import config, manager, paths, profiles, routing, state, subscription, sysproxy
 from .util import atomic_write, read_text, run, tail
 
 VALID_MODES = ("socks", "system", "tun")
@@ -40,21 +40,37 @@ def _mode(st):
     return state.primary_mode(_layers(st))
 
 
+def _normalize_state(st):
+    changed = bool(profiles.migrate(st))
+    if routing.normalize_state(st):
+        changed = True
+    return changed
+
+
 def _load():
-    """Load state and run the profile migration once, with an on-disk backup."""
+    """Load state and run migrations once, with an on-disk backup.
+
+    The lock is non-blocking: another command may already be holding it (for
+    example ``autoconnect``), and a read-only status call must not deadlock
+    behind it. In that case the migration is applied in memory and the next
+    writer persists it.
+    """
     st = state.load()
-    if not profiles.needs_migration(st):
+    if not profiles.needs_migration(st) and not routing.needs_normalize(st):
         return st
-    with state.locked():
-        st = state.load()
-        if not profiles.needs_migration(st):
-            return st
-        if state.disk_version() < 2:
-            # Persist the capture migration first so the upgrade to v3 leaves a
-            # state.json.v2.bak backup of the intermediate schema.
-            state.save(st)
-        if profiles.migrate(st):
-            state.save(st)
+    try:
+        with state.locked(blocking=False):
+            st = state.load()
+            if not profiles.needs_migration(st) and not routing.needs_normalize(st):
+                return st
+            if state.disk_version() < 2:
+                # Persist the capture migration first so the upgrade to v3
+                # leaves a state.json.v2.bak backup of the intermediate schema.
+                state.save(st)
+            if _normalize_state(st):
+                state.save(st)
+    except state.LockBusy:
+        _normalize_state(st)
     return st
 
 
@@ -301,11 +317,12 @@ def _reapply_runtime(st):
     _apply_capture(st, _layers(st))
 
 
-def _ensure_config(source):
+def _ensure_config(source, st=None):
     secret = state.secret()
     socket_path = paths.socket_file()
     binary = manager.mihomo_bin()
-    expected = config.build(source, secret, socket_path)
+    plan = routing.plan(st) if st is not None else routing.builtin_plan()
+    expected = config.build(source, secret, socket_path, routing_plan=plan)
     try:
         current = read_text(paths.config_file())
     except OSError:
@@ -313,9 +330,9 @@ def _ensure_config(source):
     if current == expected:
         return False
     if binary:
-        config.commit(source, secret, socket_path, binary)
+        config.commit(source, secret, socket_path, binary, routing_plan=plan)
     else:
-        config.write(source, secret, socket_path)
+        config.write(source, secret, socket_path, routing_plan=plan)
     return True
 
 
@@ -330,7 +347,7 @@ def _ensure_ready(st):
     binary = manager.mihomo_bin()
     if not binary:
         raise CommandFailure("mihomo is not installed")
-    changed = _ensure_config(source)
+    changed = _ensure_config(source, st)
     manager_state = manager.ensure_running()
     _runtime(st)["manager"] = manager_state
     # The running core may still be on the previous config (an idle fallback,
@@ -371,15 +388,16 @@ def _restore_config(text):
         pass
 
 
-def _commit_source(source):
+def _commit_source(source, st=None):
     secret = state.secret()
     socket_path = paths.socket_file()
     binary = manager.mihomo_bin()
+    plan = routing.plan(st) if st is not None else routing.builtin_plan()
     if source:
         if binary:
-            config.commit(source, secret, socket_path, binary)
+            config.commit(source, secret, socket_path, binary, routing_plan=plan)
         else:
-            config.write(source, secret, socket_path)
+            config.write(source, secret, socket_path, routing_plan=plan)
     else:
         if binary:
             config.commit_idle(secret, socket_path, binary)
@@ -406,7 +424,7 @@ def _activate(st, profile):
     source = profiles.source(st, profile) if profile else ""
     state.save(st)
     try:
-        _commit_source(source)
+        _commit_source(source, st)
     except Exception:
         state.save(previous_state)
         _restore_config(previous_config)
@@ -510,6 +528,7 @@ def _status(st=None):
         },
         "profile": active_public,
         "profiles": profiles.listings(st),
+        "routing": routing.status(st),
         "subscription": _sub_public(active_profile),
         "nodes": rows,
         "settings": {
@@ -517,7 +536,7 @@ def _status(st=None):
             "capture": desired,
             "mode": state.primary_mode(desired),
             "connect_on_login": bool(settings.get("connect_on_login")),
-            "routing": settings.get("routing") or "roscomvpn",
+            "routing": routing.selected(st),
             "last_node": settings.get("last_node") or "AUTO",
         },
         "error": st.get("meta", {}).get("last_error", ""),
@@ -740,6 +759,7 @@ def profile_add_subscription(url):
     before_state = copy.deepcopy(st)
     before_config = _snapshot_config()
     profile = profiles.upsert_subscription(st, url, body, headers, meta)
+    _import_subscription_routing(st, headers, body, profile)
     try:
         previous_state, previous_config = _activate(st, profile)
         _clear(st)
@@ -788,6 +808,7 @@ def profile_remove(profile_id):
     before_config = _snapshot_config()
     remaining = [item for item in st.get("profiles", []) if item.get("id") != profile_id]
     try:
+        routing.remove_for_profile(st, profile_id)
         if not remaining:
             _runtime(st)["enabled"] = False
             _teardown(st)
@@ -829,6 +850,8 @@ def profile_refresh(profile_id=None):
     before_config = _snapshot_config()
     active_id = st.get("active_profile") or ""
     updated = profiles.upsert_subscription(st, profile["url"], body, headers, meta)
+    routing_outcome = _import_subscription_routing(st, headers, body, updated)
+    routing_changed = routing.selected(st) in routing_outcome["changed"]
     try:
         if updated["id"] == active_id:
             previous_state, previous_config = _activate(st, updated)
@@ -837,6 +860,9 @@ def profile_refresh(profile_id=None):
                 _commit_and_reload(st, previous_state, previous_config)
             else:
                 state.save(st)
+        elif routing_changed:
+            _clear(st)
+            _routing_apply(st, before_state, before_config)
         else:
             _clear(st)
             state.save(st)
@@ -858,6 +884,7 @@ def profile_refresh_all():
     before_config = _snapshot_config()
     updated = []
     failed = []
+    routing_changed = False
     for profile in subs:
         try:
             body, headers, _final_url = subscription.fetch(profile["url"])
@@ -868,11 +895,15 @@ def profile_refresh_all():
             failed.append({"id": profile["id"], "error": str(exc)})
             continue
         profiles.upsert_subscription(st, profile["url"], body, headers, meta)
+        outcome = _import_subscription_routing(st, headers, body, profile)
+        if routing.selected(st) in outcome["changed"]:
+            routing_changed = True
         updated.append(profile["id"])
     active_id = st.get("active_profile") or ""
     state.save(st)
-    if updated and active_id in updated and manager.controller_up():
+    if (updated and active_id in updated or routing_changed) and manager.controller_up():
         try:
+            _commit_source(_source(st), st)
             manager.reload_config()
             _reapply_runtime(st)
             state.save(st)
@@ -957,6 +988,123 @@ def profile_remove_node(profile_id, node):
     return result
 
 
+# ------------------------------------------------------------- routing
+
+
+def _routing_apply(st, before_state, before_config):
+    try:
+        state.save(st)
+        if not _runtime(st).get("enabled") or not manager.controller_up():
+            return
+        source = _source(st)
+        _commit_source(source, st)
+        manager.reload_config()
+        _reapply_runtime(st)
+        st.setdefault("meta", {})["exit_ip"] = ""
+        st["meta"]["exit_ip_at"] = 0
+        state.save(st)
+    except Exception:
+        state.save(before_state)
+        _restore_config(before_config)
+        try:
+            if manager.controller_up():
+                manager.reload_config()
+        except Exception:
+            pass
+        raise
+
+
+def _routing_selection(st, value):
+    value = str(value or "").strip()
+    if value in routing.BUILTIN_IDS:
+        return value
+    if routing.find(st, value):
+        return value
+    raise CommandFailure("unknown routing profile")
+
+
+def routing_set(profile_id):
+    st = _load()
+    value = _routing_selection(st, profile_id)
+    before_state = copy.deepcopy(st)
+    before_config = _snapshot_config()
+    _settings(st)["routing"] = value
+    st.setdefault("meta", {})["routing_error"] = ""
+    _routing_apply(st, before_state, before_config)
+    return _status(st)
+
+
+def routing_import(value):
+    value = str(value or "").strip()
+    if not value:
+        raise CommandFailure("empty routing profile")
+    st = _load()
+    before_state = copy.deepcopy(st)
+    before_config = _snapshot_config()
+    try:
+        profile, _changed = routing.import_value(st, value, source="manual")
+    except routing.RoutingError as exc:
+        raise CommandFailure(str(exc)) from exc
+    _settings(st)["routing"] = profile["id"]
+    st.setdefault("meta", {})["routing_error"] = ""
+    _routing_apply(st, before_state, before_config)
+    result = _status(st)
+    result["routing_added"] = profile["id"]
+    return result
+
+
+def routing_remove(profile_id):
+    st = _load()
+    profile_id = str(profile_id or "").strip()
+    if profile_id in routing.BUILTIN_IDS:
+        raise CommandFailure("built-in routing cannot be removed")
+    before_state = copy.deepcopy(st)
+    before_config = _snapshot_config()
+    if not routing.remove(st, profile_id):
+        raise CommandFailure("unknown routing profile")
+    st.setdefault("meta", {})["routing_error"] = ""
+    _routing_apply(st, before_state, before_config)
+    return _status(st)
+
+
+def routing_refresh(profile_id=None):
+    st = _load()
+    before_state = copy.deepcopy(st)
+    before_config = _snapshot_config()
+    try:
+        profile, changed = routing.refresh(st, profile_id)
+    except routing.RoutingError as exc:
+        raise CommandFailure(str(exc)) from exc
+    if routing.selected(st) == profile["id"] and changed:
+        _routing_apply(st, before_state, before_config)
+    else:
+        state.save(st)
+    result = _status(st)
+    result["summary"] = {"routing_updated": profile["id"] if changed else ""}
+    return result
+
+
+def _import_subscription_routing(st, headers, body, profile):
+    """Install routes shipped by a subscription, without failing the profile."""
+    before = routing.selected(st)
+    outcome = routing.import_candidates(
+        st,
+        headers,
+        body,
+        profile.get("id") or "",
+        profile.get("provider") or profile.get("name") or "VPN",
+    )
+    if outcome["errors"]:
+        st.setdefault("meta", {})["routing_error"] = "; ".join(outcome["errors"])[:400]
+    else:
+        st["meta"]["routing_error"] = ""
+    installed = [item for item, _changed in outcome["installed"]]
+    changed = [item["id"] for item, updated in outcome["installed"] if updated]
+    if installed and before == routing.BUILTIN_DEFAULT:
+        _settings(st)["routing"] = installed[-1]["id"]
+    return {"installed": installed, "changed": changed, "errors": outcome["errors"]}
+
+
 # ------------------------------------------------- subscription aliases
 
 
@@ -1026,7 +1174,7 @@ def reconcile():
         _clear(st)
         if not st.get("profiles"):
             try:
-                _commit_source("")
+                _commit_source("", st)
                 if manager.controller_up():
                     manager.reload_config()
             except Exception:
@@ -1054,9 +1202,7 @@ def settings_set(key, value):
     elif key == "connect_on_login":
         _settings(st)["connect_on_login"] = str(value).lower() in ("1", "true", "yes", "on")
     elif key == "routing":
-        if value not in ("roscomvpn", "subscription"):
-            raise CommandFailure("unknown routing preset")
-        _settings(st)["routing"] = value
+        return routing_set(value)
     elif key == "capture":
         return set_capture(value)
     elif key == "mode":
@@ -1092,6 +1238,14 @@ def doctor():
             "id": "profile",
             "ok": bool(active_profile),
             "detail": profiles.public(active_profile)["name"] if active_profile else "none",
+        }
+    )
+    plan = routing.plan(st)
+    checks.append(
+        {
+            "id": "routing",
+            "ok": bool(plan.get("rules")),
+            "detail": "%s (%d rules)" % (plan.get("name") or "Routing", len(plan.get("rules") or [])),
         }
     )
     checks.append(

@@ -3,8 +3,9 @@
 A native VPN control panel for the Omarchy bar, powered by
 [mihomo](https://github.com/MetaCubeX/mihomo). It runs independent capture
 layers (SOCKS5, system proxy and TUN in any combination), keeps several
-profiles — subscriptions and single VLESS links — with exactly one active, and
-can bring the connection up when you log in.
+profiles — subscriptions and single VLESS links — with exactly one active,
+applies routing profiles shipped by a subscription or added by hand, and can
+bring the connection up when you log in.
 
 The plugin id is `io.github.nayvok.omahomo`. The bar widget is called **VPN**
 and lives in the right section of the bar.
@@ -51,8 +52,9 @@ omarchy bar put io.github.nayvok.omahomo --before omarchy.network
 Then open the shield icon. First-run flow:
 
 1. **Add a profile.** Paste a Clash/Mihomo subscription URL (settings → Add
-   profile) or one `vless://` link per line. Secrets are sent to the helper
-   over stdin and never appear in a process command line.
+   profile) or one `vless://` link per line. If the subscription ships a
+   routing profile, it is installed and selected automatically. Secrets are
+   sent to the helper over stdin and never appear in a process command line.
 2. **Connect** with the switch in the panel header. The first connect starts
    the core; if `omarchy-vpn.service` exists it is used, otherwise a
    per-user mihomo process is started.
@@ -84,11 +86,14 @@ mentions it instead of forbidding it.
 base64 payloads are rejected with a clear message. Each subscription remembers
 its own last node, update interval and traffic/expiry metadata.
 
-**My servers** collects standalone `vless://` links. Supported: Reality, TLS,
-WS, gRPC and H2 transports, `xtls-rprx-vision` flow. `quic`, `kcp`, HTTP header
-transport and malformed links are rejected per line; the valid lines are still
-added and the panel reports “added N, errors M”. Duplicate links are ignored,
-duplicate names get a ` 2`, ` 3` suffix, and names are limited to 64 characters.
+**My servers** collects standalone `vless://` links. mihomo supports VLESS as
+an outbound protocol, but it does not import `vless://` share links itself; the
+helper parses each link and renders the equivalent mihomo YAML. Supported:
+Reality, TLS, WS, gRPC and H2 transports, `xtls-rprx-vision` flow. `quic`,
+`kcp`, HTTP header transport and malformed links are rejected per line; the
+valid lines are still added and the panel reports “added N, errors M”.
+Duplicate links are ignored, duplicate names get a ` 2`, ` 3` suffix, and
+names are limited to 64 characters.
 
 One profile is active. Switching profiles validates the generated config with
 `mihomo -t`, reloads the core, re-applies the capture layers and leaves the
@@ -99,6 +104,38 @@ failures.
 
 The active subscription is refreshed in the background when the panel is open
 and the profile is older than its `profile-update-interval`.
+
+## Routing
+
+The generated mihomo config has three built-in policies:
+
+- **RoscomVPN** (default) — RU/BY direct, YouTube/Telegram/GitHub through the
+  proxy, ads and telemetry blocked. Uses the RoscomVPN MRS rule sets.
+- **Direct** — every connection goes direct; private ranges stay local.
+- **Through VPN** — every connection goes through the selected server.
+
+A subscription can ship its own routing profile exactly the way Happ and INCY
+do:
+
+- `routing: <base64 JSON>` — a static Happ/INCY routing profile.
+- `autorouting: <url>` or `incy://autorouting/onadd/<url>` — an auto-updating
+  profile by URL.
+- `://routing/onadd/<base64>` / `incy://routing/onadd/<url>` in the body.
+
+When the panel sees one of these while adding or refreshing a subscription, it
+imports the profile, keeps the provider name and update timestamp, and selects
+it if the user had not chosen a custom policy yet. Profiles with the same
+`Name` are updated in place; a newer `LastUpdated` wins. Removing the
+subscription removes the routes that came with it.
+
+The same JSON can be imported by hand from Settings → Routing: a URL (GitHub
+blob links are converted to raw), an `incy://`/Happ deeplink, base64, or the
+JSON itself. There is a one-click **RoscomVPN JSON** shortcut for the published
+`INCY/DEFAULT.JSON`. Rules become mihomo `rule-providers` (MRS) plus inline
+domain/CIDR rules; `DirectSites`/`DirectIp`, `ProxySites`/`ProxyIp`,
+`BlockSites`/`BlockIp`, `GlobalProxy`, `RouteOrder`, DNS servers and
+`DnsHosts` are honoured. Xray `.dat` URLs in the profile are not downloaded:
+mihomo uses the matching MRS sets from the RoscomVPN or MetaCubeX catalogues.
 
 ## Connect on login
 
@@ -133,9 +170,10 @@ Right-click the bar icon connects or disconnects. Middle-click tests latency.
 Service names and data paths are kept from the previous `nayvok.vpn` release so
 that a live connection keeps working across the upgrade:
 
-- `~/.config/omarchy-vpn/state.json` — profiles (URLs, manual links), settings,
-  runtime state; `0600` in a `0700` directory. Schema version 3; upgrades from
-  version 1 create `state.json.v1.bak` / `state.json.v2.bak`.
+- `~/.config/omarchy-vpn/state.json` — profiles (URLs, manual links), routing
+  profiles, settings, runtime state; `0600` in a `0700` directory. Schema
+  version 3; upgrades from version 1 create `state.json.v1.bak` /
+  `state.json.v2.bak`.
 - `~/.cache/omarchy-vpn/profiles/<profile>.yaml` — one YAML source per profile,
   `0600`; the legacy `subscription.yaml` is only read for migration.
 - `~/.config/omarchy-vpn/mihomo/config.yaml` — generated mihomo config, `0600`,
@@ -216,11 +254,12 @@ omarchy agent look plugin ~/Projects/omahomo   # screenshot + QML errors
 journalctl --user -t omarchy-shell -f
 ```
 
-The Python helper takes `status`, `connect`, `disconnect`, `capture show|set|toggle`,
+The Python helper takes `status`, `connect`, `disconnect`,
+`capture show|set|toggle`,
 `profile list|use|remove|refresh|refresh-all|add-url|add-link|remove-node`,
-`autoconnect`, `doctor`, `logs` and more; run `bin/omahomo --help` for the full
-list. `bin/omarchy-vpnctl` is a compatibility shim for old scripts and unit
-files.
+`routing list|set|import|remove|refresh`, `autoconnect`, `doctor`, `logs` and
+more; run `bin/omahomo --help` for the full list. `bin/omarchy-vpnctl` is a
+compatibility shim for old scripts and unit files.
 
 ## Uninstall
 

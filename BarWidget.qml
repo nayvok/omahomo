@@ -40,8 +40,11 @@ Panel {
   property int nodeCursor: 0
   property bool serverListOpen: false
   property string search: ""
+  property string addMode: "subscription"
   property string subscriptionDraft: ""
   property string vlessDraft: ""
+  property string routingDraft: ""
+  property bool routingPending: false
   property string portDraft: ""
   property bool profilePending: false
   property string removeProfilePrompt: ""
@@ -49,6 +52,7 @@ Panel {
   property string profileNotice: ""
   property string captureNotice: ""
   property string hoveredProfile: ""
+  property string hoveredRoute: ""
   property bool copied: false
   // Preview hooks for `omarchy agent look plugin --set`.
   property bool previewConnected: false
@@ -80,6 +84,7 @@ Panel {
     return vpn.nodes.length > 0 ? vpn.nodes[0] : null
   }
   readonly property string exitIp: vpn ? String(vpn.exitIp || "") : ""
+  readonly property string roscomRoutingUrl: "https://raw.githubusercontent.com/hydraponique/roscomvpn-routing/main/INCY/DEFAULT.JSON"
   function profileDisplayName(profile) {
     if (!profile) return ""
     if (profile.kind === "manual") return t("vpn.manualTitle", String(profile.name || "My servers"))
@@ -259,13 +264,53 @@ Panel {
   }
 
   function openProfilesPage(field) {
+    addMode = field === "vless" ? "vless" : "subscription"
     page = 1
     removeProfilePrompt = ""
+    focusAddField()
+  }
+
+  function focusAddField() {
     Qt.callLater(function() {
       if (!panel.loadedContent) return
-      if (field === "vless" && panel.loadedContent.vlessField) panel.loadedContent.vlessField.forceActiveFocus()
+      if (addMode === "vless" && panel.loadedContent.vlessField) panel.loadedContent.vlessField.forceActiveFocus()
       else if (panel.loadedContent.subscriptionField) panel.loadedContent.subscriptionField.forceActiveFocus()
     })
+  }
+
+  function addRoutingDraft() {
+    if (!vpn || routingDraft.trim() === "" || vpn.busy) return
+    routingPending = vpn.addRouting(routingDraft)
+  }
+
+  function routingMeta(profile) {
+    if (!profile) return ""
+    var parts = []
+    if (profile.source === "subscription") {
+      var source = root.t("vpn.routingFrom", "From subscription")
+      if (profile.source_name) source += " · " + profile.source_name
+      parts.push(source)
+    } else if (String(profile.url || "") !== "") {
+      parts.push(root.t("vpn.routingCustom", "By link"))
+    } else {
+      parts.push(root.t("vpn.routingManual", "Custom profile"))
+    }
+    if (profile.auto) parts.push(root.t("vpn.routingAuto", "auto"))
+    if (profile.updated_at > 0) {
+      parts.push(root.t("vpn.routingUpdated", "updated %1").arg(Qt.formatDateTime(new Date(profile.updated_at * 1000), "d MMM HH:mm")))
+    }
+    return parts.join(" · ")
+  }
+
+  function routingDescription() {
+    var id = vpn ? vpn.routingId : ""
+    if (id === "builtin:direct") return root.t("vpn.routingDirectHint", "All connections go direct, without the VPN.")
+    if (id === "builtin:global") return root.t("vpn.routingGlobalHint", "All traffic goes through the selected server.")
+    return root.t("vpn.routingRoscomHint", "RU/BY direct, YouTube/Telegram/GitHub through the VPN, ads blocked.")
+  }
+
+  function routingBuiltinSelected() {
+    return vpn ? String(vpn.routingId).indexOf("builtin:") === 0 : true
   }
 
   function saveSubscription() {
@@ -333,8 +378,11 @@ Panel {
       page = 0
       serverListOpen = false
       search = ""
+      addMode = "subscription"
       subscriptionDraft = ""
       vlessDraft = ""
+      routingDraft = ""
+      routingPending = false
       removeProfilePrompt = ""
       expandedProfile = ""
       captureNotice = ""
@@ -354,6 +402,7 @@ Panel {
     if (page === 1) {
       subscriptionDraft = ""
       vlessDraft = ""
+      routingDraft = ""
       portDraft = vpn ? String(vpn.port) : ""
       portError = ""
       removeProfilePrompt = ""
@@ -378,6 +427,15 @@ Panel {
         root.subscriptionDraft = ""
         root.vlessDraft = ""
         root.showProfileNotice(root.t("vpn.profileAdded", "Profile active"))
+      }
+    }
+    function onBusyChanged() {
+      if (root.routingPending && root.vpn && !root.vpn.busy) {
+        root.routingPending = false
+        if (root.vpn.lastError === "") {
+          root.routingDraft = ""
+          root.showProfileNotice(root.t("vpn.routingAdded", "Routing profile added"))
+        }
       }
     }
     function onLastErrorChanged() {
@@ -473,8 +531,9 @@ Panel {
       property alias searchField: searchField
       property alias subscriptionField: subscriptionField
       property alias vlessField: vlessField
+      property alias routingField: routingField
       property alias portField: portField
-      blocked: subscriptionField.activeFocus || vlessField.activeFocus || portField.activeFocus || searchField.activeFocus
+      blocked: subscriptionField.activeFocus || vlessField.activeFocus || routingField.activeFocus || portField.activeFocus || searchField.activeFocus
 
       onMoveRequested: function(dx, dy) { root.moveCursor(dx, dy) }
       onActivateRequested: root.activateCursor()
@@ -680,17 +739,24 @@ Panel {
           }
 
           // ---------- Statistics ----------
-          StatRow {
+          Column {
             visible: !!root.vpn && root.vpn.connected
-            label: root.t("vpn.exitIp", "Exit IP").toUpperCase()
-            value: root.exitIp !== "" ? root.exitIp : "—"
-            valueColor: root.exitIp !== "" ? root.foreground : root.dim
-            copyable: root.exitIp !== ""
-            onCopyRequested: {
-              if (!root.vpn || root.exitIp === "") return
-              root.vpn.copyText(root.exitIp)
-              root.copied = true
-              copiedTimer.restart()
+            width: parent.width
+            spacing: Style.space(6)
+
+            PanelSeparator { foreground: root.foreground }
+
+            StatRow {
+              label: root.t("vpn.exitIp", "Exit IP").toUpperCase()
+              value: root.exitIp !== "" ? root.exitIp : "—"
+              valueColor: root.exitIp !== "" ? root.foreground : root.dim
+              copyable: root.exitIp !== ""
+              onCopyRequested: {
+                if (!root.vpn || root.exitIp === "") return
+                root.vpn.copyText(root.exitIp)
+                root.copied = true
+                copiedTimer.restart()
+              }
             }
           }
 
@@ -1295,10 +1361,50 @@ Panel {
                 fontFamily: root.fontFamily
               }
 
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(4)
+
+                Button {
+                  Layout.fillWidth: true
+                  text: root.t("vpn.addSubscriptionTab", "Subscription")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.bodySmall
+                  verticalPadding: Style.space(6)
+                  bordered: true
+                  selected: root.addMode === "subscription"
+                  enabled: !(root.vpn && root.vpn.busy)
+                  onClicked: {
+                    if (root.addMode === "subscription") return
+                    root.addMode = "subscription"
+                    root.focusAddField()
+                  }
+                }
+
+                Button {
+                  Layout.fillWidth: true
+                  text: root.t("vpn.addVlessTab", "VLESS")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.bodySmall
+                  verticalPadding: Style.space(6)
+                  bordered: true
+                  selected: root.addMode === "vless"
+                  enabled: !(root.vpn && root.vpn.busy)
+                  onClicked: {
+                    if (root.addMode === "vless") return
+                    root.addMode = "vless"
+                    root.focusAddField()
+                  }
+                }
+              }
+
               Text {
+                visible: root.addMode === "subscription"
                 width: parent.width
                 textFormat: Text.PlainText
-                text: root.t("vpn.subscriptionHint", "Paste an HTTPS Clash/Mihomo subscription URL. It stays in a private local store.")
+                text: root.t("vpn.subscriptionHint", "HTTPS Clash/Mihomo URL. Stored locally with 0600 permissions.")
                 color: root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
@@ -1306,6 +1412,7 @@ Panel {
               }
 
               RowLayout {
+                visible: root.addMode === "subscription"
                 width: parent.width
                 spacing: Style.space(6)
 
@@ -1348,65 +1455,71 @@ Panel {
                 }
               }
 
-              Text {
-                width: parent.width
-                textFormat: Text.PlainText
-                text: root.t("vpn.vlessHint", "One vless:// link per line.")
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.Wrap
-              }
-
-              BorderSurface {
-                width: parent.width
-                height: Style.space(64)
-                color: "transparent"
-                borderSpec: Border.controlSpec(vlessField.activeFocus ? "focus" : "normal", root.foreground, root.accent)
-                radius: Style.cornerRadius
-
-                TextArea {
-                  id: vlessField
-                  anchors.fill: parent
-                  anchors.leftMargin: Style.space(9)
-                  anchors.rightMargin: Style.space(9)
-                  anchors.topMargin: Style.space(5)
-                  anchors.bottomMargin: Style.space(5)
-                  text: root.vlessDraft
-                  placeholderText: "vless://…"
-                  color: root.foreground
-                  selectionColor: Style.selectionFillFor(root.foreground, root.accent)
-                  selectedTextColor: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                  wrapMode: TextArea.Wrap
-                  selectByMouse: true
-                  background: null
-                  onTextChanged: root.vlessDraft = text
-                  Keys.onEscapePressed: function(event) {
-                    root.page = 0
-                    focusContent()
-                    event.accepted = true
-                  }
-                }
-              }
-
-              RowLayout {
+              Column {
+                visible: root.addMode === "vless"
                 width: parent.width
                 spacing: Style.space(6)
 
-                Item { Layout.fillWidth: true; implicitHeight: 1 }
+                Text {
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  text: root.t("vpn.vlessHint", "Reality, TLS, WS, gRPC and H2. One link per line.")
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
 
-                Button {
-                  text: root.vpn && root.vpn.subscribing ? root.t("vpn.busy", "Please wait…") : root.t("vpn.addVless", "Add VLESS")
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  fontSize: Style.font.bodySmall
-                  verticalPadding: Style.space(7)
-                  bordered: true
-                  enabled: root.vlessDraft.trim() !== "" && !(root.vpn && root.vpn.busy)
-                  opacity: enabled ? 1 : 0.55
-                  onClicked: root.saveVless()
+                BorderSurface {
+                  width: parent.width
+                  height: Style.space(60)
+                  color: "transparent"
+                  borderSpec: Border.controlSpec(vlessField.activeFocus ? "focus" : "normal", root.foreground, root.accent)
+                  radius: Style.cornerRadius
+
+                  TextArea {
+                    id: vlessField
+                    anchors.fill: parent
+                    anchors.leftMargin: Style.space(9)
+                    anchors.rightMargin: Style.space(9)
+                    anchors.topMargin: Style.space(5)
+                    anchors.bottomMargin: Style.space(5)
+                    text: root.vlessDraft
+                    placeholderText: "vless://…"
+                    color: root.foreground
+                    selectionColor: Style.selectionFillFor(root.foreground, root.accent)
+                    selectedTextColor: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    wrapMode: TextArea.Wrap
+                    selectByMouse: true
+                    background: null
+                    onTextChanged: root.vlessDraft = text
+                    Keys.onEscapePressed: function(event) {
+                      root.page = 0
+                      focusContent()
+                      event.accepted = true
+                    }
+                  }
+                }
+
+                RowLayout {
+                  width: parent.width
+                  spacing: Style.space(6)
+
+                  Item { Layout.fillWidth: true; implicitHeight: 1 }
+
+                  Button {
+                    text: root.vpn && root.vpn.subscribing ? root.t("vpn.busy", "Please wait…") : root.t("vpn.addVless", "Add VLESS")
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.bodySmall
+                    verticalPadding: Style.space(7)
+                    bordered: true
+                    enabled: root.vlessDraft.trim() !== "" && !(root.vpn && root.vpn.busy)
+                    opacity: enabled ? 1 : 0.55
+                    onClicked: root.saveVless()
+                  }
                 }
               }
             }
@@ -1538,23 +1651,252 @@ Panel {
               Text {
                 width: parent.width
                 textFormat: Text.PlainText
-                text: root.t("vpn.routingRoscom", "RoscomVPN default")
-                color: root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.bodySmall
-                font.bold: true
-              }
-
-              Text {
-                width: parent.width
-                textFormat: Text.PlainText
-                text: root.t("vpn.routingHint", "RU/BY direct, YouTube/Telegram/GitHub through the VPN, ads blocked.")
+                text: root.t("vpn.routingHint", "Pick a preset, use a profile from a subscription, or add one by link.")
                 color: root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.Wrap
               }
+
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(4)
+
+                Button {
+                  Layout.fillWidth: true
+                  text: root.t("vpn.routingRoscom", "RoscomVPN")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  verticalPadding: Style.space(6)
+                  horizontalPadding: Style.space(2)
+                  bordered: true
+                  selected: !!root.vpn && root.vpn.routingId === "builtin:roscomvpn"
+                  enabled: !(root.vpn && root.vpn.busy)
+                  onClicked: if (root.vpn) root.vpn.setRouting("builtin:roscomvpn")
+                }
+
+                Button {
+                  Layout.fillWidth: true
+                  text: root.t("vpn.routingDirect", "Direct")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  verticalPadding: Style.space(6)
+                  horizontalPadding: Style.space(2)
+                  bordered: true
+                  selected: !!root.vpn && root.vpn.routingId === "builtin:direct"
+                  enabled: !(root.vpn && root.vpn.busy)
+                  onClicked: if (root.vpn) root.vpn.setRouting("builtin:direct")
+                }
+
+                Button {
+                  Layout.fillWidth: true
+                  text: root.t("vpn.routingGlobal", "Through VPN")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  verticalPadding: Style.space(6)
+                  horizontalPadding: Style.space(2)
+                  bordered: true
+                  selected: !!root.vpn && root.vpn.routingId === "builtin:global"
+                  enabled: !(root.vpn && root.vpn.busy)
+                  onClicked: if (root.vpn) root.vpn.setRouting("builtin:global")
+                }
+              }
+
+              Text {
+                visible: root.routingBuiltinSelected()
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.routingDescription()
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              Column {
+                visible: !!root.vpn && root.vpn.routingProfiles.length > 0
+                width: parent.width
+                spacing: Style.space(2)
+
+                Repeater {
+                  model: root.vpn ? root.vpn.routingProfiles : []
+
+                  delegate: CursorSurface {
+                    id: routeRow
+                    required property var modelData
+                    width: parent ? parent.width : 0
+                    implicitHeight: Math.max(Style.space(36), routeContent.implicitHeight + Style.space(10))
+                    current: !!root.vpn && root.vpn.routingId === modelData.id
+                    hasCursor: root.hoveredRoute === modelData.id
+                    foreground: root.foreground
+
+                    MouseArea {
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      cursorShape: Qt.PointingHandCursor
+                      onContainsMouseChanged: {
+                        if (containsMouse) root.hoveredRoute = modelData.id
+                        else if (root.hoveredRoute === modelData.id) root.hoveredRoute = ""
+                      }
+                      onClicked: if (root.vpn) root.vpn.setRouting(modelData.id)
+                    }
+
+                    RowLayout {
+                      id: routeContent
+                      anchors.left: parent.left
+                      anchors.leftMargin: Style.space(10)
+                      anchors.right: parent.right
+                      anchors.rightMargin: Style.space(4)
+                      anchors.verticalCenter: parent.verticalCenter
+                      spacing: Style.space(4)
+
+                      Text {
+                        Layout.preferredWidth: Style.space(12)
+                        textFormat: Text.PlainText
+                        text: root.vpn && root.vpn.routingId === routeRow.modelData.id ? "✓" : ""
+                        color: root.foreground
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.bodySmall
+                        font.bold: true
+                      }
+
+                      Column {
+                        Layout.fillWidth: true
+                        spacing: Style.space(1)
+
+                        Text {
+                          width: parent.width
+                          textFormat: Text.PlainText
+                          text: String(routeRow.modelData.name || "")
+                          color: root.foreground
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.bodySmall
+                          font.bold: !!root.vpn && root.vpn.routingId === routeRow.modelData.id
+                          elide: Text.ElideRight
+                        }
+
+                        Text {
+                          width: parent.width
+                          textFormat: Text.PlainText
+                          text: root.routingMeta(routeRow.modelData)
+                          color: root.dim
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.caption
+                          elide: Text.ElideRight
+                        }
+                      }
+
+                      PanelActionButton {
+                        visible: String(routeRow.modelData.url || "") !== ""
+                        iconText: "󰑐"
+                        tooltipText: root.t("vpn.routingRefresh", "Refresh profile")
+                        foreground: root.foreground
+                        fontFamily: root.fontFamily
+                        enabled: !!root.vpn && !root.vpn.busy
+                        Layout.alignment: Qt.AlignVCenter
+                        onClicked: if (root.vpn) root.vpn.refreshRouting(routeRow.modelData.id)
+                      }
+
+                      PanelActionButton {
+                        iconText: "󰆴"
+                        tooltipText: root.t("vpn.routingDelete", "Delete profile")
+                        foreground: root.foreground
+                        hoverColor: root.urgent
+                        fontFamily: root.fontFamily
+                        enabled: !!root.vpn && !root.vpn.busy
+                        Layout.alignment: Qt.AlignVCenter
+                        onClicked: if (root.vpn) root.vpn.removeRouting(routeRow.modelData.id)
+                      }
+                    }
+                  }
+                }
+              }
+
+              Text {
+                visible: !!root.vpn && root.vpn.routingError !== ""
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.vpn ? root.vpn.routingError : ""
+                color: root.urgent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+              }
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.t("vpn.routingAddHint", "A link to Happ/INCY JSON, a deeplink, base64, or the JSON itself.")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(6)
+
+                TextField {
+                  id: routingField
+                  Layout.fillWidth: true
+                  Layout.fillHeight: true
+                  text: root.routingDraft
+                  placeholderText: root.t("vpn.routingAddPlaceholder", "https://… or incy://…")
+                  foreground: root.foreground
+                  accent: root.accent
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  verticalPadding: Style.space(7)
+                  onTextChanged: root.routingDraft = text
+                  Keys.onEscapePressed: function(event) {
+                    root.page = 0
+                    focusContent()
+                    event.accepted = true
+                  }
+                  Keys.onReturnPressed: function(event) {
+                    root.addRoutingDraft()
+                    event.accepted = true
+                  }
+                }
+
+                Button {
+                  text: root.t("vpn.add", "Add")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.bodySmall
+                  verticalPadding: Style.space(7)
+                  bordered: true
+                  Layout.fillHeight: true
+                  Layout.alignment: Qt.AlignVCenter
+                  enabled: root.routingDraft.trim() !== "" && !(root.vpn && root.vpn.busy)
+                  opacity: enabled ? 1 : 0.55
+                  onClicked: root.addRoutingDraft()
+                }
+              }
+
+              Button {
+                text: root.t("vpn.routingAddRoscom", "RoscomVPN JSON")
+                iconText: "󰐕"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.caption
+                verticalPadding: Style.space(5)
+                bordered: true
+                enabled: !(root.vpn && root.vpn.busy)
+                opacity: enabled ? 1 : 0.55
+                onClicked: {
+                  if (!root.vpn) return
+                  root.routingPending = root.vpn.addRouting(root.roscomRoutingUrl)
+                }
+              }
             }
+
 
             // ---------- TUN ----------
             Column {

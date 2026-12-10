@@ -17,12 +17,13 @@ DEFAULT_STATE = {
     "subscription": None,
     "profiles": [],
     "active_profile": "",
+    "routing_profiles": [],
     "settings": {
         "port": 7890,
         "capture": dict(DEFAULT_LAYERS),
         "mode": "socks",
         "connect_on_login": False,
-        "routing": "roscomvpn",
+        "routing": "builtin:roscomvpn",
         "last_node": "AUTO",
     },
     "runtime": {
@@ -38,6 +39,7 @@ DEFAULT_STATE = {
         "last_error_at": 0,
         "exit_ip": "",
         "exit_ip_at": 0,
+        "routing_error": "",
     },
 }
 
