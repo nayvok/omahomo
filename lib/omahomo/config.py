@@ -266,14 +266,19 @@ def build_from_proxies(proxies, secret, socket_path, mixed_port=0, routing_plan=
         + "".join("    - %s\n" % item for item in SNIFF_SKIP)
     )
 
+    # List the proxies explicitly in source order. include-all-proxies would
+    # let mihomo order them itself (alphabetically), and providers often put
+    # their auto entry, regions and whitelists in a deliberate order that the
+    # panel should show as-is.
+    group_rows = "".join("      - %s\n" % _quote(name) for name in names)
     chunks.append(
         "proxy-groups:\n"
         "  - name: PROXY\n"
         "    type: select\n"
-        "    include-all-proxies: true\n"
         "    proxies:\n"
         "      - AUTO\n"
-        "  - name: AUTO\n"
+        + group_rows
+        + "  - name: AUTO\n"
         "    type: url-test\n"
         "    include-all-proxies: true\n"
         "    url: https://www.gstatic.com/generate_204\n"

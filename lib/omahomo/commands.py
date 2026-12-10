@@ -127,27 +127,16 @@ def _source(st):
         return ""
 
 
-def _node_section(name):
-    if name in ("AUTO",):
-        return "auto"
-    if "Белый список" in name or "Белые списки" in name:
-        return "whitelist"
-    if name.startswith("🚀") or "Авто" in name or "Осталось трафика" in name:
-        return "service"
-    return "countries"
-
-
 def _clean_label(name):
     return str(name or "").strip()
 
 
-def _node_rows(names, delays, selected, selected_kind, auto_now="", manual=False):
+def _node_rows(names, delays, selected, selected_kind, auto_now=""):
     rows = [
         {
             "name": "AUTO",
             "label": "Auto",
             "kind": "auto",
-            "section": "auto",
             "delay": int(delays.get(auto_now, 0) or 0) if selected_kind == "auto" else 0,
             "current": selected_kind == "auto",
         }
@@ -160,7 +149,6 @@ def _node_rows(names, delays, selected, selected_kind, auto_now="", manual=False
                 "name": name,
                 "label": _clean_label(name),
                 "kind": "node",
-                "section": "manual" if manual else _node_section(name),
                 "delay": int(delays.get(name, 0) or 0),
                 "current": selected_kind == "node" and selected == name,
             }
@@ -458,7 +446,6 @@ def _status(st=None):
     desired = _layers(st)
     active_profile = profiles.active(st)
     active_public = profiles.public(active_profile)
-    manual = bool(active_profile and active_profile.get("kind") == "manual")
     api_up = manager.controller_up()
     configs = {}
     delays = {}
@@ -494,7 +481,7 @@ def _status(st=None):
         sys_state = sysproxy.state(port)
     except Exception:
         sys_state = {"mode": "", "host": "", "port": 0, "active": False}
-    rows = _node_rows(names, delays, selected, selected_kind, auto_now, manual)
+    rows = _node_rows(names, delays, selected, selected_kind, auto_now)
     caps = manager.cap_effective() if api_up else False
     return {
         "ok": True,

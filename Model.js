@@ -3,30 +3,6 @@ function intValue(value, fallback) {
   return isFinite(number) ? number : fallback
 }
 
-function sectionOrder(section) {
-  if (section === "auto") return 0
-  if (section === "countries") return 1
-  if (section === "manual") return 2
-  if (section === "whitelist") return 3
-  return 4
-}
-
-function sortKey(label) {
-  return String(label || "").replace(/^[^0-9A-Za-z\u0400-\u04FF]+/, "").toLowerCase()
-}
-
-function sortNodes(nodes, locale) {
-  var list = Array.isArray(nodes) ? nodes.slice() : []
-  return list.sort(function(a, b) {
-    var orderA = sectionOrder(a.section)
-    var orderB = sectionOrder(b.section)
-    if (orderA !== orderB) return orderA - orderB
-    var keyA = sortKey(a.label)
-    var keyB = sortKey(b.label)
-    try { return keyA.localeCompare(keyB, locale || undefined) } catch (error) { return keyA < keyB ? -1 : (keyA > keyB ? 1 : 0) }
-  })
-}
-
 function filterNodes(nodes, query) {
   var list = Array.isArray(nodes) ? nodes : []
   var needle = String(query || "").trim().toLowerCase()
@@ -39,15 +15,6 @@ function filterNodes(nodes, query) {
     if (haystack.indexOf(needle) !== -1) result.push(node)
   }
   return result
-}
-
-function sectionLabel(section, tr) {
-  var t = typeof tr === "function" ? tr : function(key, english) { return english }
-  if (section === "auto") return t("vpn.sectionAuto", "Auto")
-  if (section === "countries") return t("vpn.sectionCountries", "Countries")
-  if (section === "manual") return t("vpn.sectionManual", "Mine")
-  if (section === "whitelist") return t("vpn.sectionWhitelist", "Whitelists")
-  return t("vpn.sectionService", "Service")
 }
 
 function nodeIndex(nodes, name) {
@@ -227,9 +194,7 @@ function statusTitle(vpn, tr) {
 if (typeof module !== "undefined") {
   module.exports = {
     intValue: intValue,
-    sortNodes: sortNodes,
     filterNodes: filterNodes,
-    sectionLabel: sectionLabel,
     nodeIndex: nodeIndex,
     formatDelay: formatDelay,
     formatGiB: formatGiB,

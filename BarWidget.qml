@@ -60,6 +60,11 @@ Panel {
   property bool previewError: false
   property bool previewOff: false
 
+  // The scroll bars sit in the panel's own padding instead of over the text.
+  // Content width stays symmetric: the flickable reaches this far to the
+  // right and its column subtracts the same amount.
+  readonly property real scrollReach: Math.max(0, panel.padding - Style.space(4))
+
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   function t(key, fallback) {
@@ -91,7 +96,9 @@ Panel {
 
   readonly property var serverModel: {
     if (!vpn) return []
-    return Model.sortNodes(Model.filterNodes(vpn.nodes, search), Commons.I18n.formatLocale)
+    // Keep the provider's order: many subscriptions put their auto entry,
+    // regions and whitelists where they want them, and that order is information.
+    return Model.filterNodes(vpn.nodes, search)
   }
   readonly property var currentNode: {
     if (!vpn) return null
@@ -167,6 +174,7 @@ Panel {
 
   function openServerList() {
     if (!serverListOpen) {
+      root.holdPanelHeight()
       serverListOpen = true
       nodeCursor = Model.nodeIndex(serverModel, vpn ? (vpn.selectedKind === "auto" ? "AUTO" : vpn.selected) : "AUTO")
       Qt.callLater(function() {
@@ -179,9 +187,25 @@ Panel {
   }
 
   function closeServerList() {
+    root.holdPanelHeight()
     serverListOpen = false
     focusSection = 2
     focusContent()
+  }
+
+  // While the list expands or collapses, let the card follow its height
+  // directly. The panel's own height animation would otherwise lag behind
+  // the list and leave an empty strip at the bottom. It takes over again
+  // once the list has settled.
+  function holdPanelHeight() {
+    if (panel) panel.heightLive = false
+    listHeightTimer.restart()
+  }
+
+  Timer {
+    id: listHeightTimer
+    interval: 240
+    onTriggered: if (panel) panel.heightLive = true
   }
 
   function activateCursor() {
@@ -900,107 +924,146 @@ Panel {
               onHoveredRow: root.setServerCursor()
             }
 
-            TextField {
-              id: searchField
-              visible: root.showServers && root.serverListOpen
-              width: parent.width
-              text: root.search
-              placeholderText: root.t("vpn.search", "Search servers…")
-              foreground: root.foreground
-              accent: root.accent
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.bodySmall
-              verticalPadding: Style.space(6)
-              onTextChanged: root.search = text
-              Keys.onDownPressed: function(event) {
-                root.focusSection = 3
-                root.focusContent()
-                event.accepted = true
-              }
-              Keys.onEscapePressed: function(event) {
-                root.closeServerList()
-                event.accepted = true
-              }
-              Keys.onReturnPressed: function(event) {
-                root.focusSection = 3
-                root.focusContent()
-                event.accepted = true
-              }
-            }
-
+            // Search and the list open and close as one block. The block is
+            // clipped while its height animates, and the list inside keeps its
+            // full size, so collapsing never re-lays out every row frame by
+            // frame and nothing below it jumps.
             Item {
-              id: serverListClip
-              width: parent.width
+              id: serverPanel
+              width: parent.width + root.scrollReach
               visible: root.showServers && (root.serverListOpen || height > 0)
               height: root.showServers && root.serverListOpen
-                ? Math.max(Style.space(38), Math.min(serverList.contentHeight, Style.space(238)))
+                ? searchField.implicitHeight + Style.space(12) + listHeight
                 : 0
               clip: true
 
-              Behavior on height {
-                NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+              readonly property real listHeight: {
+                var count = root.serverModel.length
+                if (count <= 0) return Style.space(38)
+                var content = count * rowProbe.implicitHeight + Math.max(0, count - 1) * Style.space(3)
+                return Math.max(Style.space(38), Math.min(content, Style.space(238)))
               }
 
-              ListView {
-                id: serverList
-                anchors.fill: parent
-                model: root.serverModel
-                clip: true
-                spacing: Style.space(3)
-                boundsBehavior: Flickable.StopAtBounds
-                interactive: contentHeight > height
-                currentIndex: root.nodeCursor
-                section.property: "section"
-                section.criteria: ViewSection.FullString
-                section.delegate: PanelSectionHeader {
-                  width: ListView.view.width - Style.space(10)
-                  text: Model.sectionLabel(section, root.t).toUpperCase()
+              Behavior on height {
+                // The card tracks this height directly while the list moves,
+                // so this is the one animation driving the collapse.
+                NumberAnimation {
+                  duration: Style.duration(200)
+                  easing.type: Easing.Bezier
+                  easing.bezierCurve: Style.easeOut
+                }
+              }
+
+              // Measures one server row without being part of the list.
+              ServerRow {
+                id: rowProbe
+                width: parent.width
+                visible: false
+                node: null
+              }
+
+              Column {
+                width: serverPanel.width - root.scrollReach
+                spacing: Style.space(12)
+
+                TextField {
+                  id: searchField
+                  width: parent.width
+                  text: root.search
+                  placeholderText: root.t("vpn.search", "Search servers…")
                   foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  topPadding: Style.space(5)
-                  bottomPadding: Style.space(1)
-                }
-                ScrollBar.vertical: ScrollBar {
-                  id: serverScroll
-                  policy: ScrollBar.AsNeeded
-                  width: Style.space(3)
-                }
-                onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
-                onCountChanged: if (root.nodeCursor >= count) root.nodeCursor = Math.max(0, count - 1)
-
-                delegate: Item {
-                  required property var modelData
-                  required property int index
-                  width: ListView.view.width - Style.space(10)
-                  height: nodeRow.implicitHeight
-
-                  ServerRow {
-                    id: nodeRow
-                    width: parent.width
-                    node: modelData
-                    interactive: true
-                    hasCursor: root.cursorActive && root.focusSection === 3 && root.nodeCursor === index
-                    onActivated: {
-                      root.nodeCursor = index
-                      if (root.vpn) root.vpn.selectNode(modelData.name)
-                    }
-                    onHoveredRow: {
-                      root.cursorActive = true
-                      root.focusSection = 3
-                      root.nodeCursor = index
-                    }
+                  accent: root.accent
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  verticalPadding: Style.space(6)
+                  onTextChanged: root.search = text
+                  Keys.onDownPressed: function(event) {
+                    root.focusSection = 3
+                    root.focusContent()
+                    event.accepted = true
+                  }
+                  Keys.onEscapePressed: function(event) {
+                    root.closeServerList()
+                    event.accepted = true
+                  }
+                  Keys.onReturnPressed: function(event) {
+                    root.focusSection = 3
+                    root.focusContent()
+                    event.accepted = true
                   }
                 }
-              }
 
-              Text {
-                anchors.centerIn: parent
-                visible: root.serverModel.length === 0
-                textFormat: Text.PlainText
-                text: root.t("vpn.noServers", "No servers match")
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.bodySmall
+                Item {
+                  id: serverListClip
+                  // The list reaches into the panel padding too, where its
+                  // scroll bar sits; the rows inside keep the column width,
+                  // so the list is inset the same on both sides as the text.
+                  width: serverPanel.width
+                  height: serverPanel.listHeight
+                  clip: true
+
+                  ListView {
+                    id: serverList
+                    anchors.top: parent.top
+                    anchors.left: parent.left
+                    width: parent.width
+                    height: serverPanel.listHeight
+                    model: root.serverModel
+                    clip: true
+                    spacing: Style.space(3)
+                    boundsBehavior: Flickable.StopAtBounds
+                    interactive: root.serverListOpen && contentHeight > height
+                    currentIndex: root.nodeCursor
+                    ScrollBar.vertical: ScrollBar {
+                      id: serverScroll
+                      policy: ScrollBar.AsNeeded
+                      width: Style.space(3)
+                      padding: 0
+                      contentItem: Rectangle {
+                        radius: width / 2
+                        color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.4)
+                      }
+                      background: Rectangle { color: "transparent" }
+                    }
+                    onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+                    onCountChanged: if (root.nodeCursor >= count) root.nodeCursor = Math.max(0, count - 1)
+
+                    delegate: Item {
+                      required property var modelData
+                      required property int index
+                      width: ListView.view.width - root.scrollReach
+                      height: nodeRow.implicitHeight
+
+                      ServerRow {
+                        id: nodeRow
+                        width: parent.width
+                        node: modelData
+                        interactive: true
+                        hasCursor: root.cursorActive && root.focusSection === 3 && root.nodeCursor === index
+                        onActivated: {
+                          root.nodeCursor = index
+                          if (root.vpn) root.vpn.selectNode(modelData.name)
+                        }
+                        onHoveredRow: {
+                          root.cursorActive = true
+                          root.focusSection = 3
+                          root.nodeCursor = index
+                        }
+                      }
+                    }
+                  }
+
+                  Text {
+                    anchors.centerIn: parent
+                    anchors.horizontalCenterOffset: -root.scrollReach / 2
+                    visible: root.serverModel.length === 0
+                    textFormat: Text.PlainText
+                    text: root.t("vpn.noServers", "No servers match")
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                  }
+                }
               }
             }
 
@@ -1021,8 +1084,13 @@ Panel {
         Flickable {
           id: settingsFlick
           visible: root.page === 1
-          width: parent.width
+          // Reach into the panel padding on the right, where the scroll bar
+          // sits just inside the frame. The column below gives that reach
+          // back, so the text keeps the same margin on both sides whether
+          // the page scrolls or not.
+          width: parent.width + root.scrollReach
           height: visible ? Math.min(settingsColumn.implicitHeight, Style.space(640)) : 0
+          contentWidth: width
           contentHeight: settingsColumn.implicitHeight
           clip: true
           boundsBehavior: Flickable.StopAtBounds
@@ -1032,12 +1100,19 @@ Panel {
             id: settingsScroll
             policy: ScrollBar.AsNeeded
             width: Style.space(3)
+            // A 3 px bar needs zero padding, or the stock paddings leave the
+            // handle no room at all and it disappears.
+            padding: 0
+            contentItem: Rectangle {
+              radius: width / 2
+              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.4)
+            }
+            background: Rectangle { color: "transparent" }
           }
 
           Column {
             id: settingsColumn
-            // Keep the scrollbar in its own gutter instead of over the text.
-            width: settingsFlick.width - Style.space(10)
+            width: settingsFlick.width - root.scrollReach
             spacing: Style.space(12)
 
             // ---------- Settings header ----------

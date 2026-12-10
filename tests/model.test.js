@@ -2,19 +2,19 @@ const assert = require("assert")
 const Model = require("../Model.js")
 
 const nodes = [
-  { name: "AUTO", label: "Auto", section: "auto", delay: 40 },
-  { name: "nl", label: "🇳🇱 Нидерланды", section: "countries", delay: 20 },
-  { name: "de", label: "🇩🇪 Германия", section: "countries", delay: 50 },
-  { name: "w", label: "🇩🇪 Белый список 7a", section: "whitelist", delay: 0 },
-  { name: "s", label: "🚀 Авто выбор", section: "service", delay: 0 },
+  { name: "AUTO", label: "Auto", delay: 40 },
+  { name: "nl", label: "🇳🇱 Нидерланды", delay: 20 },
+  { name: "de", label: "🇩🇪 Германия", delay: 50 },
+  { name: "w", label: "🇩🇪 Белый список 7a", delay: 0 },
+  { name: "s", label: "🚀 Авто выбор", delay: 0 },
 ]
 
-assert.deepStrictEqual(Model.sortNodes(nodes).map(n => n.name), ["AUTO", "de", "nl", "w", "s"])
+// The provider's order is meaningful: filtering must not re-sort it.
+assert.deepStrictEqual(Model.filterNodes(nodes, "").map(n => n.name), ["AUTO", "nl", "de", "w", "s"])
 assert.deepStrictEqual(Model.filterNodes(nodes, "герм").map(n => n.name), ["de"])
 assert.strictEqual(Model.formatDelay(0), "—")
 assert.strictEqual(Model.formatDelay(42), "42 ms")
 assert.strictEqual(Model.usedTraffic({ upload: 5, download: 7 }), 12)
-assert.strictEqual(Model.sectionLabel("countries", (key, english) => english), "Countries")
 console.log("model tests passed")
 
 process.env.TZ = process.env.TZ || "UTC"
@@ -33,11 +33,6 @@ assert.strictEqual(Model.captureHint({ system: true, tun: true }, 7890, (k, e) =
 assert.strictEqual(Model.captureHint({ socks: false, system: false, tun: true }, 7890, (k, e) => k), "vpn.captureHintTun")
 assert.strictEqual(Model.captureSummary({ socks: false, system: false, tun: true }, (k, e) => e), "TUN")
 assert.strictEqual(Model.captureSummary({ socks: true, system: true, tun: false }, (k, e) => e), "System proxy")
-
-// Manual profile nodes sort after countries and before whitelists.
-const manualNodes = nodes.concat([{ name: "m", label: "Manual", section: "manual", delay: 0 }])
-assert.deepStrictEqual(Model.sortNodes(manualNodes).map(n => n.name), ["AUTO", "de", "nl", "m", "w", "s"])
-assert.strictEqual(Model.sectionLabel("manual", (key, english) => english), "Mine")
 
 // Traffic units and profile lines.
 assert.strictEqual(Model.formatBytes(1536), "1.5 KiB")

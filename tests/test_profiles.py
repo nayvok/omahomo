@@ -178,8 +178,11 @@ class ManualProfileTests(IsolatedCase):
         self.assertTrue(paths.profile_file("manual").exists())
         self.assertIn("proxies:", self.read_config())
         self.assertIn("Test Reality", self.read_config())
-        sections = {row["name"]: row["section"] for row in result["nodes"]}
-        self.assertEqual(sections["Test Reality"], "manual")
+        self.assertEqual(
+            [row["name"] for row in result["nodes"]],
+            ["AUTO", "Test Reality", "Test WS"],
+        )
+        self.assertNotIn("section", result["nodes"][1])
         self.assertNotIn(LINK_REALITY, json.dumps(result, ensure_ascii=False))
 
         one = commands.profile_remove_node("manual", "Test WS")

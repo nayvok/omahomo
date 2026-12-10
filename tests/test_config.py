@@ -60,6 +60,15 @@ class ConfigTests(unittest.TestCase):
         self.assertIn("stack: gvisor", text)
         self.assertIn("name: PROXY", text)
         self.assertIn("include-all-proxies: true", text)
+        proxy_group = text[text.index("  - name: PROXY"):text.index("  - name: AUTO")]
+        self.assertNotIn("include-all-proxies", proxy_group)
+        self.assertIn(
+            '    proxies:\n'
+            '      - AUTO\n'
+            '      - "🇳🇱 Нидерланды "\n'
+            '      - "🇩🇪 Германия"\n',
+            proxy_group,
+        )
         self.assertIn("MATCH,PROXY", text)
         self.assertIn("🇳🇱 Нидерланды ", text)
         self.assertNotIn("external-controller: 127.0.0.1:9090", text)
