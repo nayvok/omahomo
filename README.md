@@ -192,6 +192,14 @@ cached for a symlinked plugin), restart the shell instead:
 omarchy restart shell
 ```
 
+When even a restart appears to render the previous build, clear the shell's
+QML disk cache once and restart again:
+
+```bash
+rm -rf ~/.cache/quickshell/qmlcache
+omarchy restart shell
+```
+
 Validation and tests:
 
 ```bash

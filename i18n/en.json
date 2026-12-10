@@ -150,5 +150,7 @@
   "vpn.expandProfile": "Show servers",
   "vpn.collapseProfile": "Hide servers",
   "vpn.add": "Add",
-  "vpn.connection": "Connection"
+  "vpn.connection": "Connection",
+  "vpn.tunReady": "TUN is ready — the system service carries the network capabilities.",
+  "vpn.copied": "Copied"
 }

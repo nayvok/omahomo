@@ -108,7 +108,7 @@
   "vpn.enabled": "Вкл",
   "vpn.unknown": "неизвестно",
   "vpn.retry": "Повторить",
-  "vpn.dismiss": "Закрыть",
+  "vpn.dismiss": "Скрыть",
   "vpn.details": "Подробности",
   "vpn.noData": "—",
   "vpn.ms": "ms",
@@ -152,5 +152,7 @@
   "vpn.expandProfile": "Показать серверы",
   "vpn.collapseProfile": "Скрыть серверы",
   "vpn.add": "Добавить",
-  "vpn.connection": "Подключение"
+  "vpn.connection": "Подключение",
+  "vpn.tunReady": "TUN готов — системный сервис с сетевыми возможностями.",
+  "vpn.copied": "Скопировано"
 }

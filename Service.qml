@@ -53,13 +53,7 @@ Item {
     if (value && typeof value === "object") return layersFrom(value)
     return layersForMode(String(settingsState.mode || "socks"))
   }
-  readonly property var captureActive: {
-    var value = connection ? connection.capture_active : null
-    if (value && typeof value === "object") return layersFrom(value)
-    return layersForMode("socks")
-  }
   readonly property string capture: pendingCapture !== "" ? pendingCapture : primaryOf(captureLayers)
-  readonly property string captureSummary: pendingCapture !== "" ? pendingCapture : captureSummaryOf(captureLayers)
   readonly property string mode: String(connection.mode || "rule")
   readonly property int port: intValue(connection.port, intValue(settingsState.port, 7890))
   readonly property bool tunReady: !!core.tun_caps
@@ -124,6 +118,10 @@ Item {
     if (value.indexOf("subscription fetch failed") !== -1) return t("vpn.subscriptionFailed", "Subscription download failed")
     if (value.indexOf("subscription is larger") !== -1) return t("vpn.subscriptionFailed", "Subscription download failed")
     if (value.indexOf("unsupported subscription format") !== -1) return t("vpn.subscriptionFormatFailed", "Unsupported subscription format")
+    if (value.indexOf("at least one capture layer") !== -1) return t("vpn.captureLast", "At least one capture layer must stay on")
+    if (value.indexOf("the system proxy needs SOCKS5") !== -1) return t("vpn.captureLocked", "The system proxy needs SOCKS5; turn the system proxy off first")
+    if (value.indexOf("no profiles configured") !== -1) return t("vpn.noProfiles", "No profiles")
+    if (value.indexOf("unknown capture layer") !== -1) return t("vpn.actionFailed", "Action failed")
     return value
   }
 
@@ -156,15 +154,6 @@ Item {
     return "socks"
   }
 
-  function captureSummaryOf(layers) {
-    if (!layers) return "socks"
-    var parts = []
-    if (layers.socks) parts.push("socks")
-    if (layers.system) parts.push("system")
-    if (layers.tun) parts.push("tun")
-    return parts.join("+")
-  }
-
   function layerShown(layer) {
     if (pendingLayer === layer) return pendingValue
     return !!(captureLayers && captureLayers[layer])
@@ -185,7 +174,7 @@ Item {
     if (data.connection && typeof data.connection === "object") {
       connection = data.connection
       if (!connection.enabled) exitIp = ""
-      else if (connection.exit_ip !== undefined && connection.exit_ip !== "") exitIp = String(connection.exit_ip)
+      else if (connection.exit_ip !== undefined) exitIp = String(connection.exit_ip)
     }
     if (data.subscription !== undefined) subscription = data.subscription && typeof data.subscription === "object" ? data.subscription : null
     if (data.profile !== undefined) profile = data.profile && typeof data.profile === "object" ? data.profile : null

@@ -134,7 +134,12 @@ def main(argv=None):
         elif args.command == "exit-ip":
             result = commands.exit_ip()
         elif args.command == "version":
-            result = {"ok": True, "version": "1.0.0", "mihomo": manager.mihomo_bin()}
+            manifest = Path(__file__).resolve().parent.parent / "manifest.json"
+            try:
+                version = str(json.loads(manifest.read_text(encoding="utf-8")).get("version") or "")
+            except Exception:
+                version = ""
+            result = {"ok": True, "version": version or "1.0.1", "mihomo": manager.mihomo_bin()}
         elif args.command == "logs":
             result = {"ok": True, "log": manager.log_tail(30)}
         elif args.command == "profile":

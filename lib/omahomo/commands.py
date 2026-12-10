@@ -267,6 +267,9 @@ def _apply_capture(st, layers, previous=None, snapshot=None):
     _settings(st)["capture"] = layers
     _settings(st)["mode"] = state.primary_mode(layers)
     _runtime(st)["mode"] = _settings(st)["mode"]
+    # The exit IP belongs to the previous route; never show it under a new one.
+    st.setdefault("meta", {})["exit_ip"] = ""
+    st["meta"]["exit_ip_at"] = 0
     return layers
 
 
@@ -327,9 +330,19 @@ def _ensure_ready(st):
     binary = manager.mihomo_bin()
     if not binary:
         raise CommandFailure("mihomo is not installed")
-    _ensure_config(source)
+    changed = _ensure_config(source)
     manager_state = manager.ensure_running()
     _runtime(st)["manager"] = manager_state
+    # The running core may still be on the previous config (an idle fallback,
+    # a config just written for a new profile). Make it read the file before
+    # any API call that expects PROXY/AUTO groups to exist.
+    groups = {}
+    try:
+        groups = manager.api().proxies().get("proxies", {})
+    except Exception:
+        groups = {}
+    if changed or "PROXY" not in groups:
+        manager.reload_config()
 
 
 def _clear(st):
