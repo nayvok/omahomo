@@ -342,8 +342,8 @@ Panel {
 
   function routingDescription() {
     var id = vpn ? vpn.routingId : ""
-    if (id === "builtin:direct") return root.t("vpn.routingDirectHint", "All connections go direct, without the VPN.")
-    return root.t("vpn.routingGlobalHint", "All traffic goes through the selected server.")
+    if (id === "builtin:direct") return root.t("vpn.routingDirectHint", "Traffic bypasses the VPN.")
+    return root.t("vpn.routingGlobalHint", "All traffic through the selected server.")
   }
 
   function routingBuiltinSelected() {
@@ -477,7 +477,9 @@ Panel {
     }
     function onLastErrorChanged() {
       if (root.vpn.lastError === "") return
-      if (root.vpn.actionName === "capture") root.showCaptureNotice(root.vpn.errorText)
+      // The banner already carries the error; drop any inline capture notice
+      // so the same message is not repeated under the modes.
+      root.captureNotice = ""
       if (root.profilePending) root.profilePending = false
     }
     function onLastSummaryChanged() {
@@ -709,7 +711,7 @@ Panel {
             Text {
               width: parent.width
               textFormat: Text.PlainText
-              text: root.t("vpn.coreMissingHint", "mihomo is required. Install it, then reopen the panel.")
+              text: root.t("vpn.coreMissingHint", "Install mihomo, then reopen the panel.")
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
@@ -755,7 +757,7 @@ Panel {
             Text {
               width: parent.width
               textFormat: Text.PlainText
-              text: root.t("vpn.noProfilesHint", "Add a subscription or a single VLESS link to start.")
+              text: root.t("vpn.noProfilesHint", "Add a subscription or a VLESS link.")
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
@@ -810,7 +812,7 @@ Panel {
             spacing: Style.space(6)
 
             PanelSectionHeader {
-              text: root.t("vpn.modes", "Capture").toUpperCase()
+              text: root.t("vpn.modes", "Mode").toUpperCase()
               foreground: root.foreground
               fontFamily: root.fontFamily
             }
@@ -1223,7 +1225,7 @@ Panel {
                 visible: !!root.vpn && root.vpn.profiles.length === 0
                 width: parent.width
                 textFormat: Text.PlainText
-                text: root.t("vpn.noProfilesHint", "Add a subscription or a single VLESS link to start.")
+                text: root.t("vpn.noProfilesHint", "Add a subscription or a VLESS link.")
                 color: root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
@@ -1511,7 +1513,7 @@ Panel {
                 visible: root.addMode === "subscription"
                 width: parent.width
                 textFormat: Text.PlainText
-                text: root.t("vpn.subscriptionHint", "HTTPS Clash/Mihomo URL. Stored locally with 0600 permissions.")
+                text: root.t("vpn.subscriptionHint", "Clash/Mihomo HTTPS link")
                 color: root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
@@ -1570,7 +1572,7 @@ Panel {
                 Text {
                   width: parent.width
                   textFormat: Text.PlainText
-                  text: root.t("vpn.vlessHint", "Reality, TLS, WS, gRPC and H2. One link per line.")
+                  text: root.t("vpn.vlessHint", "One VLESS link per line.")
                   color: root.dim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
@@ -1724,7 +1726,7 @@ Panel {
               spacing: Style.space(6)
 
               PanelSectionHeader {
-                text: root.t("vpn.onLogin", "On login").toUpperCase()
+                text: root.t("vpn.onLogin", "At system login").toUpperCase()
                 foreground: root.foreground
                 fontFamily: root.fontFamily
               }
@@ -1757,16 +1759,6 @@ Panel {
                 text: root.t("vpn.routing", "Routing").toUpperCase()
                 foreground: root.foreground
                 fontFamily: root.fontFamily
-              }
-
-              Text {
-                width: parent.width
-                textFormat: Text.PlainText
-                text: root.t("vpn.routingHint", "Pick a preset, use a profile from a subscription, or add one by link.")
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.Wrap
               }
 
               RowLayout {
@@ -1931,14 +1923,10 @@ Panel {
                 elide: Text.ElideRight
               }
 
-              Text {
-                width: parent.width
-                textFormat: Text.PlainText
-                text: root.t("vpn.routingAddHint", "A link to Happ/INCY JSON, a deeplink, base64, or the JSON itself.")
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.Wrap
+              Item { width: 1; height: Style.space(4) }
+
+              InfoLabel {
+                text: root.t("vpn.routingAddByLink", "Add by link").toUpperCase()
               }
 
               RowLayout {
@@ -1950,7 +1938,7 @@ Panel {
                   Layout.fillWidth: true
                   Layout.fillHeight: true
                   text: root.routingDraft
-                  placeholderText: root.t("vpn.routingAddPlaceholder", "https://… or incy://…")
+                  placeholderText: root.t("vpn.routingAddPlaceholder", "https://…, incy://… or JSON")
                   foreground: root.foreground
                   accent: root.accent
                   font.family: root.fontFamily
@@ -2004,7 +1992,7 @@ Panel {
               Text {
                 width: parent.width
                 textFormat: Text.PlainText
-                text: root.t("vpn.diagnosticsHint", "Check the core, controller and TUN")
+                text: root.t("vpn.diagnosticsHint", "Core, controller and TUN")
                 color: root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
@@ -2219,9 +2207,9 @@ Panel {
     enabled: !root.vpn || !root.vpn.busy
     opacity: unavailable ? 0.58 : (enabled ? 1.0 : 0.55)
     hasCursor: root.cursorActive && root.focusSection === 1 && root.modeIndex === pill.slot
-    tooltipText: pill.captureLayer === "socks" ? root.t("vpn.modeTooltipSocks", "Local SOCKS5/HTTP proxy for apps that point at it")
-      : pill.captureLayer === "system" ? root.t("vpn.modeTooltipSystem", "Desktop proxy via gsettings and environment")
-      : (unavailable ? root.t("vpn.setupHintShort", "TUN needs the system service with network capabilities.") : root.t("vpn.modeTooltipTun", "Transparent tunnel for every app"))
+    tooltipText: pill.captureLayer === "socks" ? root.t("vpn.modeTooltipSocks", "Local proxy for individual apps")
+      : pill.captureLayer === "system" ? root.t("vpn.modeTooltipSystem", "System-wide proxy")
+      : (unavailable ? root.t("vpn.setupHintShort", "Set up TUN access first") : root.t("vpn.modeTooltipTun", "Tunnel for all traffic"))
     onClicked: {
       if (!root.vpn) return
       root.modeIndex = pill.slot

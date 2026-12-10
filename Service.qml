@@ -128,8 +128,8 @@ Item {
     if (value.indexOf("subscription is larger") !== -1) return t("vpn.subscriptionFailed", "Subscription download failed")
     if (value.indexOf("unsupported subscription format") !== -1) return t("vpn.subscriptionFormatFailed", "Unsupported subscription format")
     if (value.indexOf("routing profile") !== -1 || value.indexOf("routing download") !== -1 || value.indexOf("routing url") !== -1 || value.indexOf("routing deeplink") !== -1) return t("vpn.routingFailed", "Routing profile could not be loaded")
-    if (value.indexOf("at least one capture layer") !== -1) return t("vpn.captureLast", "At least one capture layer must stay on")
-    if (value.indexOf("the system proxy needs SOCKS5") !== -1) return t("vpn.captureLocked", "The system proxy needs SOCKS5; turn the system proxy off first")
+    if (value.indexOf("at least one capture layer") !== -1) return t("vpn.captureLast", "At least one mode must stay on")
+    if (value.indexOf("the system proxy needs SOCKS5") !== -1) return t("vpn.captureLocked", "Turn off the system proxy first — it relies on SOCKS5")
     if (value.indexOf("no profiles configured") !== -1) return t("vpn.noProfiles", "No profiles")
     if (value.indexOf("unknown capture layer") !== -1) return t("vpn.actionFailed", "Action failed")
     return value

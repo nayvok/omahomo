@@ -113,15 +113,15 @@ function captureHint(layers, port, tr) {
   var value = layersOf(layers)
   var hint
   if (value.system && value.tun) {
-    hint = t("vpn.captureHintAll", "SOCKS5/HTTP, the system proxy and TUN are on; the system proxy overlaps with TUN")
+    hint = t("vpn.captureHintAll", "All three modes on; the system proxy overlaps TUN")
   } else if (value.system) {
-    hint = t("vpn.captureHintSystem", "Apps that honour the desktop proxy; SOCKS5/HTTP is also listening on 127.0.0.1:%1")
+    hint = t("vpn.captureHintSystem", "System proxy; SOCKS5/HTTP on 127.0.0.1:%1")
   } else if (value.tun) {
     hint = value.socks
-      ? t("vpn.captureHintSocksTun", "SOCKS5/HTTP for apps that point at it, TUN for everything else")
-      : t("vpn.captureHintTun", "All traffic through TUN; the local SOCKS5/HTTP listener is off")
+      ? t("vpn.captureHintSocksTun", "SOCKS5/HTTP for apps, TUN for the rest")
+      : t("vpn.captureHintTun", "All traffic via TUN; local proxy off")
   } else {
-    hint = t("vpn.captureHintSocks", "Apps pointed at SOCKS5 or HTTP 127.0.0.1:%1")
+    hint = t("vpn.captureHintSocks", "Apps set to 127.0.0.1:%1")
   }
   return hint.replace("%1", String(port || ""))
 }
