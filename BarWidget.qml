@@ -1631,7 +1631,7 @@ Panel {
               }
             }
 
-            // ---------- Connection ----------
+            // ---------- Local port ----------
             PanelSeparator {
               foreground: root.foreground
             }
@@ -1641,33 +1641,19 @@ Panel {
               spacing: Style.space(6)
 
               PanelSectionHeader {
-                text: root.t("vpn.connection", "Connection").toUpperCase()
+                text: root.t("vpn.port", "Local port").toUpperCase()
                 foreground: root.foreground
                 fontFamily: root.fontFamily
               }
 
-              Column {
+              Text {
                 width: parent.width
-                spacing: Style.space(2)
-
-                Text {
-                  textFormat: Text.PlainText
-                  text: root.t("vpn.port", "Local port")
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                  font.bold: true
-                }
-
-                Text {
-                  width: parent.width
-                  textFormat: Text.PlainText
-                  text: root.t("vpn.portHint", "Mixed SOCKS5 + HTTP port on 127.0.0.1")
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                  wrapMode: Text.Wrap
-                }
+                textFormat: Text.PlainText
+                text: root.t("vpn.portHint", "SOCKS5/HTTP on 127.0.0.1")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
               }
 
               RowLayout {
@@ -1726,16 +1712,30 @@ Panel {
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.Wrap
               }
+            }
+
+            // ---------- On login ----------
+            PanelSeparator {
+              foreground: root.foreground
+            }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+
+              PanelSectionHeader {
+                text: root.t("vpn.onLogin", "On login").toUpperCase()
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
 
               Toggle {
                 width: parent.width
-                label: root.t("vpn.connectOnLogin", "Connect on login")
-                description: root.t("vpn.connectOnLoginHint", "Bring the VPN up on login with the last profile and capture layers.")
+                label: root.t("vpn.connectAutomatically", "Connect automatically")
                 checked: !!root.vpn && root.vpn.settingsState.connect_on_login === true
                 foreground: root.foreground
                 fontFamily: root.fontFamily
                 titleSize: Style.font.bodySmall
-                descriptionSize: Style.font.caption
                 opacity: root.vpn && root.vpn.busy ? 0.6 : 1
                 onClicked: {
                   if (!root.vpn || root.vpn.busy) return

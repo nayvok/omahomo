@@ -71,10 +71,9 @@
   "vpn.settings": "Settings",
   "vpn.settingsHint": "Port, routing and service setup",
   "vpn.port": "Local port",
-  "vpn.portHint": "One mixed SOCKS5 + HTTP port on 127.0.0.1",
+  "vpn.portHint": "SOCKS5/HTTP on 127.0.0.1",
   "vpn.portInvalid": "Port must be between 1024 and 65535",
   "vpn.apply": "Apply",
-  "vpn.connectOnLogin": "Connect on login",
   "vpn.routing": "Routing",
   "vpn.routingSubscription": "From subscription",
   "vpn.routingHint": "Pick a preset or add a profile by link.",
@@ -118,7 +117,6 @@
   "vpn.systemProxyFailed": "System proxy could not be enabled",
   "vpn.subscriptionFailed": "Subscription download failed",
   "vpn.subscriptionFormatFailed": "Unsupported subscription format",
-  "vpn.connectOnLoginHint": "Bring the VPN up on login. It works even if the VPN was off before logout; the last profile and capture layers are used.",
   "vpn.captureLocked": "The system proxy needs SOCKS5; turn the system proxy off first",
   "vpn.captureLast": "At least one capture layer must stay on",
   "vpn.captureHintSocksTun": "SOCKS5/HTTP for apps that point at it, TUN for everything else",
@@ -143,7 +141,6 @@
   "vpn.expandProfile": "Show servers",
   "vpn.collapseProfile": "Hide servers",
   "vpn.add": "Add",
-  "vpn.connection": "Connection",
   "vpn.copied": "Copied",
   "vpn.routingDirect": "Direct",
   "vpn.routingDirectHint": "All connections go direct, without the VPN.",
@@ -167,5 +164,7 @@
   "vpn.routingFailed": "Routing profile could not be loaded",
   "vpn.routingManual": "Custom profile",
   "vpn.routingImported": "Added profiles",
-  "vpn.actionTimeout": "The action timed out. Try again."
+  "vpn.actionTimeout": "The action timed out. Try again.",
+  "vpn.onLogin": "On login",
+  "vpn.connectAutomatically": "Connect automatically"
 }

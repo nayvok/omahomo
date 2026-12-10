@@ -73,10 +73,9 @@
   "vpn.settings": "Настройки",
   "vpn.settingsHint": "Порт, маршрутизация и сервис",
   "vpn.port": "Локальный порт",
-  "vpn.portHint": "Один смешанный SOCKS5 + HTTP порт на 127.0.0.1",
+  "vpn.portHint": "SOCKS5/HTTP на 127.0.0.1",
   "vpn.portInvalid": "Порт должен быть от 1024 до 65535",
   "vpn.apply": "Применить",
-  "vpn.connectOnLogin": "Подключаться при входе",
   "vpn.routing": "Маршрутизация",
   "vpn.routingSubscription": "Из подписки",
   "vpn.routingHint": "Выбери пресет или добавь профиль по ссылке.",
@@ -120,7 +119,6 @@
   "vpn.systemProxyFailed": "Не удалось включить системный прокси",
   "vpn.subscriptionFailed": "Не удалось скачать подписку",
   "vpn.subscriptionFormatFailed": "Неподдерживаемый формат подписки",
-  "vpn.connectOnLoginHint": "Поднимать VPN при входе в сессию. Сработает, даже если перед выходом VPN был выключен; профиль и слои захвата берутся последние выбранные.",
   "vpn.captureLocked": "Системному прокси нужен SOCKS5; сначала выключи системный прокси",
   "vpn.captureLast": "Последний слой захвата должен остаться включённым",
   "vpn.captureHintSocksTun": "SOCKS5/HTTP для приложений, которые на него смотрят, TUN — для всего остального",
@@ -145,7 +143,6 @@
   "vpn.expandProfile": "Показать серверы",
   "vpn.collapseProfile": "Скрыть серверы",
   "vpn.add": "Добавить",
-  "vpn.connection": "Подключение",
   "vpn.copied": "Скопировано",
   "vpn.routingDirect": "Напрямую",
   "vpn.routingDirectHint": "Все соединения идут напрямую, без VPN.",
@@ -169,5 +166,7 @@
   "vpn.routingFailed": "Не удалось загрузить профиль маршрутизации",
   "vpn.routingManual": "Свой профиль",
   "vpn.routingImported": "Добавленные профили",
-  "vpn.actionTimeout": "Действие зависло. Попробуй ещё раз."
+  "vpn.actionTimeout": "Действие зависло. Попробуй ещё раз.",
+  "vpn.onLogin": "При входе",
+  "vpn.connectAutomatically": "Подключаться автоматически"
 }
