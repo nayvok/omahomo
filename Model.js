@@ -121,7 +121,7 @@ function captureLabel(mode, tr) {
   var t = typeof tr === "function" ? tr : function(key, english) { return english }
   if (mode === "system") return t("vpn.captureSystem", "System proxy")
   if (mode === "tun") return t("vpn.captureTun", "TUN")
-  return t("vpn.captureSocks", "SOCKS5")
+  return t("vpn.captureSocks", "SOCKS5/HTTP")
 }
 
 function layersOf(layers) {
@@ -144,10 +144,19 @@ function captureSummary(layers, tr) {
 function captureHint(layers, port, tr) {
   var t = typeof tr === "function" ? tr : function(key, english) { return english }
   var value = layersOf(layers)
-  if (value.system && value.tun) return t("vpn.captureHintAll", "SOCKS5, the system proxy and TUN are on; the system proxy overlaps with TUN")
-  if (value.system) return t("vpn.captureHintSystem", "Apps that honour the desktop proxy setting")
-  if (value.tun) return t("vpn.captureHintSocksTun", "SOCKS5 for apps that point at it, TUN for everything else")
-  return t("vpn.captureHintSocks", "Only apps pointed at 127.0.0.1:%1").replace("%1", String(port || ""))
+  var hint
+  if (value.system && value.tun) {
+    hint = t("vpn.captureHintAll", "SOCKS5/HTTP, the system proxy and TUN are on; the system proxy overlaps with TUN")
+  } else if (value.system) {
+    hint = t("vpn.captureHintSystem", "Apps that honour the desktop proxy; SOCKS5/HTTP is also listening on 127.0.0.1:%1")
+  } else if (value.tun) {
+    hint = value.socks
+      ? t("vpn.captureHintSocksTun", "SOCKS5/HTTP for apps that point at it, TUN for everything else")
+      : t("vpn.captureHintTun", "All traffic through TUN; the local SOCKS5/HTTP listener is off")
+  } else {
+    hint = t("vpn.captureHintSocks", "Apps pointed at SOCKS5 or HTTP 127.0.0.1:%1")
+  }
+  return hint.replace("%1", String(port || ""))
 }
 
 function formatDate(date) {

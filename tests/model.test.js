@@ -21,14 +21,18 @@ process.env.TZ = process.env.TZ || "UTC"
 
 // Independent capture layers.
 assert.deepStrictEqual(Model.layersOf({ system: true }), { socks: true, system: true, tun: false })
-assert.strictEqual(Model.captureSummary({ socks: true, system: false, tun: false }, (k, e) => e), "SOCKS5")
+assert.strictEqual(Model.captureSummary({ socks: true, system: false, tun: false }, (k, e) => e), "SOCKS5/HTTP")
 assert.strictEqual(Model.captureSummary({ socks: true, system: true, tun: false }, (k, e) => e), "System proxy")
-assert.strictEqual(Model.captureSummary({ socks: true, system: false, tun: true }, (k, e) => e), "SOCKS5 + TUN")
+assert.strictEqual(Model.captureSummary({ socks: true, system: false, tun: true }, (k, e) => e), "SOCKS5/HTTP + TUN")
 assert.strictEqual(Model.captureSummary({ socks: true, system: true, tun: true }, (k, e) => e), "System proxy + TUN")
 assert.strictEqual(Model.captureHint({ socks: true, system: false, tun: false }, 7890, (k, e) => k), "vpn.captureHintSocks")
 assert.strictEqual(Model.captureHint({ socks: true, system: true, tun: false }, 7890, (k, e) => k), "vpn.captureHintSystem")
 assert.strictEqual(Model.captureHint({ socks: true, system: false, tun: true }, 7890, (k, e) => k), "vpn.captureHintSocksTun")
 assert.strictEqual(Model.captureHint({ socks: true, system: true, tun: true }, 7890, (k, e) => k), "vpn.captureHintAll")
+assert.strictEqual(Model.captureHint({ system: true, tun: true }, 7890, (k, e) => k), "vpn.captureHintAll")
+assert.strictEqual(Model.captureHint({ socks: false, system: false, tun: true }, 7890, (k, e) => k), "vpn.captureHintTun")
+assert.strictEqual(Model.captureSummary({ socks: false, system: false, tun: true }, (k, e) => e), "TUN")
+assert.strictEqual(Model.captureSummary({ socks: true, system: true, tun: false }, (k, e) => e), "System proxy")
 
 // Manual profile nodes sort after countries and before whitelists.
 const manualNodes = nodes.concat([{ name: "m", label: "Manual", section: "manual", delay: 0 }])
