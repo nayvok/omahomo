@@ -112,7 +112,7 @@ Panel {
   readonly property string heroDetail: vpn && vpn.subscription ? Model.captureLabel(vpn.capture, t) : ""
   readonly property bool showError: !!vpn && vpn.lastError !== ""
   readonly property bool showCoreMissing: !!vpn && vpn.statusReady && !vpn.installed
-  readonly property bool showNoSubscription: !!vpn && vpn.statusReady && vpn.installed && !vpn.subscription
+  readonly property bool showNoSubscription: !!vpn && vpn.statusReady && vpn.installed && !vpn.hasProfiles && !vpn.busy
   readonly property bool showTunSetup: !!vpn && vpn.capture === "tun" && !vpn.tunReady
   readonly property bool showServers: !!vpn && !!vpn.subscription
   readonly property string subscriptionLine: {

@@ -171,26 +171,27 @@ Item {
   function applyStatus(text) {
     var data = null
     try { data = JSON.parse(String(text || "")) } catch (error) { return false }
-    if (!data || typeof data !== "object" || data.ok === false) {
-      if (data && data.error) lastError = String(data.error).slice(0, 400)
+    if (!data || typeof data !== "object") return false
+    if (data.ok === false) {
+      if (data.error) lastError = String(data.error).slice(0, 400)
       return false
     }
     statusReady = true
-    core = data.core && typeof data.core === "object" ? data.core : ({})
-    connection = data.connection && typeof data.connection === "object" ? data.connection : ({})
-    if (!connection.enabled) exitIp = ""
-    else if (connection.exit_ip) exitIp = String(connection.exit_ip)
-    if (connection.desired && !connection.enabled && core.running && !busy && !reconcileScheduled) {
-      reconcileScheduled = true
-      reconcileTimer.restart()
+    // Merge instead of replace: actions and older helpers can return partial
+    // payloads, and a missing key must never wipe what we already know.
+    if (data.core && typeof data.core === "object") core = data.core
+    if (data.connection && typeof data.connection === "object") {
+      connection = data.connection
+      if (!connection.enabled) exitIp = ""
+      else if (connection.exit_ip !== undefined && connection.exit_ip !== "") exitIp = String(connection.exit_ip)
     }
     if (data.subscription !== undefined) subscription = data.subscription && typeof data.subscription === "object" ? data.subscription : null
     if (data.profile !== undefined) profile = data.profile && typeof data.profile === "object" ? data.profile : null
     if (Array.isArray(data.profiles)) profiles = data.profiles
-    nodes = Array.isArray(data.nodes) ? data.nodes : []
-    settingsState = data.settings && typeof data.settings === "object" ? data.settings : ({})
-    lastError = String(data.error || "").slice(0, 400)
-    errorAt = intValue(data.error_at, 0)
+    if (Array.isArray(data.nodes)) nodes = data.nodes
+    if (data.settings && typeof data.settings === "object") settingsState = data.settings
+    if (data.error !== undefined) lastError = String(data.error || "").slice(0, 400)
+    if (data.error_at !== undefined) errorAt = intValue(data.error_at, 0)
     if (!root.autoconnectTried) {
       root.autoconnectTried = true
       if (root.settingsState.connect_on_login === true && !root.connected && root.hasProfiles) {
@@ -198,6 +199,13 @@ Item {
       }
     }
     return true
+  }
+
+  function maybeScheduleReconcile() {
+    if (desired && !connected && running && !busy && !reconcileScheduled) {
+      reconcileScheduled = true
+      reconcileTimer.restart()
+    }
   }
 
   function refresh() {
@@ -278,14 +286,17 @@ Item {
     stdout: StdioCollector { id: statusOut; waitForEnd: true }
     stderr: StdioCollector { id: statusErr; waitForEnd: true }
     onExited: function(exitCode) {
-      if (exitCode !== 0 && !root.applyStatus(statusOut.text)) {
+      // Apply whatever the helper printed, regardless of the exit code: a
+      // status document with ok:true is still usable, and a non-zero exit
+      // usually carries an error document we already merged.
+      var applied = root.applyStatus(statusOut.text)
+      if (!applied) {
         var message = String(statusErr.text || "").trim()
         if (message === "") message = root.t("vpn.statusFailed", "Status check failed")
         root.lastError = message.slice(0, 400)
-      }
-      if (!root.statusReady) {
         root.statusReady = true
-        if (root.lastError === "") root.lastError = root.t("vpn.statusFailed", "Status check failed")
+      } else {
+        root.maybeScheduleReconcile()
       }
       if (root.refreshPending) {
         root.refreshPending = false
@@ -346,27 +357,31 @@ Item {
       }
     }
     onExited: function(exitCode) {
-      root.busy = false
-      root.testing = false
-      root.subscribing = false
-      root.pendingCapture = ""
-      root.pendingLayer = ""
       var payload = null
       try { payload = JSON.parse(String(actionOut.text || "")) } catch (error) { payload = null }
+      var applied = false
       if (payload && typeof payload === "object") {
         if (payload.ok === false) {
           root.lastError = String(payload.error || root.t("vpn.actionFailed", "Action failed")).slice(0, 400)
         } else if (root.actionName === "doctor") {
           root.doctorResult = payload
         } else {
-          root.applyStatus(actionOut.text)
+          applied = root.applyStatus(actionOut.text)
         }
       } else if (exitCode !== 0) {
         var message = String(actionErr.text || "").trim()
         if (message === "") message = root.t("vpn.actionFailed", "Action failed")
         root.lastError = message.slice(0, 400)
       }
+      // Apply first, then release busy/pending so the UI never shows a
+      // half-applied state between the two.
+      root.busy = false
+      root.testing = false
+      root.subscribing = false
+      root.pendingCapture = ""
+      root.pendingLayer = ""
       root.actionName = ""
+      if (applied) root.maybeScheduleReconcile()
       root.refresh()
     }
   }
