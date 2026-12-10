@@ -1,14 +1,13 @@
+import copy
 import json
 import os
-import re
-import sys
 import time
-from pathlib import Path
 
 from . import config, manager, paths, state, subscription, sysproxy
 from .util import atomic_write, read_text, run, tail
 
 VALID_MODES = ("socks", "system", "tun")
+CAPTURE_KEYS = state.CAPTURE_KEYS
 
 
 class CommandFailure(RuntimeError):
@@ -31,9 +30,39 @@ def _port(st):
     return min(65535, max(1024, value))
 
 
+def _layers(st):
+    settings = _settings(st)
+    return state.normalize_layers(settings.get("capture"), settings.get("mode") or "socks")
+
+
 def _mode(st):
-    value = str(_settings(st).get("mode", "socks"))
-    return value if value in VALID_MODES else "socks"
+    """Legacy single-mode view of the desired layers."""
+    return state.primary_mode(_layers(st))
+
+
+def _capture_active(st, configs=None):
+    port = _port(st)
+    result = {"socks": False, "system": False, "tun": False}
+    try:
+        result["tun"] = bool(manager.tun_iface())
+    except Exception:
+        pass
+    try:
+        result["system"] = bool(sysproxy.state(port).get("active"))
+    except Exception:
+        pass
+    if configs is not None:
+        try:
+            result["socks"] = int(configs.get("mixed-port", 0) or 0) == port
+        except (TypeError, ValueError):
+            pass
+    else:
+        try:
+            if manager.controller_up():
+                result["socks"] = int(manager.api().configs().get("mixed-port", 0) or 0) == port
+        except Exception:
+            pass
+    return result
 
 
 def _sub_public(st):
@@ -136,27 +165,101 @@ def _enable_system(st, port):
         raise CommandFailure("system proxy could not be enabled")
 
 
-def _apply_capture(st, mode):
+def _revert_capture(st, previous, snapshot):
+    """Best-effort return to the previously applied layer set."""
     port = _port(st)
-    if mode == "tun":
-        _disable_system(st, port)
-        manager.set_mixed_port(port)
+    previous = state.normalize_layers(previous)
+    try:
+        listener = previous["socks"] or previous["system"]
+        manager.set_mixed_port(port if listener else 0)
+    except Exception:
+        pass
+    try:
+        if previous["tun"]:
+            if not manager.tun_iface() and manager.cap_effective():
+                manager.set_tun(True)
+        elif manager.tun_iface():
+            manager.set_tun(False)
+    except Exception:
+        pass
+    st["sysproxy"] = copy.deepcopy(snapshot)
+    try:
+        if previous["system"]:
+            _enable_system(st, port)
+        else:
+            if sysproxy.state(port).get("active"):
+                _disable_system(st, port)
+            st["sysproxy"] = copy.deepcopy(snapshot)
+    except Exception:
+        pass
+    _runtime(st)["layers"] = previous
+
+
+def _apply_capture(st, layers, previous=None, snapshot=None):
+    """Apply a layer set: listener, then system proxy, TUN last.
+
+    On failure the previously applied set is restored best effort and the
+    exception is re-raised, so the caller can report ``ok: false`` without
+    leaving a half-configured stack behind.
+    """
+    layers = state.normalize_layers(layers)
+    if not any(layers.values()):
+        raise CommandFailure("at least one capture layer must stay enabled")
+    if layers["tun"] and not manager.cap_effective():
+        raise CommandFailure("TUN needs CAP_NET_ADMIN; run the service setup")
+    if previous is None:
+        previous = _capture_active(st)
+    if snapshot is None:
+        snapshot = copy.deepcopy(st.get("sysproxy"))
+    port = _port(st)
+    try:
+        if not layers["tun"]:
+            try:
+                if manager.tun_iface():
+                    manager.set_tun(False)
+            except Exception:
+                pass
+        if not layers["system"]:
+            _disable_system(st, port)
+        if layers["socks"] or layers["system"]:
+            manager.set_mixed_port(port)
+        else:
+            manager.set_mixed_port(0)
+        if layers["system"]:
+            _enable_system(st, port)
+        if layers["tun"]:
+            try:
+                manager.set_tun(True)
+            except Exception as exc:
+                raise CommandFailure("TUN could not be enabled: %s" % exc) from exc
+    except Exception:
         try:
-            manager.set_tun(True)
-        except Exception as exc:
-            raise CommandFailure("TUN could not be enabled: %s" % exc) from exc
-    elif mode == "system":
+            _revert_capture(st, previous, snapshot)
+        except Exception:
+            pass
+        raise
+    _runtime(st)["layers"] = layers
+    _settings(st)["capture"] = layers
+    _settings(st)["mode"] = state.primary_mode(layers)
+    _runtime(st)["mode"] = _settings(st)["mode"]
+    return layers
+
+
+def _teardown(st):
+    try:
         if manager.tun_iface():
             manager.set_tun(False)
-        manager.set_mixed_port(port)
-        _enable_system(st, port)
-    else:
-        if manager.tun_iface():
-            manager.set_tun(False)
-        _disable_system(st, port)
-        manager.set_mixed_port(port)
-    _runtime(st)["mode"] = mode
-    _settings(st)["mode"] = mode
+    except Exception:
+        pass
+    try:
+        _disable_system(st, _port(st))
+    except Exception:
+        pass
+    try:
+        if manager.controller_up():
+            manager.set_mixed_port(0)
+    except Exception:
+        pass
 
 
 def _reapply_runtime(st):
@@ -166,9 +269,8 @@ def _reapply_runtime(st):
     if not api_obj.is_up():
         return
     manager.set_rule_mode()
-    manager.set_mixed_port(_port(st))
     _select_existing(st, api_obj)
-    _apply_capture(st, _runtime(st).get("mode") or _mode(st))
+    _apply_capture(st, _layers(st))
 
 
 def _ensure_ready(st):
@@ -202,6 +304,7 @@ def _status(st=None):
     settings = _settings(st)
     runtime = _runtime(st)
     port = _port(st)
+    desired = _layers(st)
     api_up = manager.controller_up()
     configs = {}
     delays = {}
@@ -231,10 +334,8 @@ def _status(st=None):
         mixed_port = int(configs.get("mixed-port", 0) or 0)
     except (TypeError, ValueError):
         mixed_port = 0
-    enabled = bool(runtime.get("enabled")) and api_up and mixed_port == port
-    if runtime.get("enabled") and api_up and not enabled:
-        # Runtime wanted on but the listener is closed; keep the UI honest.
-        enabled = False
+    active = _capture_active(st, configs if api_up else None)
+    enabled = bool(runtime.get("enabled")) and api_up and any(active.values())
     try:
         sys_state = sysproxy.state(port)
     except Exception:
@@ -259,7 +360,10 @@ def _status(st=None):
         "connection": {
             "enabled": enabled,
             "desired": bool(runtime.get("enabled")),
-            "capture": runtime.get("mode") if enabled else _mode(st),
+            "capture": desired,
+            "capture_active": active,
+            "capture_summary": state.capture_summary(desired),
+            "capture_active_summary": state.capture_summary(active),
             "port": port,
             "mixed_port": mixed_port,
             "mode": configs.get("mode") or "rule",
@@ -273,7 +377,8 @@ def _status(st=None):
         "nodes": rows,
         "settings": {
             "port": port,
-            "mode": _mode(st),
+            "capture": desired,
+            "mode": state.primary_mode(desired),
             "connect_on_login": bool(settings.get("connect_on_login")),
             "routing": settings.get("routing") or "roscomvpn",
             "last_node": settings.get("last_node") or "AUTO",
@@ -289,38 +394,27 @@ def status():
 
 def connect(mode=None):
     st = state.load()
-    mode = mode or _mode(st)
-    if mode not in VALID_MODES:
+    if mode is not None and mode not in VALID_MODES:
         raise CommandFailure("unknown capture mode")
+    layers = state.layers_from_mode(mode) if mode else _layers(st)
     _ensure_ready(st)
     port = _port(st)
     manager.set_rule_mode()
     manager.set_mixed_port(port)
     api_obj = manager.api()
     _select_existing(st, api_obj)
+    previous = _capture_active(st)
+    snapshot = copy.deepcopy(st.get("sysproxy"))
     try:
-        _apply_capture(st, mode)
+        _apply_capture(st, layers, previous, snapshot)
     except Exception:
-        try:
-            if manager.tun_iface():
-                manager.set_tun(False)
-        except Exception:
-            pass
-        try:
-            manager.set_mixed_port(0)
-        except Exception:
-            pass
-        try:
-            _disable_system(st, port)
-        except Exception:
-            pass
+        _teardown(st)
         _runtime(st)["enabled"] = False
         state.save(st)
         raise
     _runtime(st)["enabled"] = True
     _runtime(st)["manager"] = "systemd" if manager.unit_active() else "process"
     _settings(st)["last_node"] = _runtime(st).get("selected") or "AUTO"
-    _settings(st)["mode"] = mode
     st["meta"]["exit_ip"] = ""
     st["meta"]["exit_ip_at"] = 0
     _clear(st)
@@ -330,20 +424,7 @@ def connect(mode=None):
 
 def disconnect():
     st = state.load()
-    try:
-        if manager.tun_iface():
-            manager.set_tun(False)
-    except Exception:
-        pass
-    try:
-        _disable_system(st, _port(st))
-    except Exception:
-        pass
-    try:
-        if manager.controller_up():
-            manager.set_mixed_port(0)
-    except Exception:
-        pass
+    _teardown(st)
     _runtime(st)["enabled"] = False
     st["meta"]["exit_ip"] = ""
     st["meta"]["exit_ip_at"] = 0
@@ -352,18 +433,48 @@ def disconnect():
     return _status(st)
 
 
-def set_mode(mode):
-    if mode not in VALID_MODES:
-        raise CommandFailure("unknown capture mode")
+def set_capture(value):
+    layers = state.normalize_layers(value)
+    if not any(layers.values()):
+        raise CommandFailure("at least one capture layer must stay enabled")
     st = state.load()
-    _settings(st)["mode"] = mode
+    if layers["system"] and not layers["socks"]:
+        layers["socks"] = True
     if _runtime(st).get("enabled") and manager.controller_up():
-        _apply_capture(st, mode)
+        previous = _capture_active(st)
+        snapshot = copy.deepcopy(st.get("sysproxy"))
+        _apply_capture(st, layers, previous, snapshot)
     else:
-        _runtime(st)["mode"] = mode
+        _runtime(st)["layers"] = layers
+        _settings(st)["capture"] = layers
+        _settings(st)["mode"] = state.primary_mode(layers)
+        _runtime(st)["mode"] = _settings(st)["mode"]
     _clear(st)
     state.save(st)
     return _status(st)
+
+
+def toggle_capture(layer):
+    layer = str(layer or "").strip()
+    if layer not in CAPTURE_KEYS:
+        raise CommandFailure("unknown capture layer")
+    st = state.load()
+    layers = state.normalize_layers(_layers(st))
+    if layer == "socks" and layers.get("system"):
+        raise CommandFailure("the system proxy needs SOCKS5; turn the system proxy off first")
+    wanted = dict(layers)
+    wanted[layer] = not bool(layers.get(layer))
+    if wanted.get("system"):
+        wanted["socks"] = True
+    if not any(wanted.values()):
+        raise CommandFailure("at least one capture layer must stay enabled")
+    return set_capture(wanted)
+
+
+def set_mode(mode):
+    if mode not in VALID_MODES:
+        raise CommandFailure("unknown capture mode")
+    return set_capture(state.layers_from_mode(mode))
 
 
 def select(name):
@@ -396,7 +507,9 @@ def test_all():
                 delays.update(manager.api().node_delay(name))
             except Exception:
                 continue
-    return {"ok": True, "delays": {k: int(v) for k, v in delays.items() if str(v).isdigit()}}
+    result = _status()
+    result["delays"] = {k: int(v) for k, v in delays.items() if str(v).isdigit()}
+    return result
 
 
 def _apply_subscription(st, body, headers, url):
@@ -487,7 +600,9 @@ def exit_ip():
     st = state.load()
     if not _runtime(st).get("enabled") or not manager.controller_up():
         raise CommandFailure("not connected")
-    value = manager.exit_ip(_port(st), _runtime(st).get("mode") or _mode(st))
+    layers = state.normalize_layers(_runtime(st).get("layers"), _layers(st))
+    use_proxy = bool(layers.get("socks") or layers.get("system"))
+    value = manager.exit_ip(_port(st), use_proxy)
     if value:
         st["meta"]["exit_ip"] = value
         st["meta"]["exit_ip_at"] = int(time.time())
@@ -498,14 +613,7 @@ def exit_ip():
 def reconcile():
     st = state.load()
     if not _runtime(st).get("enabled"):
-        try:
-            _disable_system(st, _port(st))
-            if manager.controller_up():
-                manager.set_mixed_port(0)
-            if manager.tun_iface():
-                manager.set_tun(False)
-        except Exception:
-            pass
+        _teardown(st)
         state.save(st)
         return _status(st)
     try:
@@ -514,25 +622,12 @@ def reconcile():
         _clear(st)
         state.save(st)
     except Exception as exc:
-        try:
-            if manager.controller_up():
-                manager.set_mixed_port(0)
-        except Exception:
-            pass
-        try:
-            _disable_system(st, _port(st))
-        except Exception:
-            pass
-        try:
-            if manager.tun_iface():
-                manager.set_tun(False)
-        except Exception:
-            pass
+        _teardown(st)
         _runtime(st)["enabled"] = False
         _clear(st)
         state.save(st)
         state.set_error(str(exc))
-    return _status(st)
+    return _status()
 
 
 def settings_get():
@@ -549,13 +644,15 @@ def settings_set(key, value):
         _settings(st)["port"] = port
         if _runtime(st).get("enabled") and manager.controller_up():
             manager.set_mixed_port(port)
-            _apply_capture(st, _runtime(st).get("mode") or _mode(st))
+            _apply_capture(st, _layers(st))
     elif key == "connect_on_login":
         _settings(st)["connect_on_login"] = str(value).lower() in ("1", "true", "yes", "on")
     elif key == "routing":
         if value not in ("roscomvpn", "subscription"):
             raise CommandFailure("unknown routing preset")
         _settings(st)["routing"] = value
+    elif key == "capture":
+        return set_capture(value)
     elif key == "mode":
         return set_mode(value)
     else:
@@ -574,7 +671,7 @@ def prepare():
     secret = state.secret()
     if not paths.config_file().exists():
         text = (
-            "# Generated by omarchy-vpn. Idle config before the first subscription.\n"
+            "# Generated by omahomo. Idle config before the first profile.\n"
             "mixed-port: 0\n"
             "port: 0\n"
             "socks-port: 0\n"
@@ -593,7 +690,23 @@ def doctor():
     result = manager.doctor()
     st = state.load()
     checks = result.get("checks", [])
-    checks.append({"id": "subscription", "ok": bool(st.get("subscription")), "detail": (_sub_public(st) or {}).get("provider", "none")})
+    desired = _layers(st)
+    active = _capture_active(st)
+    checks.append(
+        {
+            "id": "subscription",
+            "ok": bool(st.get("subscription")),
+            "detail": (_sub_public(st) or {}).get("provider", "none"),
+        }
+    )
+    checks.append(
+        {
+            "id": "capture",
+            "ok": any(desired.values()),
+            "detail": "%s (active: %s)" % (state.capture_summary(desired), state.capture_summary(active)),
+        }
+    )
+    checks.append({"id": "listener", "ok": bool(active["socks"]), "detail": "127.0.0.1:%d" % _port(st) if active["socks"] else "closed"})
     if paths.check_file().exists():
         ok, output = config.validate(manager.mihomo_bin(), paths.check_file())
         checks.append({"id": "config_valid", "ok": ok, "detail": tail(output, lines=4) if not ok else "ok"})

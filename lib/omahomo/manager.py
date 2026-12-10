@@ -283,9 +283,9 @@ def flush_dns():
     run(["systemd-resolve", "--flush-caches"], timeout=5)
 
 
-def exit_ip(port, capture):
+def exit_ip(port, use_proxy=True):
     argv = ["curl", "-fsS", "--max-time", "8"]
-    if capture != "tun":
+    if use_proxy:
         argv += ["--proxy", "socks5h://127.0.0.1:%d" % int(port)]
     argv.append("https://ipinfo.io/ip")
     proc = run(argv, timeout=10)

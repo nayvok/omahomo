@@ -40,7 +40,20 @@ Item {
   readonly property bool connected: !!(connection.enabled)
   readonly property bool desired: !!(connection.desired)
   property bool reconcileScheduled: false
-  readonly property string capture: pendingCapture !== "" ? pendingCapture : String(connection.capture || settingsState.mode || "socks")
+  property string pendingLayer: ""
+  property bool pendingValue: false
+  readonly property var captureLayers: {
+    var value = connection ? connection.capture : null
+    if (value && typeof value === "object") return layersFrom(value)
+    return layersForMode(String(settingsState.mode || "socks"))
+  }
+  readonly property var captureActive: {
+    var value = connection ? connection.capture_active : null
+    if (value && typeof value === "object") return layersFrom(value)
+    return layersForMode("socks")
+  }
+  readonly property string capture: pendingCapture !== "" ? pendingCapture : primaryOf(captureLayers)
+  readonly property string captureSummary: pendingCapture !== "" ? pendingCapture : captureSummaryOf(captureLayers)
   readonly property string mode: String(connection.mode || "rule")
   readonly property int port: intValue(connection.port, intValue(settingsState.port, 7890))
   readonly property bool tunReady: !!core.tun_caps
@@ -109,6 +122,43 @@ Item {
     if (value === "system") return t("vpn.captureSystem", "System proxy")
     if (value === "tun") return "TUN"
     return "SOCKS5"
+  }
+
+  function layersFrom(value) {
+    var result = ({ socks: false, system: false, tun: false })
+    if (value && typeof value === "object") {
+      result.socks = !!value.socks
+      result.system = !!value.system
+      result.tun = !!value.tun
+    }
+    if (result.system) result.socks = true
+    return result
+  }
+
+  function layersForMode(mode) {
+    if (String(mode) === "system") return ({ socks: true, system: true, tun: false })
+    if (String(mode) === "tun") return ({ socks: true, system: false, tun: true })
+    return ({ socks: true, system: false, tun: false })
+  }
+
+  function primaryOf(layers) {
+    if (layers && layers.tun) return "tun"
+    if (layers && layers.system) return "system"
+    return "socks"
+  }
+
+  function captureSummaryOf(layers) {
+    if (!layers) return "socks"
+    var parts = []
+    if (layers.socks) parts.push("socks")
+    if (layers.system) parts.push("system")
+    if (layers.tun) parts.push("tun")
+    return parts.join("+")
+  }
+
+  function layerShown(layer) {
+    if (pendingLayer === layer) return pendingValue
+    return !!(captureLayers && captureLayers[layer])
   }
 
   function applyStatus(text) {
@@ -258,6 +308,7 @@ Item {
       root.testing = false
       root.subscribing = false
       root.pendingCapture = ""
+      root.pendingLayer = ""
       var payload = null
       try { payload = JSON.parse(String(actionOut.text || "")) } catch (error) { payload = null }
       if (payload && typeof payload === "object") {
@@ -279,7 +330,7 @@ Item {
   }
 
   function reconcile() {
-    startAction(["reconcile"], "", "reconcile")
+    root.startAction(["reconcile"], "", "reconcile")
   }
 
   function connect() {
@@ -304,8 +355,22 @@ Item {
       return false
     }
     pendingCapture = value
-    var started = startAction(["mode", value], "", "mode")
+    var layers = value === "system" ? "socks,system" : (value === "tun" ? "socks,tun" : "socks")
+    var started = startAction(["capture", "set", layers], "", "capture")
     if (!started) pendingCapture = ""
+    return started
+  }
+
+  function toggleCapture(layer) {
+    if (busy || String(layer) === "") return false
+    if (layer === "tun" && !tunReady) {
+      lastError = t("vpn.tunNotReady", "TUN access is not configured")
+      return false
+    }
+    pendingLayer = String(layer)
+    pendingValue = !layerShown(String(layer))
+    var started = startAction(["capture", "toggle", String(layer)], "", "capture")
+    if (!started) pendingLayer = ""
     return started
   }
 
@@ -372,6 +437,6 @@ Item {
 
   Component.onCompleted: {
     refresh()
-    Qt.callLater(reconcile)
+    Qt.callLater(function() { root.reconcile() })
   }
 }

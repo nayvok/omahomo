@@ -37,6 +37,14 @@ def main(argv=None):
     mode = sub.add_parser("mode")
     mode.add_argument("value", choices=commands.VALID_MODES)
 
+    capture = sub.add_parser("capture")
+    capture_sub = capture.add_subparsers(dest="capture_command")
+    capture_sub.add_parser("show")
+    capture_set = capture_sub.add_parser("set")
+    capture_set.add_argument("layers")
+    capture_toggle = capture_sub.add_parser("toggle")
+    capture_toggle.add_argument("layer", choices=commands.CAPTURE_KEYS)
+
     select = sub.add_parser("select")
     select.add_argument("name")
 
@@ -80,6 +88,22 @@ def main(argv=None):
             result = commands.disconnect()
         elif args.command == "mode":
             result = commands.set_mode(args.value)
+        elif args.command == "capture":
+            if args.capture_command == "show":
+                status = commands.status()
+                result = {
+                    "ok": True,
+                    "capture": status["connection"]["capture"],
+                    "active": status["connection"]["capture_active"],
+                    "summary": status["connection"]["capture_summary"],
+                }
+            elif args.capture_command == "set":
+                result = commands.set_capture(args.layers)
+            elif args.capture_command == "toggle":
+                result = commands.toggle_capture(args.layer)
+            else:
+                parser.error("capture subcommand required")
+                return 2
         elif args.command == "select":
             result = commands.select(args.name)
         elif args.command == "test":
