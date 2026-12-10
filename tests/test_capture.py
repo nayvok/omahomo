@@ -44,6 +44,18 @@ class CaptureMigrationTests(IsolatedCase):
 
 
 class CaptureApplyTests(IsolatedCase):
+    def test_failed_port_change_restores_the_old_port(self):
+        env = FakeEnvironment(mixed_port=7890)
+        self.patch_environment(env)
+        self.write_state(modern_state(enabled=True))
+        import unittest.mock as mock
+
+        with mock.patch.object(commands, "_apply_capture", side_effect=RuntimeError("capture failed")):
+            with self.assertRaises(RuntimeError):
+                commands.settings_set("port", "7891")
+        self.assertEqual(state.load()["settings"]["port"], 7890)
+        self.assertIn(("mixed", 7890), env.calls)
+
     def test_listener_then_system_then_tun_last(self):
         env = FakeEnvironment(mixed_port=7890)
         self.patch_environment(env)
@@ -64,13 +76,22 @@ class CaptureApplyTests(IsolatedCase):
         self.assertEqual(names[0], "tun")
         self.assertIn(("tun", False), env.calls)
 
-    def test_disabling_system_restores_proxy(self):
+    def test_disabling_system_restores_a_snapshot_we_own(self):
+        env = FakeEnvironment(mixed_port=7890, system_active=True)
+        self.patch_environment(env)
+        data = modern_state(capture={"socks": True, "system": True, "tun": False}, enabled=True)
+        data["sysproxy"] = {"mode": "'none'", "env": {}}
+        self.write_state(data)
+        commands.set_capture("socks")
+        self.assertIn(("sysproxy", "off"), env.calls)
+        self.assertEqual(state.load()["settings"]["capture"], {"socks": True, "system": False, "tun": False})
+
+    def test_user_proxy_without_snapshot_is_not_touched(self):
         env = FakeEnvironment(mixed_port=7890, system_active=True)
         self.patch_environment(env)
         self.write_state(modern_state(capture={"socks": True, "system": True, "tun": False}, enabled=True))
         commands.set_capture("socks")
-        self.assertIn(("sysproxy", "off"), env.calls)
-        self.assertEqual(state.load()["settings"]["capture"], {"socks": True, "system": False, "tun": False})
+        self.assertNotIn(("sysproxy", "off"), env.calls)
 
     def test_tun_failure_rolls_back_layers(self):
         env = FakeEnvironment(mixed_port=7890, tun_iface=False, cap=True)

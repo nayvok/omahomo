@@ -1,0 +1,25 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile helper
+        run: python3 -m compileall -q bin/omahomo lib/omahomo tests
+      - name: Python tests
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
+      - name: Model tests
+        run: node tests/model.test.js
+      - name: Manifest JSON
+        run: python3 -c "import json; json.load(open('manifest.json'))"

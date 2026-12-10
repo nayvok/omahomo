@@ -1,12 +1,13 @@
 import base64
 import hashlib
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
 from . import paths
-from .config import detect_format, count_proxies
+from .config import detect_format, proxy_names, validate_proxy_names
 from .util import atomic_write, decode_b64_text, now_ts, parse_userinfo
 
 MAX_BODY = 8 * 1024 * 1024
@@ -41,6 +42,7 @@ def fetch(url, timeout=30, attempts=2):
 
 def _fetch_once(url, timeout=30):
     _validate_url(url)
+    deadline = time.monotonic() + max(1.0, float(timeout))
     request = urllib.request.Request(
         url,
         headers={
@@ -51,9 +53,21 @@ def _fetch_once(url, timeout=30):
     )
     context = ssl.create_default_context()
     try:
-        with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
+        with urllib.request.urlopen(
+            request, timeout=min(5.0, max(1.0, float(timeout))), context=context
+        ) as response:
             headers = {key.lower(): value for key, value in response.headers.items()}
-            raw = response.read(MAX_BODY + 1)
+            chunks = []
+            total = 0
+            while total <= MAX_BODY:
+                if time.monotonic() >= deadline:
+                    raise SubscriptionError("subscription fetch timed out")
+                chunk = response.read1(min(65536, MAX_BODY + 1 - total))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+            raw = b"".join(chunks)
             final_url = response.geturl()
     except urllib.error.HTTPError as exc:
         raise SubscriptionError("subscription returned HTTP %s" % exc.code) from exc
@@ -61,22 +75,29 @@ def _fetch_once(url, timeout=30):
         raise SubscriptionError("subscription fetch failed: %s" % exc) from exc
     if len(raw) > MAX_BODY:
         raise SubscriptionError("subscription is larger than 8 MiB")
+    parsed_final = urllib.parse.urlparse(final_url)
+    if parsed_final.scheme not in ("http", "https") or not parsed_final.netloc:
+        raise SubscriptionError("subscription redirected to an unsupported url")
     try:
         body = raw.decode("utf-8")
     except UnicodeDecodeError:
         body = raw.decode("utf-8", errors="replace")
-    return body, headers, final_url
+    return body.lstrip("\ufeff"), headers, final_url
 
 
 def metadata(headers, body):
     provider = ""
-    title = headers.get("profile-title", "")
+    title = str(headers.get("profile-title", "") or "")[:4096]
     if title:
         if title.lower().startswith("base64:"):
             provider = decode_b64_text(title.split(":", 1)[1])
         else:
             provider = title
-    provider = (provider or "").strip()[:80]
+    provider = "".join(
+        " " if ord(char) < 32 or 127 <= ord(char) <= 159 else char
+        for char in (provider or "")
+    )
+    provider = " ".join(provider.split())[:80]
     if not provider:
         provider = "VPN"
     interval = 6
@@ -86,12 +107,17 @@ def metadata(headers, body):
         pass
     interval = max(1, min(24, interval))
     userinfo = parse_userinfo(headers.get("subscription-userinfo", ""))
+    names = proxy_names(body)
+    try:
+        validate_proxy_names(names)
+    except ValueError as exc:
+        raise SubscriptionError(str(exc)) from exc
     return {
         "provider": provider,
         "interval_hours": interval,
         "userinfo": userinfo,
         "format": detect_format(body),
-        "node_count": count_proxies(body),
+        "node_count": len(names),
         "sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
         "fetched_at": now_ts(),
     }

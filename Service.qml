@@ -42,6 +42,7 @@ Item {
   property bool autoconnectTried: false
   property bool autoconnectRunning: false
   property bool selectionRestored: false
+  property string copyBuffer: ""
 
   readonly property bool installed: !!core.installed
   readonly property bool running: !!core.running
@@ -94,7 +95,7 @@ Item {
     if (!profile) return root.t("vpn.noProfiles", "No profiles")
     if (!connected) return root.t("vpn.disconnected") + " · " + providerLabel
     var node = selectedKind === "auto" && autoNow !== "" ? String(autoNow) : (selected === "AUTO" ? root.t("vpn.auto") : selected)
-    return node + " · " + providerLabel
+    return root.compact(node, 64) + " · " + root.compact(providerLabel, 48)
   }
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
@@ -111,6 +112,11 @@ Item {
     return isFinite(number) ? number : fallback
   }
 
+  function compact(value, limit) {
+    var text = String(value || "").replace(/\s+/g, " ").trim()
+    return text.length > limit ? text.slice(0, limit - 1) + "…" : text
+  }
+
   function intSetting(key, fallback, low, high) {
     if (!settings || settings[key] === undefined || settings[key] === null) return fallback
     var number = parseInt(settings[key], 10)
@@ -121,19 +127,44 @@ Item {
   function localizedError(text) {
     var value = String(text || "")
     if (value === "") return ""
+    if (value.indexOf("another omahomo command is running") !== -1) return t("vpn.busyCommand", "Another VPN action is already running")
+    if (value.indexOf("subscription url must be http(s)") !== -1) return t("vpn.subscriptionUrlFailed", "The subscription link must be HTTP(S)")
+    if (value.indexOf("mihomo did not reload") !== -1) return t("vpn.coreRejected", "mihomo rejected the configuration")
+    if (value.indexOf("command failed") !== -1) return t("vpn.actionFailed", "Action failed")
     if (value.indexOf("TUN needs CAP_NET_ADMIN") !== -1 || value.indexOf("TUN could not be enabled") !== -1 || value.indexOf("TUN interface did not appear") !== -1) return t("vpn.tunNotReady", "TUN access is not configured")
     if (value.indexOf("mihomo is not installed") !== -1) return t("vpn.coreMissing", "mihomo not installed")
+    if (value.indexOf("mihomo is not running") !== -1) return t("vpn.coreNotRunning", "mihomo is not running")
+    if (value.indexOf("mihomo rejected") !== -1) return t("vpn.coreRejected", "mihomo rejected the configuration")
     if (value.indexOf("no subscription configured") !== -1) return t("vpn.noSubscription", "No subscription")
     if (value.indexOf("system proxy could not be enabled") !== -1) return t("vpn.systemProxyFailed", "System proxy could not be enabled")
-    if (value.indexOf("subscription fetch failed") !== -1) return t("vpn.subscriptionFailed", "Subscription download failed")
-    if (value.indexOf("subscription is larger") !== -1) return t("vpn.subscriptionFailed", "Subscription download failed")
+    if (value.indexOf("subscription fetch failed") !== -1 || value.indexOf("subscription returned HTTP") !== -1 || value.indexOf("subscription is larger") !== -1 || value.indexOf("redirected to an unsupported") !== -1) return t("vpn.subscriptionFailed", "Subscription download failed")
     if (value.indexOf("unsupported subscription format") !== -1) return t("vpn.subscriptionFormatFailed", "Unsupported subscription format")
-    if (value.indexOf("routing profile") !== -1 || value.indexOf("routing download") !== -1 || value.indexOf("routing url") !== -1 || value.indexOf("routing deeplink") !== -1) return t("vpn.routingFailed", "Routing profile could not be loaded")
+    if (value.indexOf("subscription has too many servers") !== -1) return t("vpn.subscriptionTooMany", "The subscription has too many servers")
+    if (value.indexOf("profile server name is too long") !== -1 || value.indexOf("profile server name contains control") !== -1 || value.indexOf("duplicate server names") !== -1) return t("vpn.subscriptionInvalid", "The subscription contains invalid server names")
+    if (value.indexOf("unknown routing profile") !== -1) return t("vpn.routingUnknown", "Routing profile not found")
+    if (value.indexOf("routing profile has no update url") !== -1) return t("vpn.routingNoUrl", "This routing profile has no update link")
+    if (value.indexOf("routing profile is disabled") !== -1) return t("vpn.routingDisabled", "This routing profile is disabled")
+    if (value.indexOf("routing profile has too many") !== -1 || value.indexOf("routing profile is too large") !== -1 || value.indexOf("routing profile") !== -1 || value.indexOf("routing download") !== -1 || value.indexOf("routing url") !== -1 || value.indexOf("routing deeplink") !== -1) return t("vpn.routingFailed", "Routing profile could not be loaded")
     if (value.indexOf("at least one capture layer") !== -1) return t("vpn.captureLast", "At least one mode must stay on")
     if (value.indexOf("the system proxy needs SOCKS5") !== -1) return t("vpn.captureLocked", "Turn off the system proxy first — it relies on SOCKS5")
-    if (value.indexOf("no profiles configured") !== -1) return t("vpn.noProfiles", "No profiles")
-    if (value.indexOf("unknown capture layer") !== -1) return t("vpn.actionFailed", "Action failed")
+    if (value.indexOf("no profiles configured") !== -1 || value.indexOf("no subscriptions configured") !== -1) return t("vpn.noProfiles", "No profiles")
+    if (value.indexOf("unknown profile") !== -1) return t("vpn.profileUnknown", "Profile not found")
+    if (value.indexOf("profile has no servers") !== -1) return t("vpn.profileNoServers", "This profile has no servers")
+    if (value.indexOf("profile cache is missing") !== -1) return t("vpn.profileCacheMissing", "Profile data is missing; refresh it")
+    if (value.indexOf("only subscriptions can be refreshed") !== -1) return t("vpn.subscriptionOnly", "Only subscriptions can be refreshed")
+    if (value.indexOf("empty subscription") !== -1) return t("vpn.emptySubscription", "Paste a subscription link")
+    if (value.indexOf("empty vless link") !== -1) return t("vpn.emptyVless", "Paste a VLESS link")
+    if (value.indexOf("vless input is too large") !== -1 || value.indexOf("vless link is too long") !== -1) return t("vpn.vlessTooLarge", "The VLESS input is too large")
+    if (value.indexOf("too many vless links") !== -1 || value.indexOf("too many nodes") !== -1) return t("vpn.vlessTooMany", "Too many VLESS links")
+    if (value.indexOf("no valid vless links") !== -1 || value.indexOf("invalid vless") !== -1 || value.indexOf("unsupported vless") !== -1) return t("vpn.noValidLinks", "No valid VLESS links")
+    if (value.indexOf("not a manual profile") !== -1) return t("vpn.manualOnly", "Only the My servers profile can be edited")
+    if (value.indexOf("built-in routing cannot be removed") !== -1) return t("vpn.builtinRouting", "Built-in routing cannot be removed")
+    if (value.indexOf("port out of range") !== -1 || value.indexOf("Port must be") !== -1) return t("vpn.portInvalid", "Port must be between 1024 and 65535")
+    if (value.indexOf("unknown setting") !== -1) return t("vpn.unknownSetting", "Unknown setting")
+    if (value.indexOf("not connected") !== -1) return t("vpn.notConnected", "Not connected")
+    if (value.indexOf("unknown capture") !== -1 || value.indexOf("unknown capture layer") !== -1) return t("vpn.actionFailed", "Action failed")
     if (value.indexOf("unknown node") !== -1) return t("vpn.nodeUnknown", "Server not found")
+    if (value.indexOf("empty node name") !== -1) return t("vpn.nodeUnknown", "Server not found")
     return value
   }
 
@@ -171,7 +202,10 @@ Item {
     if (!data || typeof data !== "object") return false
     if (data.ok === false) {
       if (data.error) lastError = String(data.error).slice(0, 400)
-      return false
+      // A valid error document is still a successful status exchange. Do not
+      // let the generic "status check failed" fallback overwrite its reason.
+      statusReady = true
+      return true
     }
     statusReady = true
     // Merge instead of replace: actions and older helpers can return partial
@@ -200,14 +234,20 @@ Item {
       var wantedNode = String(root.settingsState.last_node || "")
       var needsRestore = root.connected && wantedNode !== "" && wantedNode !== "AUTO"
         && String(root.connection.selected || "") !== wantedNode
-      if (!needsRestore) root.selectionRestored = true
-      else if (root.startAction(["restore-selection"], "", "select")) root.selectionRestored = true
+      if (!needsRestore) {
+        // Do not give up while the core is still coming up: the first status
+        // can arrive before mihomo is connected, and the saved server must
+        // still be restored once it is.
+        if (root.connected || wantedNode === "" || wantedNode === "AUTO") root.selectionRestored = true
+      } else if (root.startAction(["restore-selection"], "", "select")) {
+        root.selectionRestored = true
+      }
     }
     return true
   }
 
   function maybeScheduleReconcile() {
-    if (desired && !connected && running && !busy && !reconcileScheduled) {
+    if (desired && !connected && !busy && !reconcileScheduled) {
       reconcileScheduled = true
       reconcileTimer.restart()
     }
@@ -234,7 +274,7 @@ Item {
     interval: 1200
     onTriggered: {
       root.reconcileScheduled = false
-      if (root.desired && !root.connected && root.core.running && !root.busy) root.reconcile()
+      if (root.desired && !root.connected && !root.busy) root.reconcile()
     }
   }
 
@@ -243,6 +283,7 @@ Item {
     interval: 30 * 60 * 1000
     repeat: true
     running: root.panelOpen && root.installed && !!root.subscription && !root.busy
+    triggeredOnStart: true
     onTriggered: root.maybeRefreshSubscription()
   }
 
@@ -278,7 +319,7 @@ Item {
 
   Timer {
     id: poll
-    interval: Math.max(2, root.panelOpen ? Math.min(root.refreshIntervalSec, 3) : 15) * 1000
+    interval: Math.max(2, root.refreshIntervalSec) * 1000
     repeat: true
     running: true
     triggeredOnStart: true
@@ -313,6 +354,7 @@ Item {
   function startAction(args, inputText, name) {
     if (actionProcess.running) return false
     actionName = name || ""
+    if (name === "profile" || name === "routing" || name === "select") lastSummary = null
     busy = true
     if (name === "test") testing = true
     if (name === "subscription" || name === "profile") subscribing = true
@@ -392,7 +434,11 @@ Item {
           root.lastSummaryAction = root.actionName
         }
         if (payload.ok === false) {
-          root.lastError = String(payload.error || root.t("vpn.actionFailed", "Action failed")).slice(0, 400)
+          // Another bar instance winning the shared helper lock is transient;
+          // do not paint the widget red for it.
+          if (payload.code !== "busy") {
+            root.lastError = String(payload.error || root.t("vpn.actionFailed", "Action failed")).slice(0, 400)
+          }
         } else if (root.actionName === "doctor") {
           root.doctorResult = payload
         } else {
@@ -464,7 +510,7 @@ Item {
   function selectNode(name) {
     var value = String(name || "")
     if (busy || value === "") return false
-    return startAction(["select", value], "", "select")
+    return startAction(["select", "--", value], "", "select")
   }
 
   function testAll() {
@@ -580,12 +626,27 @@ Item {
 
   function copyText(text) {
     var value = String(text || "")
-    if (value === "") return
-    Quickshell.execDetached(["bash", "-c", "printf %s " + Util.shellQuote(value) + " | wl-copy"])
+    if (value === "" || copyProcess.running) return
+    copyBuffer = value
+    copyProcess.running = true
+  }
+
+  // Copy through stdin instead of a shell: the report contains arbitrary
+  // profile and server names, and a quoted `bash -c` is needless attack surface.
+  Process {
+    id: copyProcess
+    command: ["wl-copy"]
+    stdinEnabled: true
+    onStarted: {
+      if (root.copyBuffer !== "") write(root.copyBuffer)
+      stdinEnabled = false
+    }
+    onExited: root.copyBuffer = ""
   }
 
   Component.onCompleted: {
+    // Status decides whether a reconcile is needed; doing it here on every
+    // monitor would race the same lock before the first status arrives.
     refresh()
-    Qt.callLater(function() { root.reconcile() })
   }
 }

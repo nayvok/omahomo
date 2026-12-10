@@ -135,11 +135,11 @@ Panel {
   readonly property bool showError: !!vpn && vpn.lastError !== ""
   readonly property bool showCoreMissing: !!vpn && vpn.statusReady && !vpn.installed
   readonly property bool showNoProfiles: !!vpn && vpn.statusReady && vpn.installed && !vpn.hasProfiles && !vpn.busy
-  readonly property bool showTunSetup: !!vpn && !!(vpn.captureLayers && vpn.captureLayers.tun) && !vpn.tunReady
+  readonly property bool showTunSetup: !!vpn && vpn.statusReady && vpn.installed && vpn.hasProfiles && !vpn.tunReady
   readonly property bool showServers: !!vpn && !!vpn.profile
   readonly property string usageLine: {
     if (!vpn || !vpn.profile) return ""
-    return Model.profileUsageLine(vpn.profile, root.t, Commons.I18n.formatNumber)
+    return Model.profileUsageLine(vpn.profile, root.t, Commons.I18n.formatNumber, Commons.I18n.formatLocale)
   }
   readonly property string captureHintText: {
     if (root.captureNotice !== "") return root.captureNotice
@@ -173,6 +173,7 @@ Panel {
   }
 
   function openServerList() {
+    if (!showServers) return
     if (!serverListOpen) {
       root.holdPanelHeight()
       serverListOpen = true
@@ -211,6 +212,10 @@ Panel {
   function activateCursor() {
     if (!vpn) return
     if (page === 1) return
+    if (vpn.busy) {
+      root.showCaptureNotice(t("vpn.busy", "Please wait…"))
+      return
+    }
     if (!cursorActive) {
       cursorActive = true
       focusSection = 0
@@ -244,7 +249,7 @@ Panel {
         if (dy > 0) focusSection = 1
       } else if (focusSection === 1) {
         if (dy < 0) focusSection = 0
-        else focusSection = 2
+        else if (showServers) focusSection = 2
       } else if (focusSection === 2) {
         if (dy < 0) focusSection = 1
         else if (serverListOpen) openServerList()
@@ -279,8 +284,9 @@ Panel {
     }
   }
 
-  function handleTextKey(text) {
-    if (!vpn) return
+  function handleTextKey(text, modifiers) {
+    if (!vpn || page !== 0) return
+    if (modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
     if (text === "r" || text === "R") vpn.refresh()
     else if (text === "t" || text === "T") vpn.testAll()
     else if (text === "c" || text === "C") {
@@ -293,8 +299,8 @@ Panel {
     else if (text === "s" || text === "S") page = 1
     else if (text === "a" || text === "A") root.openProfilesPage("subscription")
     else if (text === "/") {
-      serverListOpen = true
-      focusSection = 3
+      if (!showServers) return
+      root.openServerList()
       Qt.callLater(function() {
         if (panel.loadedContent) panel.loadedContent.searchField.forceActiveFocus()
       })
@@ -316,6 +322,28 @@ Panel {
     })
   }
 
+  function checkLabel(id) {
+    var labels = {
+      "mihomo": root.t("vpn.checkMihomo", "mihomo core"),
+      "version": root.t("vpn.checkVersion", "Version"),
+      "unit": root.t("vpn.checkUnit", "Service unit"),
+      "unit_active": root.t("vpn.checkUnitActive", "Service active"),
+      "controller": root.t("vpn.checkController", "Controller"),
+      "caps": root.t("vpn.checkCaps", "TUN capabilities"),
+      "tun": root.t("vpn.checkTun", "TUN interface"),
+      "config": root.t("vpn.checkConfig", "Config"),
+      "profile": root.t("vpn.checkProfile", "Profile"),
+      "routing": root.t("vpn.checkRouting", "Routing"),
+      "capture": root.t("vpn.checkCapture", "Capture"),
+      "listener": root.t("vpn.checkListener", "Listener"),
+      "config_valid": root.t("vpn.checkConfigValid", "Config check"),
+      "system_proxy": root.t("vpn.checkSystemProxy", "System proxy"),
+      "tun_caps": root.t("vpn.checkTunCaps", "TUN capabilities"),
+      "tun_iface": root.t("vpn.checkTunIface", "TUN interface")
+    }
+    return labels[String(id)] || String(id || "")
+  }
+
   function addRoutingDraft() {
     if (!vpn || routingDraft.trim() === "" || vpn.busy) return
     routingPending = vpn.addRouting(routingDraft)
@@ -335,7 +363,8 @@ Panel {
     }
     if (profile.auto) parts.push(root.t("vpn.routingAuto", "auto"))
     if (profile.updated_at > 0) {
-      parts.push(root.t("vpn.routingUpdated", "updated %1").arg(Qt.formatDateTime(new Date(profile.updated_at * 1000), "d MMM HH:mm")))
+      var stamp = new Date(profile.updated_at * 1000)
+      parts.push(root.t("vpn.routingUpdated", "updated %1").arg(stamp.toLocaleString(Qt.locale(Commons.I18n.formatLocale), "d MMM HH:mm")))
     }
     return parts.join(" · ")
   }
@@ -363,6 +392,15 @@ Panel {
   function showCaptureNotice(text) {
     captureNotice = String(text || "")
     if (captureNotice !== "") captureNoticeTimer.restart()
+  }
+
+  function scrollSettings(delta) {
+    if (root.page !== 1) return
+    var content = contentItem()
+    var flick = content ? content.settingsFlick : null
+    if (!flick) return
+    var maximum = Math.max(0, flick.contentHeight - flick.height)
+    flick.contentY = Math.max(0, Math.min(maximum, flick.contentY + delta))
   }
 
   function applyPort() {
@@ -443,8 +481,10 @@ Panel {
       portDraft = vpn ? String(vpn.port) : ""
       portError = ""
       removeProfilePrompt = ""
-      profileNotice = ""
-      Qt.callLater(function() { focusContent() })
+      Qt.callLater(function() {
+        var content = contentItem()
+        if (content && content.settingsFlick) content.settingsFlick.forceActiveFocus()
+      })
     } else {
       Qt.callLater(function() { focusContent() })
     }
@@ -452,7 +492,7 @@ Panel {
 
   function maybeReconcileOnOpen() {
     if (!root.opened || !root.vpn) return
-    if (root.vpn.desired && !root.vpn.connected && root.vpn.running && !root.vpn.busy) root.vpn.reconcile()
+    root.vpn.maybeScheduleReconcile()
   }
 
   Connections {
@@ -463,7 +503,7 @@ Panel {
         root.profilePending = false
         root.subscriptionDraft = ""
         root.vlessDraft = ""
-        root.showProfileNotice(root.t("vpn.profileAdded", "Profile active"))
+        if (!root.vpn.lastSummary) root.showProfileNotice(root.t("vpn.profileAdded", "Profile active"))
       }
     }
     function onBusyChanged() {
@@ -491,14 +531,14 @@ Panel {
           .arg(Commons.I18n.formatNumber(summary.updated.length))
           .arg(Commons.I18n.formatNumber(failed))
         if (failed > 0 && Array.isArray(summary.failed) && summary.failed[0].error)
-          refreshNotice += " — " + String(summary.failed[0].error)
+          refreshNotice += " — " + root.vpn.localizedError(String(summary.failed[0].error))
         root.showProfileNotice(refreshNotice)
       } else if (summary.added !== undefined || Array.isArray(summary.errors)) {
         var errors = Array.isArray(summary.errors) ? summary.errors : []
         var notice = root.t("vpn.vlessAdded", "Added %1, errors %2")
           .arg(Commons.I18n.formatNumber(summary.added || 0))
           .arg(Commons.I18n.formatNumber(errors.length))
-        if (errors.length > 0) notice += " — " + String(errors[0])
+        if (errors.length > 0) notice += " — " + root.vpn.localizedError(String(errors[0]))
         root.showProfileNotice(notice)
       }
     }
@@ -513,7 +553,13 @@ Panel {
     function disconnect() { if (root.vpn) root.vpn.disconnect(); return "ok" }
     function status() { return root.vpn ? root.vpn.tooltip : "" }
     function refresh() { if (root.vpn) root.vpn.refresh(); return "ok" }
-    function servers() { root.open(); root.serverListOpen = true; root.focusSection = 3; return "ok" }
+    function doctor() { if (root.vpn) root.vpn.runDoctor(); return "ok" }
+    function servers() {
+      root.open()
+      root.page = 0
+      Qt.callLater(function() { root.openServerList() })
+      return "ok"
+    }
     function settingsPage() { root.open(); root.page = 1; return "ok" }
   }
 
@@ -564,6 +610,7 @@ Panel {
       anchors.fill: parent
       implicitHeight: body.implicitHeight
       property alias serverList: serverList
+      property alias settingsFlick: settingsFlick
       property alias searchField: searchField
       property alias subscriptionField: subscriptionField
       property alias vlessField: vlessField
@@ -575,7 +622,7 @@ Panel {
       onActivateRequested: root.activateCursor()
       onCloseRequested: root.closeOrBack()
       onTabRequested: function(direction) { root.switchPanel(direction) }
-      onTextKey: function(text) { root.handleTextKey(text) }
+      onTextKey: function(text, modifiers) { root.handleTextKey(text, modifiers) }
 
       Item {
         id: body
@@ -667,7 +714,7 @@ Panel {
 
               Button {
                 Layout.fillWidth: true
-                text: root.t("vpn.errorDetails", "Details")
+                text: root.t("vpn.openSettings", "Settings")
                 iconText: "󰀪"
                 foreground: root.urgent
                 accent: root.urgent
@@ -890,6 +937,8 @@ Panel {
                 foreground: root.foreground
                 fontFamily: root.fontFamily
                 fontSize: Style.font.bodySmall
+                enabled: !!root.vpn && root.vpn.running && !root.vpn.busy
+                opacity: enabled ? 1 : 0.55
                 Layout.alignment: Qt.AlignVCenter
                 onClicked: if (root.vpn) root.vpn.testAll()
               }
@@ -978,7 +1027,10 @@ Panel {
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.bodySmall
                   verticalPadding: Style.space(6)
-                  onTextChanged: root.search = text
+                  onTextChanged: {
+                    root.search = text
+                    root.nodeCursor = 0
+                  }
                   Keys.onDownPressed: function(event) {
                     root.focusSection = 3
                     root.focusContent()
@@ -1086,6 +1138,7 @@ Panel {
         Flickable {
           id: settingsFlick
           visible: root.page === 1
+          focus: root.page === 1
           // Reach into the panel padding on the right, where the scroll bar
           // sits just inside the frame. The column below gives that reach
           // back, so the text keeps the same margin on both sides whether
@@ -1098,6 +1151,21 @@ Panel {
           boundsBehavior: Flickable.StopAtBounds
           flickableDirection: Flickable.VerticalFlick
           interactive: contentHeight > height
+          Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_PageDown) {
+              root.scrollSettings(root.page === 1 ? settingsFlick.height * 0.8 : 0)
+              event.accepted = true
+            } else if (event.key === Qt.Key_PageUp) {
+              root.scrollSettings(-settingsFlick.height * 0.8)
+              event.accepted = true
+            } else if (event.key === Qt.Key_Home) {
+              settingsFlick.contentY = 0
+              event.accepted = true
+            } else if (event.key === Qt.Key_End) {
+              settingsFlick.contentY = Math.max(0, settingsFlick.contentHeight - settingsFlick.height)
+              event.accepted = true
+            }
+          }
           ScrollBar.vertical: ScrollBar {
             id: settingsScroll
             policy: ScrollBar.AsNeeded
@@ -1267,6 +1335,10 @@ Panel {
                         }
                         onClicked: {
                           if (!root.vpn) return
+                          if (root.vpn.busy) {
+                            root.showProfileNotice(root.t("vpn.busy", "Please wait…"))
+                            return
+                          }
                           if (!profileCard.isActive) {
                             root.expandedProfile = profileCard.isManual ? modelData.id : ""
                             root.vpn.setActiveProfile(modelData.id)
@@ -1744,6 +1816,16 @@ Panel {
                   root.vpn.setSetting("connect_on_login", !(root.vpn.settingsState.connect_on_login === true))
                 }
               }
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.t("vpn.loginHint", "Uses the last profile, server and modes when the Omarchy session starts.")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
             }
 
             // ---------- Routing ----------
@@ -1836,7 +1918,14 @@ Panel {
                         if (containsMouse) root.hoveredRoute = modelData.id
                         else if (root.hoveredRoute === modelData.id) root.hoveredRoute = ""
                       }
-                      onClicked: if (root.vpn) root.vpn.setRouting(modelData.id)
+                      onClicked: {
+                        if (!root.vpn) return
+                        if (root.vpn.busy) {
+                          root.showProfileNotice(root.t("vpn.busy", "Please wait…"))
+                          return
+                        }
+                        root.vpn.setRouting(modelData.id)
+                      }
                     }
 
                     RowLayout {
@@ -1914,7 +2003,7 @@ Panel {
                 visible: !!root.vpn && root.vpn.routingError !== ""
                 width: parent.width
                 textFormat: Text.PlainText
-                text: root.vpn ? root.vpn.routingError : ""
+                text: root.vpn ? root.vpn.localizedError(root.vpn.routingError) : ""
                 color: root.urgent
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
@@ -2057,7 +2146,7 @@ Panel {
                     Text {
                       Layout.fillWidth: true
                       textFormat: Text.PlainText
-                      text: String(modelData.id || "")
+                      text: root.checkLabel(modelData.id)
                       color: root.foreground
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption

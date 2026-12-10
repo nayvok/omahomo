@@ -2,6 +2,8 @@ import copy
 import json
 import os
 import time
+from contextlib import contextmanager
+from functools import wraps
 
 from . import config, manager, paths, profiles, routing, state, subscription, sysproxy
 from .util import atomic_write, read_text, run, tail
@@ -14,12 +16,66 @@ class CommandFailure(RuntimeError):
     pass
 
 
+_MUTATION_DEPTH = 0
+
+
+@contextmanager
+def mutation_lock():
+    """Serialize state-mutating commands across bar instances and the CLI.
+
+    Several widgets (one per monitor), autoconnect and the systemd hook can run
+    at once. The state file and the generated config are replaced atomically,
+    but a read-modify-write without a shared lock still loses updates. Nested
+    calls made by one command (settings -> routing, autoconnect -> connect)
+    reuse the same lock.
+    """
+    global _MUTATION_DEPTH
+    if _MUTATION_DEPTH:
+        _MUTATION_DEPTH += 1
+        try:
+            yield
+        finally:
+            _MUTATION_DEPTH -= 1
+        return
+    with state.locked(blocking=False):
+        _MUTATION_DEPTH += 1
+        try:
+            yield
+        finally:
+            _MUTATION_DEPTH -= 1
+
+
+def mutating(function):
+    @wraps(function)
+    def wrapper(*args, **kwargs):
+        with mutation_lock():
+            return function(*args, **kwargs)
+
+    return wrapper
+
+
 def _settings(st):
-    return st.setdefault("settings", {})
+    value = st.get("settings")
+    if not isinstance(value, dict):
+        value = {}
+        st["settings"] = value
+    return value
 
 
 def _runtime(st):
-    return st.setdefault("runtime", {})
+    value = st.get("runtime")
+    if not isinstance(value, dict):
+        value = {}
+        st["runtime"] = value
+    return value
+
+
+def _meta(st):
+    value = st.get("meta")
+    if not isinstance(value, dict):
+        value = {}
+        st["meta"] = value
+    return value
 
 
 def _port(st):
@@ -74,7 +130,7 @@ def _load():
     return st
 
 
-def _capture_active(st, configs=None):
+def _capture_active(st, configs=None, sys_state=None):
     port = _port(st)
     result = {"socks": False, "system": False, "tun": False}
     try:
@@ -82,7 +138,9 @@ def _capture_active(st, configs=None):
     except Exception:
         pass
     try:
-        result["system"] = bool(sysproxy.state(port).get("active"))
+        if sys_state is None:
+            sys_state = sysproxy.state(port)
+        result["system"] = bool(sys_state.get("active"))
     except Exception:
         pass
     if configs is not None:
@@ -116,15 +174,8 @@ def _sub_public(profile):
 def _source(st):
     profile = profiles.active(st)
     if profile:
-        text = profiles.source(st, profile)
-        if text:
-            return text
-        if profile.get("kind") == "manual":
-            return ""
-    try:
-        return read_text(paths.source_file())
-    except OSError:
-        return ""
+        return profiles.source(st, profile)
+    return ""
 
 
 def _clean_label(name):
@@ -169,27 +220,25 @@ def _select_existing(st, api_obj):
 
 
 def _disable_system(st, port):
+    # Only restore a snapshot we created. A matching gsettings value is not
+    # proof of ownership: 127.0.0.1:7890 is a very common user proxy, and
+    # reconcile() must never turn that off or wipe the user's proxy env vars.
     snap = st.get("sysproxy")
-    if snap:
+    if isinstance(snap, dict) and snap:
         sysproxy.disable(snap)
-    else:
-        current = sysproxy.state(port)
-        if current.get("active"):
-            sysproxy.disable({"mode": "'none'"})
     st["sysproxy"] = None
 
 
 def _enable_system(st, port):
     current = sysproxy.state(port)
-    if current.get("active"):
-        if not st.get("sysproxy"):
-            st["sysproxy"] = {"mode": "'none'"}
-        return
     snap = st.get("sysproxy")
-    if snap:
-        sysproxy.enable(port, previous=snap)
-    else:
-        st["sysproxy"] = sysproxy.enable(port)
+    if not isinstance(snap, dict) or not snap:
+        # Capture what the user had before we touch gsettings/environment.
+        snap = sysproxy.snapshot()
+    if current.get("active"):
+        st["sysproxy"] = snap
+        return
+    st["sysproxy"] = sysproxy.enable(port, previous=snap)
     if not sysproxy.state(port).get("active"):
         raise CommandFailure("system proxy could not be enabled")
 
@@ -272,26 +321,33 @@ def _apply_capture(st, layers, previous=None, snapshot=None):
     _settings(st)["mode"] = state.primary_mode(layers)
     _runtime(st)["mode"] = _settings(st)["mode"]
     # The exit IP belongs to the previous route; never show it under a new one.
-    st.setdefault("meta", {})["exit_ip"] = ""
-    st["meta"]["exit_ip_at"] = 0
+    _meta(st)["exit_ip"] = ""
+    _meta(st)["exit_ip_at"] = 0
     return layers
 
 
 def _teardown(st):
+    """Best-effort teardown; returns the failures instead of hiding them."""
+    errors = []
     try:
         if manager.tun_iface():
             manager.set_tun(False)
-    except Exception:
-        pass
+    except Exception as exc:
+        errors.append("TUN: %s" % exc)
+    system_failed = False
     try:
         _disable_system(st, _port(st))
-    except Exception:
-        pass
+    except Exception as exc:
+        system_failed = True
+        errors.append("system proxy: %s" % exc)
     try:
-        if manager.controller_up():
+        # Keep the listener alive if the system proxy still points at it;
+        # closing it would leave the desktop with a dead proxy.
+        if not system_failed and manager.controller_up():
             manager.set_mixed_port(0)
-    except Exception:
-        pass
+    except Exception as exc:
+        errors.append("listener: %s" % exc)
+    return errors
 
 
 def _reapply_runtime(st):
@@ -351,8 +407,8 @@ def _ensure_ready(st):
 
 
 def _clear(st):
-    st.setdefault("meta", {})["last_error"] = ""
-    st["meta"]["last_error_at"] = 0
+    _meta(st)["last_error"] = ""
+    _meta(st)["last_error_at"] = 0
 
 
 def _snapshot_config():
@@ -360,6 +416,30 @@ def _snapshot_config():
         return read_text(paths.config_file())
     except OSError:
         return None
+
+
+def _cache_snapshot(profile_id):
+    try:
+        return read_text(paths.profile_file(profile_id))
+    except (OSError, ValueError):
+        return None
+
+
+def _restore_cache(profile_id, text):
+    try:
+        path = paths.profile_file(profile_id)
+    except ValueError:
+        return
+    try:
+        if text is None:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        else:
+            atomic_write(path, text, 0o600)
+    except OSError:
+        pass
 
 
 def _restore_config(text):
@@ -406,8 +486,8 @@ def _activate(st, profile):
         wanted = str(profile.get("last_node") or "AUTO")
         _settings(st)["last_node"] = wanted
         _runtime(st)["selected"] = wanted
-        st.setdefault("meta", {})["exit_ip"] = ""
-        st["meta"]["exit_ip_at"] = 0
+        _meta(st)["exit_ip"] = ""
+        _meta(st)["exit_ip_at"] = 0
         profiles.ensure_cache(st, profile)
     source = profiles.source(st, profile) if profile else ""
     state.save(st)
@@ -475,14 +555,16 @@ def _status(st=None):
         mixed_port = int(configs.get("mixed-port", 0) or 0)
     except (TypeError, ValueError):
         mixed_port = 0
-    active = _capture_active(st, configs if api_up else None)
-    enabled = bool(runtime.get("enabled")) and api_up and any(active.values())
     try:
         sys_state = sysproxy.state(port)
     except Exception:
         sys_state = {"mode": "", "host": "", "port": 0, "active": False}
+    active = _capture_active(st, configs if api_up else None, sys_state)
+    enabled = bool(runtime.get("enabled")) and api_up and any(active.values())
     rows = _node_rows(names, delays, selected, selected_kind, auto_now)
     caps = manager.cap_effective() if api_up else False
+    unit_active = manager.unit_active()
+    unit_enabled = manager.unit_enabled()
     return {
         "ok": True,
         "generated_at": int(time.time()),
@@ -490,10 +572,10 @@ def _status(st=None):
             "installed": bool(manager.mihomo_bin()),
             "version": (manager.api().version().get("version", "") if api_up else ""),
             "running": bool(api_up),
-            "manager": "systemd" if manager.unit_active() else "process",
+            "manager": "systemd" if unit_active else "process",
             "unit": manager.unit_name(),
-            "unit_active": manager.unit_active(),
-            "unit_enabled": manager.unit_enabled(),
+            "unit_active": unit_active,
+            "unit_enabled": unit_enabled,
             "tun_caps": bool(caps),
             "tun_iface": manager.tun_iface(),
         },
@@ -510,7 +592,7 @@ def _status(st=None):
             "selected": selected,
             "selected_kind": selected_kind,
             "auto_now": auto_now,
-            "exit_ip": st.get("meta", {}).get("exit_ip", ""),
+            "exit_ip": _meta(st).get("exit_ip", ""),
             "system_proxy": sys_state,
         },
         "profile": active_public,
@@ -526,8 +608,8 @@ def _status(st=None):
             "routing": routing.selected(st),
             "last_node": settings.get("last_node") or "AUTO",
         },
-        "error": st.get("meta", {}).get("last_error", ""),
-        "error_at": st.get("meta", {}).get("last_error_at", 0),
+        "error": _meta(st).get("last_error", ""),
+        "error_at": _meta(st).get("last_error_at", 0),
     }
 
 
@@ -535,6 +617,7 @@ def status():
     return _status(_load())
 
 
+@mutating
 def connect(mode=None):
     st = _load()
     if mode is not None and mode not in VALID_MODES:
@@ -557,24 +640,33 @@ def connect(mode=None):
         raise
     _runtime(st)["enabled"] = True
     _runtime(st)["manager"] = "systemd" if manager.unit_active() else "process"
-    st["meta"]["exit_ip"] = ""
-    st["meta"]["exit_ip_at"] = 0
+    _meta(st)["exit_ip"] = ""
+    _meta(st)["exit_ip_at"] = 0
     _clear(st)
     state.save(st)
     return _status(st)
 
 
+@mutating
 def disconnect():
     st = _load()
-    _teardown(st)
+    errors = _teardown(st)
+    if errors:
+        # Never claim that the VPN is off while a layer is still active.
+        _runtime(st)["enabled"] = True
+        _meta(st)["last_error"] = ("could not turn off: " + "; ".join(errors))[:600]
+        _meta(st)["last_error_at"] = int(time.time())
+        state.save(st)
+        raise CommandFailure("could not turn off: " + "; ".join(errors))
     _runtime(st)["enabled"] = False
-    st["meta"]["exit_ip"] = ""
-    st["meta"]["exit_ip_at"] = 0
+    _meta(st)["exit_ip"] = ""
+    _meta(st)["exit_ip_at"] = 0
     _clear(st)
     state.save(st)
     return _status(st)
 
 
+@mutating
 def set_capture(value):
     layers = state.normalize_layers(value)
     if not any(layers.values()):
@@ -596,6 +688,7 @@ def set_capture(value):
     return _status(st)
 
 
+@mutating
 def toggle_capture(layer):
     layer = str(layer or "").strip()
     if layer not in CAPTURE_KEYS:
@@ -619,6 +712,7 @@ def set_mode(mode):
     return set_capture(state.layers_from_mode(mode))
 
 
+@mutating
 def select(name):
     # Provider node names may carry a meaningful leading or trailing space
     # ("🇬🇧 Великобритания "). Keep the exact name; only reject an empty one.
@@ -634,13 +728,14 @@ def select(name):
         _runtime(st)["selected"] = name
     _settings(st)["last_node"] = name
     profiles.set_last_node(st, name)
-    st.setdefault("meta", {})["exit_ip"] = ""
-    st["meta"]["exit_ip_at"] = 0
+    _meta(st)["exit_ip"] = ""
+    _meta(st)["exit_ip_at"] = 0
     _clear(st)
     state.save(st)
     return _status(st)
 
 
+@mutating
 def restore_selection():
     """Put the user's saved node back after the core or the session restarts.
 
@@ -691,7 +786,7 @@ def autoconnect(wait=45):
         result["skipped"] = "disabled"
         return result
     try:
-        with state.locked(blocking=False):
+        with mutation_lock():
             return _autoconnect_locked(wait)
     except state.LockBusy:
         result = _status(state.load())
@@ -755,6 +850,7 @@ def profile_list():
     }
 
 
+@mutating
 def profile_add_subscription(url):
     url = str(url or "").strip()
     if not url:
@@ -766,9 +862,10 @@ def profile_add_subscription(url):
     st = _load()
     before_state = copy.deepcopy(st)
     before_config = _snapshot_config()
-    profile = profiles.upsert_subscription(st, url, body, headers, meta)
-    _import_subscription_routing(st, headers, body, profile)
+    cache_before = _cache_snapshot(profiles.id_for_url(url))
     try:
+        profile = profiles.upsert_subscription(st, url, body, headers, meta)
+        _import_subscription_routing(st, headers, body, profile)
         previous_state, previous_config = _activate(st, profile)
         _clear(st)
         if manager.controller_up():
@@ -778,10 +875,12 @@ def profile_add_subscription(url):
     except Exception:
         state.save(before_state)
         _restore_config(before_config)
+        _restore_cache(profiles.id_for_url(url), cache_before)
         raise
     return _status(st)
 
 
+@mutating
 def profile_use(profile_id):
     st = _load()
     profile = profiles.find(st, profile_id)
@@ -806,6 +905,7 @@ def profile_use(profile_id):
     return _status(st)
 
 
+@mutating
 def profile_remove(profile_id):
     st = _load()
     profile = profiles.find(st, profile_id)
@@ -843,6 +943,7 @@ def profile_remove(profile_id):
     return _status(st)
 
 
+@mutating
 def profile_refresh(profile_id=None):
     st = _load()
     profile = profiles.find(st, profile_id) if profile_id else profiles.active(st)
@@ -856,11 +957,12 @@ def profile_refresh(profile_id=None):
         raise CommandFailure("unsupported subscription format: %s" % meta["format"])
     before_state = copy.deepcopy(st)
     before_config = _snapshot_config()
+    cache_before = _cache_snapshot(profile["id"])
     active_id = st.get("active_profile") or ""
-    updated = profiles.upsert_subscription(st, profile["url"], body, headers, meta)
-    routing_outcome = _import_subscription_routing(st, headers, body, updated)
-    routing_changed = routing.selected(st) in routing_outcome["changed"]
     try:
+        updated = profiles.upsert_subscription(st, profile["url"], body, headers, meta)
+        routing_outcome = _import_subscription_routing(st, headers, body, updated)
+        routing_changed = routing.selected(st) in routing_outcome["changed"]
         if updated["id"] == active_id:
             previous_state, previous_config = _activate(st, updated)
             _clear(st)
@@ -877,12 +979,14 @@ def profile_refresh(profile_id=None):
     except Exception:
         state.save(before_state)
         _restore_config(before_config)
+        _restore_cache(profile["id"], cache_before)
         raise
     result = _status(st)
     result["refreshed"] = updated["id"]
     return result
 
 
+@mutating
 def profile_refresh_all():
     st = _load()
     subs = [profile for profile in st.get("profiles", []) if profile.get("kind") == "subscription"]
@@ -890,6 +994,7 @@ def profile_refresh_all():
         raise CommandFailure("no subscriptions configured")
     before_state = copy.deepcopy(st)
     before_config = _snapshot_config()
+    caches_before = {item["id"]: _cache_snapshot(item["id"]) for item in subs}
     updated = []
     failed = []
     routing_changed = False
@@ -909,7 +1014,7 @@ def profile_refresh_all():
         updated.append(profile["id"])
     active_id = st.get("active_profile") or ""
     state.save(st)
-    if (updated and active_id in updated or routing_changed) and manager.controller_up():
+    if ((bool(updated) and active_id in updated) or routing_changed) and manager.controller_up():
         try:
             _commit_source(_source(st), st)
             manager.reload_config()
@@ -918,18 +1023,23 @@ def profile_refresh_all():
         except Exception as exc:
             state.save(before_state)
             _restore_config(before_config)
+            for profile_id, cached in caches_before.items():
+                _restore_cache(profile_id, cached)
+            st = copy.deepcopy(before_state)
             failed.append({"id": active_id, "error": str(exc)})
     result = _status(st)
     result["summary"] = {"updated": updated, "failed": failed}
     return result
 
 
+@mutating
 def profile_add_links(text):
     if not str(text or "").strip():
         raise CommandFailure("empty vless link")
     st = _load()
     before_state = copy.deepcopy(st)
     before_config = _snapshot_config()
+    cache_before = _cache_snapshot(profiles.MANUAL_ID)
     outcome = profiles.add_links(st, text)
     if outcome["added"] == 0:
         message = "; ".join(outcome["errors"]) or "no valid vless links"
@@ -944,12 +1054,14 @@ def profile_add_links(text):
     except Exception:
         state.save(before_state)
         _restore_config(before_config)
+        _restore_cache(profiles.MANUAL_ID, cache_before)
         raise
     result = _status(st)
     result["summary"] = {"added": outcome["added"], "errors": outcome["errors"]}
     return result
 
 
+@mutating
 def profile_remove_node(profile_id, node):
     st = _load()
     profile = profiles.find(st, profile_id)
@@ -960,6 +1072,7 @@ def profile_remove_node(profile_id, node):
     was_active = (st.get("active_profile") or "") == profile_id
     before_state = copy.deepcopy(st)
     before_config = _snapshot_config()
+    cache_before = _cache_snapshot(profile_id)
     try:
         outcome = profiles.remove_node(st, profile_id, node)
         if outcome["dropped"]:
@@ -988,6 +1101,7 @@ def profile_remove_node(profile_id, node):
     except Exception:
         state.save(before_state)
         _restore_config(before_config)
+        _restore_cache(profile_id, cache_before)
         raise
     if outcome.get("dropped"):
         profiles.remove_cache(profile_id)
@@ -1014,8 +1128,8 @@ def _routing_apply(st, before_state, before_config):
             return
         manager.reload_config()
         _reapply_runtime(st)
-        st.setdefault("meta", {})["exit_ip"] = ""
-        st["meta"]["exit_ip_at"] = 0
+        _meta(st)["exit_ip"] = ""
+        _meta(st)["exit_ip_at"] = 0
         state.save(st)
     except Exception:
         state.save(before_state)
@@ -1037,37 +1151,46 @@ def _routing_selection(st, value):
     raise CommandFailure("unknown routing profile")
 
 
+@mutating
 def routing_set(profile_id):
     st = _load()
     value = _routing_selection(st, profile_id)
     before_state = copy.deepcopy(st)
     before_config = _snapshot_config()
     _settings(st)["routing"] = value
-    st.setdefault("meta", {})["routing_error"] = ""
+    _meta(st)["routing_error"] = ""
     _routing_apply(st, before_state, before_config)
     return _status(st)
 
 
+@mutating
 def routing_import(value):
     value = str(value or "").strip()
     if not value:
         raise CommandFailure("empty routing profile")
     st = _load()
+    before_state = copy.deepcopy(st)
+    before_config = _snapshot_config()
     try:
-        profile, _changed = routing.import_value(st, value, source="manual")
+        profile, changed = routing.import_value(st, value, source="manual")
     except routing.RoutingError as exc:
         raise CommandFailure(str(exc)) from exc
-    st.setdefault("meta", {})["routing_error"] = ""
+    _meta(st)["routing_error"] = ""
     # Adding a profile is not the same as enabling it: leave the current
     # policy alone and let the user pick the new row explicitly. Subscription
     # metadata still auto-selects when it arrives, which is the provider's
-    # explicit "use this" signal.
-    state.save(st)
+    # explicit "use this" signal. Updating the profile that is already selected
+    # must update the rendered rules, though.
+    if changed and routing.selected(st) == profile["id"]:
+        _routing_apply(st, before_state, before_config)
+    else:
+        state.save(st)
     result = _status(st)
     result["routing_added"] = profile["id"]
     return result
 
 
+@mutating
 def routing_remove(profile_id):
     st = _load()
     profile_id = str(profile_id or "").strip()
@@ -1077,11 +1200,12 @@ def routing_remove(profile_id):
     before_config = _snapshot_config()
     if not routing.remove(st, profile_id):
         raise CommandFailure("unknown routing profile")
-    st.setdefault("meta", {})["routing_error"] = ""
+    _meta(st)["routing_error"] = ""
     _routing_apply(st, before_state, before_config)
     return _status(st)
 
 
+@mutating
 def routing_refresh(profile_id=None):
     st = _load()
     before_state = copy.deepcopy(st)
@@ -1110,9 +1234,9 @@ def _import_subscription_routing(st, headers, body, profile):
         profile.get("provider") or profile.get("name") or "VPN",
     )
     if outcome["errors"]:
-        st.setdefault("meta", {})["routing_error"] = "; ".join(outcome["errors"])[:400]
+        _meta(st)["routing_error"] = "; ".join(outcome["errors"])[:400]
     else:
-        st["meta"]["routing_error"] = ""
+        _meta(st)["routing_error"] = ""
     installed = [item for item, _changed in outcome["installed"]]
     changed = [item["id"] for item, updated in outcome["installed"] if updated]
     if installed and before == routing.BUILTIN_DEFAULT:
@@ -1158,6 +1282,7 @@ def subscription_show():
     return {"ok": True, "subscription": _sub_public(active)}
 
 
+@mutating
 def exit_ip():
     st = _load()
     if not _runtime(st).get("enabled") or not manager.controller_up():
@@ -1166,12 +1291,13 @@ def exit_ip():
     use_proxy = bool(layers.get("socks") or layers.get("system"))
     value = manager.exit_ip(_port(st), use_proxy)
     if value:
-        st["meta"]["exit_ip"] = value
-        st["meta"]["exit_ip_at"] = int(time.time())
+        _meta(st)["exit_ip"] = value
+        _meta(st)["exit_ip_at"] = int(time.time())
         state.save(st)
     return {"ok": bool(value), "ip": value}
 
 
+@mutating
 def reconcile():
     st = _load()
     if not _runtime(st).get("enabled"):
@@ -1194,8 +1320,11 @@ def reconcile():
                     manager.reload_config()
             except Exception:
                 pass
+        # The mutation lock is already held; state.set_error() opens another
+        # descriptor and would block on its own flock. Write the error directly.
+        _meta(st)["last_error"] = str(exc)[:600]
+        _meta(st)["last_error_at"] = int(time.time())
         state.save(st)
-        state.set_error(str(exc))
     return _status(st)
 
 
@@ -1204,16 +1333,36 @@ def settings_get():
     return {"ok": True, "settings": _status(st)["settings"]}
 
 
+@mutating
 def settings_set(key, value):
     st = _load()
     if key == "port":
-        port = int(value)
+        try:
+            port = int(value)
+        except (TypeError, ValueError):
+            raise CommandFailure("port out of range") from None
         if port < 1024 or port > 65535:
             raise CommandFailure("port out of range")
+        old_port = _port(st)
         _settings(st)["port"] = port
         if _runtime(st).get("enabled") and manager.controller_up():
-            manager.set_mixed_port(port)
-            _apply_capture(st, _layers(st))
+            try:
+                # _apply_capture sets the mixed-port as part of the same
+                # transaction; setting it here first would leave the core on
+                # the new port if the capture reapply fails.
+                _apply_capture(st, _layers(st))
+            except Exception:
+                _settings(st)["port"] = old_port
+                try:
+                    manager.set_mixed_port(old_port)
+                except Exception:
+                    pass
+                try:
+                    if _layers(st).get("system"):
+                        _enable_system(st, old_port)
+                except Exception:
+                    pass
+                raise
     elif key == "connect_on_login":
         _settings(st)["connect_on_login"] = str(value).lower() in ("1", "true", "yes", "on")
     elif key == "routing":
@@ -1228,11 +1377,15 @@ def settings_set(key, value):
     return _status(st)
 
 
+@mutating
 def clear_error():
-    state.clear_error()
-    return _status()
+    st = _load()
+    _clear(st)
+    state.save(st)
+    return _status(st)
 
 
+@mutating
 def prepare():
     paths.ensure_dirs()
     secret = state.secret()
@@ -1280,7 +1433,19 @@ def doctor():
     if paths.check_file().exists():
         ok, output = config.validate(manager.mihomo_bin(), paths.check_file())
         checks.append({"id": "config_valid", "ok": ok, "detail": tail(output, lines=4) if not ok else "ok"})
-    checks.append({"id": "system_proxy", "ok": True, "detail": str(sysproxy.state(_port(st)))})
+    system_state = sysproxy.state(_port(st))
+    system_active = bool(system_state.get("active"))
+    checks.append(
+        {
+            "id": "system_proxy",
+            "ok": (not desired.get("system")) or system_active,
+            "detail": (
+                "127.0.0.1:%d" % _port(st)
+                if system_active
+                else str(system_state.get("mode") or "none")
+            ),
+        }
+    )
     checks.append({"id": "tun_caps", "ok": manager.cap_effective(), "detail": "ready" if manager.cap_effective() else "run setup"})
     checks.append({"id": "tun_iface", "ok": True, "detail": "up" if manager.tun_iface() else "down"})
     return {"ok": all(item["ok"] for item in checks if item["id"] in ("mihomo", "controller", "config_valid")), "checks": checks}

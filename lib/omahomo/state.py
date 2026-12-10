@@ -48,6 +48,173 @@ class LockBusy(RuntimeError):
     pass
 
 
+def _dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _text(value, default="", limit=4096):
+    if not isinstance(value, (str, int, float)):
+        return default
+    text = str(value).strip()
+    if not text:
+        return default
+    return text[:limit]
+
+
+def _node_text(value, default="AUTO", limit=300):
+    """Keep a server name exactly: providers may use meaningful spaces."""
+    if not isinstance(value, str):
+        return default
+    if not value.strip():
+        return default
+    return value[:limit]
+
+
+def _bool(value, default=False):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return default
+
+
+def _int(value, default, low=None, high=None):
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if low is not None:
+        number = max(low, number)
+    if high is not None:
+        number = min(high, number)
+    return number
+
+
+def normalize_state(st):
+    """Make every state section safe for the rest of the helper.
+
+    ``state.json`` is a user file: it can be hand-edited, truncated or left over
+    from an older build. Every consumer assumes the sections are mappings and
+    lists of mappings, so normalise them once here instead of adding guards to
+    dozens of call sites (a wrong type used to crash every command).
+    """
+    if not isinstance(st, dict):
+        return
+
+    try:
+        st["version"] = max(1, int(st.get("version") or 1))
+    except (TypeError, ValueError, OverflowError):
+        st["version"] = 1
+
+    settings = _dict(st.get("settings"))
+    mode = _text(settings.get("mode"), "socks", 16)
+    capture = normalize_layers(settings.get("capture"), mode or "socks")
+    settings["port"] = _int(settings.get("port"), 7890, 1024, 65535)
+    settings["capture"] = capture
+    settings["mode"] = primary_mode(capture)
+    settings["connect_on_login"] = _bool(settings.get("connect_on_login"))
+    settings["routing"] = _text(settings.get("routing"), "builtin:global", 80) or "builtin:global"
+    settings["last_node"] = _node_text(settings.get("last_node"), "AUTO", 300)
+    st["settings"] = settings
+
+    runtime = _dict(st.get("runtime"))
+    layers = normalize_layers(runtime.get("layers"), capture)
+    runtime["enabled"] = _bool(runtime.get("enabled"))
+    runtime["layers"] = layers
+    runtime["mode"] = primary_mode(layers)
+    runtime["selected"] = _node_text(runtime.get("selected"), settings["last_node"], 300)
+    runtime["manager"] = _text(runtime.get("manager"), "process", 16) or "process"
+    st["runtime"] = runtime
+
+    profiles = st.get("profiles")
+    if not isinstance(profiles, list):
+        profiles = []
+    clean_profiles = []
+    for profile in profiles:
+        if not isinstance(profile, dict):
+            continue
+        profile["id"] = _text(profile.get("id"), "", 80)
+        profile["kind"] = _text(profile.get("kind"), "subscription", 20) or "subscription"
+        profile["name"] = _text(profile.get("name"), "", 200)
+        profile["provider"] = _text(profile.get("provider"), "", 200)
+        profile["url"] = _text(profile.get("url"), "", 4096)
+        profile["last_node"] = _node_text(profile.get("last_node"), "AUTO", 300)
+        profile["node_count"] = _int(profile.get("node_count"), 0, 0, 5000)
+        if profile["kind"] == "manual":
+            nodes = profile.get("nodes")
+            if not isinstance(nodes, list):
+                nodes = []
+            profile["nodes"] = [
+                node
+                for node in nodes[:1000]
+                if isinstance(node, dict)
+                and _text(node.get("id"), "", 80)
+                and _text(node.get("name"), "", 200)
+            ]
+            profile["node_count"] = len(profile["nodes"])
+        clean_profiles.append(profile)
+        if len(clean_profiles) >= 500:
+            break
+    st["profiles"] = clean_profiles
+    st["active_profile"] = _text(st.get("active_profile"), "", 80)
+
+    routes = st.get("routing_profiles")
+    if not isinstance(routes, list):
+        routes = []
+    clean_routes = []
+    for route in routes:
+        if not isinstance(route, dict):
+            continue
+        route["id"] = _text(route.get("id"), "", 80)
+        route["name"] = _text(route.get("name"), "", 120)
+        route["source"] = _text(route.get("source"), "", 40)
+        route["source_profile"] = _text(route.get("source_profile"), "", 80)
+        route["source_name"] = _text(route.get("source_name"), "", 200)
+        route["url"] = _text(route.get("url"), "", 4096)
+        route["error"] = _text(route.get("error"), "", 400)
+        route["last_updated"] = _int(route.get("last_updated"), 0, 0, 4102444800)
+        route["updated_at"] = _int(route.get("updated_at"), 0, 0, 4102444800)
+        route["auto"] = _bool(route.get("auto"))
+        if "data" in route and not isinstance(route.get("data"), dict):
+            route["data"] = {}
+        clean_routes.append(route)
+        if len(clean_routes) >= 200:
+            break
+    st["routing_profiles"] = clean_routes
+
+    meta = _dict(st.get("meta"))
+    meta["last_error"] = _text(meta.get("last_error"), "", 600)
+    meta["last_error_at"] = _int(meta.get("last_error_at"), 0, 0)
+    meta["exit_ip"] = _text(meta.get("exit_ip"), "", 64)
+    meta["exit_ip_at"] = _int(meta.get("exit_ip_at"), 0, 0)
+    meta["routing_error"] = _text(meta.get("routing_error"), "", 400)
+    st["meta"] = meta
+
+    sysproxy = st.get("sysproxy")
+    if not isinstance(sysproxy, dict):
+        st["sysproxy"] = None
+    else:
+        env = sysproxy.get("env")
+        if not isinstance(env, dict):
+            sysproxy["env"] = {}
+        else:
+            sysproxy["env"] = {
+                str(key)[:80]: str(value)[:2048]
+                for key, value in list(env.items())[:32]
+                if isinstance(key, str)
+            }
+        for key in ("mode", "http_host", "https_host", "socks_host", "ignore_hosts", "use_same_proxy"):
+            if key in sysproxy and not isinstance(sysproxy[key], str):
+                sysproxy[key] = str(sysproxy[key])[:1024]
+        st["sysproxy"] = sysproxy
+
+    subscription = st.get("subscription")
+    if subscription is not None and not isinstance(subscription, dict):
+        st["subscription"] = None
+
+
 def layers_from_mode(mode):
     """Map a legacy single capture mode to the independent layer set."""
     value = str(mode or "socks").strip().lower()
@@ -120,6 +287,7 @@ def migrate(st, raw=None):
         st["version"] = 2
         changed = True
 
+    raw_mode = raw_settings.get("mode") if isinstance(raw_settings.get("mode"), str) else ""
     if version >= 2:
         # The merge with DEFAULT_STATE fills an explicitly empty capture dict;
         # take the raw values when the file has them so an empty set can still
@@ -128,7 +296,7 @@ def migrate(st, raw=None):
             settings["capture"] = copy.deepcopy(raw_settings.get("capture"))
         if "layers" in raw_runtime:
             runtime["layers"] = copy.deepcopy(raw_runtime.get("layers"))
-    capture = normalize_layers(settings.get("capture"), settings.get("mode") or "socks")
+    capture = normalize_layers(settings.get("capture"), raw_mode or settings.get("mode") or "socks")
     if capture != settings.get("capture"):
         settings["capture"] = capture
         changed = True
@@ -184,8 +352,12 @@ _locked = locked
 
 def load():
     raw = load_json(paths.state_file(), {})
-    state = _merge(DEFAULT_STATE, raw)
-    migrate(state, raw)
+    state = _merge(DEFAULT_STATE, raw if isinstance(raw, dict) else {})
+    # Normalise before migrate: the migration code and every reader expect
+    # mappings and lists, and the file may have been edited by hand.
+    normalize_state(state)
+    migrate(state, raw if isinstance(raw, dict) else {})
+    normalize_state(state)
     return state
 
 
@@ -271,9 +443,10 @@ def secret():
 
 def pid():
     try:
-        return int(read_text(paths.pid_file(), 32).strip())
-    except (OSError, ValueError):
+        value = int(read_text(paths.pid_file(), 32).strip())
+    except (OSError, ValueError, OverflowError):
         return 0
+    return value if 1 <= value <= 2**31 - 1 else 0
 
 
 def write_pid(value):

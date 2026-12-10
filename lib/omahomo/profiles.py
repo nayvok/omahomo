@@ -49,13 +49,24 @@ def needs_migration(st):
         version = int(st.get("version") or 1)
     except (TypeError, ValueError):
         version = 1
-    return version < 3 or not isinstance(st.get("profiles"), list)
+    profiles = st.get("profiles")
+    if not isinstance(profiles, list):
+        return True
+    return version < 3 or any(
+        not isinstance(profile, dict) or not PROFILE_ID.match(str(profile.get("id") or ""))
+        for profile in profiles
+    )
 
 
 def migrate(st):
     """Upgrade to the profile schema. Returns True when the state changed."""
     changed = False
-    profiles = _profile_list(st)
+    raw_profiles = _profile_list(st)
+    profiles = [profile for profile in raw_profiles if isinstance(profile, dict)]
+    if len(profiles) != len(raw_profiles):
+        st["profiles"] = profiles
+        raw_profiles = profiles
+        changed = True
     if "active_profile" not in st or not isinstance(st.get("active_profile"), str):
         st["active_profile"] = str(st.get("active_profile") or "")
         changed = True
@@ -79,6 +90,7 @@ def migrate(st):
     for profile in profiles:
         if _normalize_profile(profile):
             changed = True
+    st["profiles"] = profiles
     if st.get("active_profile") and not find(st, st["active_profile"]):
         st["active_profile"] = profiles[0]["id"] if profiles else ""
         changed = True
@@ -105,6 +117,8 @@ def _subscription_from_legacy(sub, st):
 
 
 def _normalize_profile(profile):
+    if not isinstance(profile, dict):
+        return False
     changed = False
     if not isinstance(profile.get("id"), str) or not PROFILE_ID.match(profile["id"]):
         profile["id"] = "sub-" + _hash(repr(profile)) if profile.get("url") else MANUAL_ID
@@ -168,7 +182,7 @@ def ensure_manual(st):
 def find(st, profile_id):
     wanted = str(profile_id or "")
     for profile in _profile_list(st):
-        if profile.get("id") == wanted:
+        if isinstance(profile, dict) and profile.get("id") == wanted:
             return profile
     return None
 
@@ -195,6 +209,7 @@ def public(profile):
             "nodes": [
                 {"id": node.get("id") or "", "name": node.get("name") or ""}
                 for node in (profile.get("nodes") or [])
+                if isinstance(node, dict)
             ],
         }
     return {
@@ -221,6 +236,8 @@ def _manual_source(profile):
         return ""
     clean = []
     for node in entries:
+        if not isinstance(node, dict):
+            continue
         proxy = node.get("proxy")
         if not isinstance(proxy, dict) or not proxy:
             try:
@@ -253,10 +270,18 @@ def source(st, profile=None, materialize=False):
     except (OSError, ValueError):
         text = ""
     if not text:
-        try:
-            text = read_text(paths.source_file())
-        except OSError:
-            text = ""
+        # The legacy cache belongs to the one legacy subscription. Reading it
+        # for a different profile would show another subscription's servers.
+        legacy = st.get("subscription")
+        if (
+            isinstance(legacy, dict)
+            and legacy.get("url")
+            and str(legacy.get("url")) == str(profile.get("url") or "")
+        ):
+            try:
+                text = read_text(paths.source_file())
+            except OSError:
+                text = ""
     if text and materialize:
         _write_cache(profile["id"], text)
     return text
@@ -315,16 +340,24 @@ def upsert_subscription(st, url, body, headers, meta):
 
 
 def add_links(st, text):
+    if len(str(text or "").encode("utf-8", errors="replace")) > 4 * 1024 * 1024:
+        raise ProfileError("vless input is too large")
     manual = ensure_manual(st)
-    entries = manual.setdefault("nodes", [])
-    links = {str(node.get("link") or "") for node in entries}
-    names = {str(node.get("name") or "") for node in entries}
+    entries = manual.get("nodes")
+    if not isinstance(entries, list):
+        entries = []
+        manual["nodes"] = entries
+    links = {str(node.get("link") or "") for node in entries if isinstance(node, dict)}
+    names = {str(node.get("name") or "") for node in entries if isinstance(node, dict)}
     added = 0
     errors = []
     for line in str(text or "").splitlines():
         line = line.strip()
         if not line or line in links:
             continue
+        if added >= 500:
+            errors.append("too many vless links")
+            break
         try:
             parsed = nodes.parse_link(line)
         except Exception as exc:
@@ -350,7 +383,11 @@ def remove_node(st, profile_id, needle):
         raise ProfileError("not a manual profile")
     needle = str(needle or "")
     entries = profile.get("nodes") or []
-    remaining = [node for node in entries if node.get("id") != needle and node.get("name") != needle]
+    remaining = [
+        node
+        for node in entries
+        if isinstance(node, dict) and node.get("id") != needle and node.get("name") != needle
+    ]
     if len(remaining) == len(entries):
         raise ProfileError("unknown node")
     profile["nodes"] = remaining

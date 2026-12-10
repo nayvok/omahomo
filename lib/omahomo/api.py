@@ -4,6 +4,9 @@ import socket
 import urllib.parse
 
 
+MAX_RESPONSE = 16 * 1024 * 1024
+
+
 class ApiError(RuntimeError):
     def __init__(self, message, status=0, body=""):
         self.status = status
@@ -40,7 +43,7 @@ class Api:
         try:
             conn.request(method, path, body=payload, headers=headers)
             response = conn.getresponse()
-            raw = response.read(2 * 1024 * 1024)
+            raw = response.read(MAX_RESPONSE + 1)
         except (OSError, socket.timeout, http.client.HTTPException) as exc:
             raise ApiError("controller unavailable: %s" % exc) from exc
         finally:
@@ -48,6 +51,8 @@ class Api:
                 conn.close()
             except Exception:
                 pass
+        if len(raw) > MAX_RESPONSE:
+            raise ApiError("controller response is too large")
         text = raw.decode("utf-8", errors="replace")
         if response.status >= 400:
             raise ApiError("controller returned HTTP %s" % response.status, response.status, text[:500])

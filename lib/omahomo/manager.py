@@ -77,18 +77,61 @@ def _process_alive(pid):
     if not pid:
         return False
     try:
-        os.kill(pid, 0)
+        os.kill(int(pid), 0)
         return True
-    except OSError:
+    except (OSError, OverflowError, ValueError):
         return False
+
+
+def _cmdline(pid):
+    try:
+        raw = Path("/proc/%d/cmdline" % int(pid)).read_bytes()
+    except (OSError, ValueError, TypeError):
+        return []
+    return [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
+
+
+def _looks_like_mihomo(args):
+    """Whether an argv really is our mihomo instance.
+
+    A stale PID file may point at an unrelated process after a reboot. Never
+    signal a PID before checking its command line against the binary and the
+    runtime directory this helper uses.
+    """
+    if not args:
+        return False
+    binary = mihomo_bin()
+    if not binary:
+        return False
+    try:
+        same_exe = os.path.realpath(args[0]) == os.path.realpath(binary)
+    except OSError:
+        same_exe = False
+    if not same_exe:
+        return False
+    try:
+        index = args.index("-d")
+    except ValueError:
+        return False
+    if index + 1 >= len(args):
+        return False
+    try:
+        same_dir = os.path.realpath(args[index + 1]) == os.path.realpath(str(paths.runtime_dir()))
+    except OSError:
+        same_dir = False
+    return same_dir
+
+
+def _pid_is_mihomo(pid):
+    return _process_alive(pid) and _looks_like_mihomo(_cmdline(pid))
 
 
 def _kill_process(pid, sig=signal.SIGTERM):
     if not pid:
         return
     try:
-        os.kill(pid, sig)
-    except OSError:
+        os.kill(int(pid), sig)
+    except (OSError, OverflowError, ValueError):
         pass
 
 
@@ -108,9 +151,23 @@ def start_process():
     paths.ensure_dirs()
     state.secret()
     old = state.pid()
-    if old and _process_alive(old):
-        return old
+    if old and _pid_is_mihomo(old):
+        if controller_up():
+            return old
+        # A previous core is alive but its controller never answered. Replace
+        # it rather than leaving a half-started process behind.
+        _kill_process(old, signal.SIGTERM)
+        _wait_for(lambda: not _process_alive(old), timeout=5)
+        if _process_alive(old):
+            _kill_process(old, signal.SIGKILL)
+        state.clear_pid()
+    elif old:
+        state.clear_pid()
     log = open(paths.log_file(), "ab", buffering=0)
+    try:
+        os.chmod(paths.log_file(), 0o600)
+    except OSError:
+        pass
     try:
         proc = subprocess.Popen(
             [binary, "-d", str(paths.runtime_dir())],
@@ -126,6 +183,11 @@ def start_process():
             pass
     state.write_pid(proc.pid)
     if not _wait_for(controller_up, timeout=10) or not _wait_for(controller_ready, timeout=10):
+        _kill_process(proc.pid, signal.SIGTERM)
+        _wait_for(lambda: not _process_alive(proc.pid), timeout=3)
+        if _process_alive(proc.pid):
+            _kill_process(proc.pid, signal.SIGKILL)
+        state.clear_pid()
         raise RuntimeError("mihomo started but the controller did not answer")
     return proc.pid
 
@@ -159,7 +221,7 @@ def ensure_running():
 
 def stop_process():
     pid = state.pid()
-    if pid and _process_alive(pid):
+    if pid and _pid_is_mihomo(pid):
         _kill_process(pid, signal.SIGTERM)
         _wait_for(lambda: not _process_alive(pid), timeout=5)
         if _process_alive(pid):
@@ -171,9 +233,14 @@ def reload_config():
     api_obj = api()
     try:
         api_obj.reload(paths.config_file())
-    except ApiError:
+    except ApiError as exc:
+        # The Unix controller alone can be temporarily unavailable. An HTTP
+        # rejection means mihomo read the config and refused it; signalling it
+        # would only reload the same file again and hide the real error.
+        if exc.status:
+            raise
         pid = unit_pid() if unit_active() else state.pid()
-        if pid:
+        if pid and _pid_is_mihomo(pid):
             _kill_process(pid, signal.SIGHUP)
         else:
             raise
@@ -183,10 +250,10 @@ def reload_config():
 
 def process_pid():
     pid = unit_pid()
-    if pid and _process_alive(pid):
+    if pid and _pid_is_mihomo(pid):
         return pid
     pid = state.pid()
-    return pid if _process_alive(pid) else 0
+    return pid if _pid_is_mihomo(pid) else 0
 
 
 def cap_effective(pid=None):
@@ -308,7 +375,15 @@ def doctor():
     checks.append({"id": "mihomo", "ok": bool(binary), "detail": binary or "not found"})
     if binary:
         ok, out, err = run_ok([binary, "-v"], timeout=5)
-        checks.append({"id": "version", "ok": ok, "detail": (out or err).splitlines()[0] if (out or err) else ""})
+        version_line = (out or err).splitlines()[0] if (out or err) else ""
+        match = re.search(r"v?(\d+\.\d+\.\d+)", version_line)
+        checks.append(
+            {
+                "id": "version",
+                "ok": ok,
+                "detail": ("v" + match.group(1)) if match else version_line,
+            }
+        )
     checks.append({"id": "unit", "ok": unit_exists(), "detail": unit_name() if unit_exists() else "not configured"})
     checks.append({"id": "unit_active", "ok": unit_active(), "detail": "active" if unit_active() else "inactive"})
     checks.append({"id": "controller", "ok": controller_up(), "detail": str(paths.socket_file())})

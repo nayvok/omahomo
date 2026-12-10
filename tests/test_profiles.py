@@ -142,6 +142,32 @@ class ProfileSubscriptionTests(IsolatedCase):
         self.assertEqual(first["profile"]["id"], second["profile"]["id"])
         self.assertEqual(second["profile"]["node_count"], 1)
 
+    def test_failed_refresh_keeps_the_last_good_cache(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        self.write_state(modern_state())
+        fetch = self.patch_fetch(
+            (SAMPLE_SUB, headers_for("One"), "u1"),
+            (SECOND_SUB, headers_for("One"), "u2"),
+        )
+        first = commands.profile_add_subscription("https://example.test/one")
+        cache = paths.profile_file(first["profile"]["id"])
+        old_body = cache.read_text()
+        self.assertIn("Alpha", old_body)
+
+        import unittest.mock as mock
+
+        def reject(*_args, **_kwargs):
+            raise ValueError("mihomo rejected the generated config")
+
+        with mock.patch.object(commands.config, "commit", side_effect=reject):
+            with self.assertRaises(ValueError):
+                commands.profile_refresh(first["profile"]["id"])
+
+        self.assertEqual(cache.read_text(), old_body)
+        self.assertIn("Alpha", self.read_config())
+        self.assertNotIn("Gamma", self.read_config())
+
     def test_partial_refresh_all_reports_failures(self):
         env = FakeEnvironment()
         self.patch_environment(env)

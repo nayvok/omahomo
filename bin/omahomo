@@ -84,8 +84,7 @@ def main(argv=None):
     profile_refresh.add_argument("id", nargs="?")
     profile_sub.add_parser("refresh-all")
     profile_add_url = profile_sub.add_parser("add-url")
-    profile_add_url.add_argument("url", nargs="?")
-    profile_add_url.add_argument("--stdin", action="store_true")
+    profile_add_url.add_argument("--stdin", action="store_true", help="read the URL from stdin")
     profile_add_link = profile_sub.add_parser("add-link")
     profile_add_link.add_argument("--stdin", action="store_true")
     profile_remove_node = profile_sub.add_parser("remove-node")
@@ -95,8 +94,7 @@ def main(argv=None):
     subscription = sub.add_parser("subscription")
     subscription_sub = subscription.add_subparsers(dest="subscription_command")
     set_parser = subscription_sub.add_parser("set")
-    set_parser.add_argument("url", nargs="?")
-    set_parser.add_argument("--stdin", action="store_true")
+    set_parser.add_argument("--stdin", action="store_true", help="read the URL from stdin")
     subscription_sub.add_parser("refresh")
     subscription_sub.add_parser("remove")
     subscription_sub.add_parser("show")
@@ -109,8 +107,7 @@ def main(argv=None):
     routing_remove = routing_sub.add_parser("remove")
     routing_remove.add_argument("id")
     routing_import = routing_sub.add_parser("import")
-    routing_import.add_argument("value", nargs="?")
-    routing_import.add_argument("--stdin", action="store_true")
+    routing_import.add_argument("--stdin", action="store_true", help="read the profile from stdin")
     routing_refresh = routing_sub.add_parser("refresh")
     routing_refresh.add_argument("id", nargs="?")
 
@@ -192,9 +189,7 @@ def main(argv=None):
             elif args.profile_command == "refresh-all":
                 result = commands.profile_refresh_all()
             elif args.profile_command == "add-url":
-                url = args.url
-                if not url and (args.stdin or not sys.stdin.isatty()):
-                    url = sys.stdin.readline().strip()
+                url = read_stdin_text().strip()
                 result = commands.profile_add_subscription(url)
             elif args.profile_command == "add-link":
                 text = read_stdin_text() if (args.stdin or not sys.stdin.isatty()) else ""
@@ -206,9 +201,7 @@ def main(argv=None):
                 return 2
         elif args.command == "subscription":
             if args.subscription_command == "set":
-                url = args.url
-                if not url and (args.stdin or not sys.stdin.isatty()):
-                    url = sys.stdin.readline().strip()
+                url = read_stdin_text().strip()
                 result = commands.subscription_set(url)
             elif args.subscription_command == "refresh":
                 result = commands.subscription_refresh()
@@ -228,9 +221,7 @@ def main(argv=None):
             elif args.routing_command == "remove":
                 result = commands.routing_remove(args.id)
             elif args.routing_command == "import":
-                value = args.value
-                if not value and (args.stdin or not sys.stdin.isatty()):
-                    value = read_stdin_text().strip()
+                value = read_stdin_text().strip()
                 result = commands.routing_import(value)
             elif args.routing_command == "refresh":
                 result = commands.routing_refresh(args.id)
@@ -254,10 +245,19 @@ def main(argv=None):
             return 2
         emit(result)
         return 0 if result.get("ok", True) else 1
+    except state.LockBusy as exc:
+        # Another action owns the state lock. Do not wait for it (that would
+        # freeze the panel) and do not try to write an error into the state
+        # while the owner is still working.
+        emit({"ok": False, "error": str(exc), "code": "busy"})
+        return 1
     except Exception as exc:
         if os.environ.get("OMAHOMO_DEBUG", os.environ.get("OMARCHY_VPN_DEBUG", "")) == "1":
             traceback.print_exc()
-        state.set_error(str(exc))
+        try:
+            state.set_error(str(exc))
+        except Exception:
+            pass
         emit({"ok": False, "error": str(exc)})
         return 1
 

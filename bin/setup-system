@@ -14,6 +14,15 @@ if ! [[ "$USER_NAME" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
   exit 1
 fi
 
+# These values are interpolated into a root-owned systemd unit. Reject control
+# characters (newlines would inject directives) and keep the unit parsable.
+for value in "$HOME_DIR" "$CONFIG_DIR" "$RUNTIME_DIR" "$MIHOMO_BIN" "$PLUGIN_DIR"; do
+  if [[ "$value" == *$'\n'* || "$value" == *$'\r'* || "$value" == *$'\t'* ]]; then
+    echo "Unsupported control character in setup path: $value" >&2
+    exit 1
+  fi
+done
+
 if [[ -z "$MIHOMO_BIN" ]]; then
   cat >&2 <<'EOF'
 mihomo is not installed.
@@ -41,9 +50,15 @@ echo
 if [[ -f "${XDG_STATE_HOME:-$HOME_DIR/.local/state}/omarchy-vpn/mihomo.pid" ]]; then
   pid="$(cat "${XDG_STATE_HOME:-$HOME_DIR/.local/state}/omarchy-vpn/mihomo.pid" 2>/dev/null || true)"
   if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
-    echo "Stopping the user-level mihomo instance ($pid)…"
-    kill "$pid" 2>/dev/null || true
-    sleep 1
+    exe="$(readlink -f "/proc/$pid/exe" 2>/dev/null || true)"
+    if [[ "$exe" == "$(readlink -f "$MIHOMO_BIN" 2>/dev/null || true)" ]] &&
+       tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -Fq -- "-d $RUNTIME_DIR"; then
+      echo "Stopping the user-level mihomo instance ($pid)…"
+      kill "$pid" 2>/dev/null || true
+      sleep 1
+    else
+      echo "Ignoring stale mihomo PID file ($pid)." >&2
+    fi
   fi
 fi
 
@@ -52,18 +67,17 @@ sudo tee "/etc/systemd/system/${UNIT}" >/dev/null <<EOF
 Description=Omahomo (mihomo)
 After=network.target NetworkManager.service
 Wants=network.target
-RequiresMountsFor=$CONFIG_DIR
-
 [Service]
 Type=simple
 User=$USER_NAME
 Group=$USER_NAME
-Environment=HOME=$HOME_DIR
+Environment="HOME=$HOME_DIR"
+UMask=0077
 LimitNOFILE=65535
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
-ExecStart=$MIHOMO_BIN -d $RUNTIME_DIR
-ExecStartPost=-$PLUGIN_DIR/bin/wait-and-reconcile
+ExecStart="$MIHOMO_BIN" -d "$RUNTIME_DIR"
+ExecStartPost=-"$PLUGIN_DIR/bin/wait-and-reconcile"
 Restart=on-failure
 RestartSec=3
 

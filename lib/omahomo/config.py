@@ -8,6 +8,9 @@ from . import paths, routing
 from .util import atomic_write, run, tail
 
 TOP_KEY = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*):(.*)$")
+MAX_PROXIES = 2000
+MAX_PROXY_NAME = 256
+RESERVED_PROXY_NAMES = {"PROXY", "AUTO", "DIRECT", "REJECT", "PASS", "COMPATIBLE", "GLOBAL"}
 
 ROUTE_EXCLUDE = [
     "10.0.0.0/8",
@@ -28,7 +31,8 @@ SNIFF_SKIP = ROUTE_EXCLUDE + ["198.18.0.0/15"]
 def split_blocks(text):
     blocks = {}
     current = None
-    for line in str(text or "").replace("\r\n", "\n").split("\n"):
+    body = str(text or "").lstrip("\ufeff")
+    for line in body.replace("\r\n", "\n").split("\n"):
         match = TOP_KEY.match(line)
         if match:
             current = match.group(1)
@@ -39,7 +43,7 @@ def split_blocks(text):
 
 
 def detect_format(text):
-    body = str(text or "").lstrip()
+    body = str(text or "").lstrip("\ufeff").lstrip()
     if not body:
         return "empty"
     if re.search(r"^proxies:", body, re.MULTILINE) and re.search(
@@ -64,13 +68,40 @@ def detect_format(text):
 
 def unquote_yaml(value):
     value = value.strip()
-    if value.startswith('"') and value.endswith('"'):
-        try:
-            return json.loads(value)
-        except ValueError:
-            return value[1:-1]
-    if value.startswith("'") and value.endswith("'"):
-        return value[1:-1].replace("''", "'")
+    if value.startswith('"'):
+        # Only the quoted scalar matters; a YAML comment may follow it.
+        escaped = False
+        for index in range(1, len(value)):
+            char = value[index]
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                try:
+                    return json.loads(value[: index + 1])
+                except ValueError:
+                    return value[1:index]
+        return value[1:]
+    if value.startswith("'"):
+        index = 1
+        result = []
+        while index < len(value):
+            char = value[index]
+            if char == "'":
+                if index + 1 < len(value) and value[index + 1] == "'":
+                    result.append("'")
+                    index += 2
+                    continue
+                return "".join(result)
+            result.append(char)
+            index += 1
+        return "".join(result)
+    # An unquoted scalar ends at a whitespace-prefixed comment.
+    for index, char in enumerate(value):
+        if char == "#" and (index == 0 or value[index - 1].isspace()):
+            value = value[:index].rstrip()
+            break
     return value
 
 
@@ -195,6 +226,26 @@ def _rules_block(rules):
     return "rules:\n" + "".join(rows)
 
 
+def validate_proxy_names(names):
+    """Reject node sets that would make the generated config or UI unusable."""
+    if len(names) > MAX_PROXIES:
+        raise ValueError("profile has too many servers")
+    seen = set()
+    for name in names:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("profile has an empty server name")
+        if len(name) > MAX_PROXY_NAME:
+            raise ValueError("profile server name is too long")
+        if any(ord(char) < 32 or ord(char) == 127 for char in name):
+            raise ValueError("profile server name contains control characters")
+        if name in RESERVED_PROXY_NAMES:
+            raise ValueError("profile uses a reserved server name")
+        if name in seen:
+            raise ValueError("profile has duplicate server names")
+        seen.add(name)
+    return names
+
+
 def build_from_proxies(proxies, secret, socket_path, mixed_port=0, routing_plan=None):
     """Render a full mihomo profile around an existing ``proxies:`` block.
 
@@ -205,7 +256,7 @@ def build_from_proxies(proxies, secret, socket_path, mixed_port=0, routing_plan=
     proxies = str(proxies or "").strip("\n")
     if not proxies:
         raise ValueError("profile has no proxies")
-    names = _proxy_names_block(proxies)
+    names = validate_proxy_names(_proxy_names_block(proxies))
     if not names:
         raise ValueError("profile has no proxies")
 
@@ -299,7 +350,7 @@ def build(source, secret, socket_path, mixed_port=0, routing_plan=None):
     proxies = blocks.get("proxies")
     if not proxies:
         raise ValueError("subscription has no proxies block")
-    names = proxy_names(source)
+    names = validate_proxy_names(proxy_names(source))
     if not names:
         raise ValueError("subscription has no proxies")
     return build_from_proxies(proxies, secret, socket_path, mixed_port, routing_plan)

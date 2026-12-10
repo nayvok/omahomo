@@ -12,6 +12,10 @@ import urllib.parse
 __all__ = ["NodeError", "parse_link", "unique_name", "proxy_lines", "proxies_block"]
 
 MAX_NAME = 64
+MAX_LINK = 16 * 1024
+MAX_PATH = 2048
+MAX_HOST = 253
+MAX_ALPN = 8
 
 _UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
@@ -85,6 +89,13 @@ def _truthy(value):
     return str(value).strip().lower() in ("1", "true")
 
 
+def _bounded(value, label, limit):
+    text = str(value or "")
+    if len(text) > limit:
+        raise NodeError("%s is too long" % label)
+    return text
+
+
 def _clean_name(fragment, fallback):
     if fragment:
         text = _unquote(fragment)
@@ -105,6 +116,8 @@ def parse_link(link: str) -> dict:
     or the original link.
     """
     raw = str(link or "").strip()
+    if len(raw) > MAX_LINK:
+        raise NodeError("vless link is too long")
     try:
         parts = urllib.parse.urlsplit(raw)
     except ValueError:
@@ -125,6 +138,7 @@ def parse_link(link: str) -> dict:
         raise NodeError("invalid server port") from None
     if not host:
         raise NodeError("missing server host")
+    _bounded(host, "server host", MAX_HOST)
     if port is None:
         raise NodeError("missing server port")
     if not 1 <= port <= 65535:
@@ -154,20 +168,23 @@ def parse_link(link: str) -> dict:
     if security == "reality" and not public_key:
         raise NodeError("reality requires a public key")
 
-    sni = _first(params, "sni").strip()
-    servername = _first(params, "servername").strip()
-    host_header = _first(params, "host").strip()
-    fingerprint = _first(params, "fp").strip()
-    flow = _first(params, "flow").strip()
-    short_id = _first(params, "sid").strip()
-    path = _first(params, "path").strip()
-    service_name = _first(params, "serviceName").strip()
+    sni = _bounded(_first(params, "sni").strip(), "server name", MAX_HOST)
+    servername = _bounded(_first(params, "servername").strip(), "server name", MAX_HOST)
+    host_header = _bounded(_first(params, "host").strip(), "host header", MAX_HOST)
+    fingerprint = _bounded(_first(params, "fp").strip(), "fingerprint", 64)
+    flow = _bounded(_first(params, "flow").strip(), "flow", 32)
+    short_id = _bounded(_first(params, "sid").strip(), "short id", 64)
+    path = _bounded(_first(params, "path").strip(), "path", MAX_PATH)
+    service_name = _bounded(_first(params, "serviceName").strip(), "service name", 256)
+    public_key = _bounded(public_key, "public key", 128)
 
     alpn = []
     for item in _first(params, "alpn").split(","):
         item = item.strip()
         if item:
-            alpn.append(item)
+            alpn.append(_bounded(item, "alpn value", 32))
+    if len(alpn) > MAX_ALPN:
+        raise NodeError("too many alpn values")
 
     fallback_name = "%s:%d" % (host, port)
     name = _clean_name(parts.fragment, fallback_name)
@@ -221,12 +238,16 @@ def parse_link(link: str) -> dict:
 def unique_name(name: str, taken) -> str:
     """Return ``name`` unless it is already taken, then append " 2", " 3"..."""
     names = set(taken or ())
-    if name not in names:
-        return name
+    base = str(name or "")[:MAX_NAME].rstrip() or "server"
+    if base not in names:
+        return base
     index = 2
-    while "%s %d" % (name, index) in names:
+    while True:
+        suffix = " %d" % index
+        candidate = base[: MAX_NAME - len(suffix)].rstrip() + suffix
+        if candidate not in names:
+            return candidate
         index += 1
-    return "%s %d" % (name, index)
 
 
 def proxy_lines(proxy: dict) -> list[str]:
@@ -321,6 +342,8 @@ def proxies_block(nodes) -> str:
         raise NodeError("nodes must be a list") from None
     if not items:
         raise NodeError("no nodes to render")
+    if len(items) > 1000:
+        raise NodeError("too many nodes")
 
     lines = []
     seen = set()

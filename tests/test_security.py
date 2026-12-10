@@ -1,0 +1,123 @@
+import base64
+import json
+import os
+import subprocess
+import sys
+import unittest
+
+from support import FakeEnvironment, IsolatedCase, ROOT, modern_state
+
+from omahomo import commands, config, manager, nodes, paths, routing, state, subscription
+
+
+class InputLimitTests(IsolatedCase):
+    def test_vless_link_and_parameters_are_bounded(self):
+        base = "vless://11111111-1111-1111-1111-111111111111@example.test:443"
+        too_long = base + "?type=tcp&sni=" + ("a" * 300)
+        with self.assertRaises(nodes.NodeError):
+            nodes.parse_link(too_long)
+        with self.assertRaises(nodes.NodeError):
+            nodes.parse_link(base + "?type=tcp&path=" + ("a" * 3000))
+        with self.assertRaises(nodes.NodeError):
+            nodes.parse_link(base + "?type=tcp&alpn=" + ",".join(["h2"] * 9))
+        with self.assertRaises(nodes.NodeError):
+            nodes.parse_link("vless://" + ("a" * 20000) + "@example.test:443")
+
+    def test_vless_link_errors_stay_short_and_do_not_echo_the_link(self):
+        link = "vless://11111111-1111-1111-1111-111111111111@example.test:443?type=quic"
+        with self.assertRaises(nodes.NodeError) as caught:
+            nodes.parse_link(link)
+        self.assertNotIn("11111111", str(caught.exception))
+
+    def test_unique_name_stays_within_the_name_limit(self):
+        name = "a" * nodes.MAX_NAME
+        unique = nodes.unique_name(name, {name})
+        self.assertLessEqual(len(unique), nodes.MAX_NAME)
+        self.assertTrue(unique.endswith(" 2"))
+
+    def test_proxy_names_reject_bad_sets(self):
+        with self.assertRaises(ValueError):
+            config.validate_proxy_names(["x"] * (config.MAX_PROXIES + 1))
+        with self.assertRaises(ValueError):
+            config.validate_proxy_names(["one", "one"])
+        with self.assertRaises(ValueError):
+            config.validate_proxy_names(["line\nbreak"])
+        with self.assertRaises(ValueError):
+            config.validate_proxy_names(["x" * (config.MAX_PROXY_NAME + 1)])
+        self.assertEqual(config.validate_proxy_names(["Альфа", "Beta 2"]), ["Альфа", "Beta 2"])
+
+    def test_subscription_metadata_rejects_too_many_nodes(self):
+        rows = ["proxies:"]
+        for index in range(config.MAX_PROXIES + 1):
+            rows.append("  - name: node-%d" % index)
+            rows.append("    type: vless")
+        rows.extend(["rules:", "  - MATCH,DIRECT"])
+        body = "\n".join(rows) + "\n"
+        with self.assertRaises(subscription.SubscriptionError):
+            subscription.metadata({}, body)
+
+
+class RoutingDecodeTests(IsolatedCase):
+    def test_url_safe_base64_is_accepted(self):
+        payload = {"Name": "URL safe", "GlobalProxy": True}
+        encoded = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+        self.assertTrue(encoded)
+        decoded = routing.decode_value(encoded)
+        self.assertEqual(decoded["data"]["Name"], "URL safe")
+        self.assertFalse(decoded["auto"])
+
+
+class ProcessIdentityTests(IsolatedCase):
+    def test_only_our_mihomo_process_is_recognised(self):
+        runtime = str(paths.runtime_dir())
+        binary = "/bin/true"
+        old = manager.mihomo_bin
+        manager.mihomo_bin = lambda: binary
+        self.addCleanup(setattr, manager, "mihomo_bin", old)
+        self.assertTrue(manager._looks_like_mihomo([binary, "-d", runtime]))
+        self.assertFalse(manager._looks_like_mihomo(["/bin/false", "-d", runtime]))
+        self.assertFalse(manager._looks_like_mihomo([binary, "-d", "/tmp/elsewhere"]))
+        self.assertFalse(manager._looks_like_mihomo([binary, "--version"]))
+        self.assertFalse(manager._looks_like_mihomo([]))
+
+
+class FailureHandlingTests(IsolatedCase):
+    def test_reconcile_error_path_does_not_self_deadlock(self):
+        data = modern_state()
+        data["runtime"]["enabled"] = True
+        self.write_state(data)
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / "bin" / "omahomo"), "reconcile"],
+            env=os.environ.copy(),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        self.assertIn("no profiles configured", proc.stdout)
+        self.assertNotIn("another omahomo command is running", proc.stdout)
+
+    def test_disconnect_does_not_claim_success_when_proxy_teardown_fails(self):
+        env = FakeEnvironment(system_active=True)
+        self.patch_environment(env)
+        data = modern_state(enabled=True)
+        data["sysproxy"] = {"mode": "'none'", "env": {}}
+        env.sysproxy.disable.side_effect = RuntimeError("gsettings failed")
+        self.write_state(data)
+        with self.assertRaises(commands.CommandFailure) as caught:
+            commands.disconnect()
+        self.assertIn("could not turn off", str(caught.exception))
+        self.assertTrue(state.load()["runtime"]["enabled"])
+        self.assertIn("gsettings failed", state.load()["meta"]["last_error"])
+
+    def test_reserved_server_names_are_rejected(self):
+        with self.assertRaises(ValueError):
+            config.validate_proxy_names(["PROXY"])
+        with self.assertRaises(ValueError):
+            config.validate_proxy_names(["AUTO"])
+        with self.assertRaises(ValueError):
+            config.validate_proxy_names(["DIRECT"])
+
+    def test_bom_is_not_a_format_error(self):
+        body = "\ufeff" + "proxies:\n  - name: One\n    type: vless\nrules:\n  - MATCH,DIRECT\n"
+        self.assertEqual(config.detect_format(body), "clash")
+        self.assertEqual(config.proxy_names(body), ["One"])

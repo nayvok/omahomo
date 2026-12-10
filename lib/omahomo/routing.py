@@ -451,6 +451,8 @@ def _decode_base64(value):
     text = re.sub(r"\s+", "", str(value or "").strip())
     if len(text) < 16 or not _JSON_B64_RE.fullmatch(text):
         return None
+    # Happ/INCY links sometimes use the URL-safe alphabet.
+    text = text.replace("-", "+").replace("_", "/")
     padded = text + "=" * ((4 - len(text) % 4) % 4)
     try:
         raw = base64.b64decode(padded, validate=False)
@@ -539,6 +541,10 @@ def _stored_profiles(st):
     if not isinstance(value, list):
         value = []
         st["routing_profiles"] = value
+    clean = [profile for profile in value if isinstance(profile, dict)]
+    if len(clean) != len(value):
+        st["routing_profiles"] = clean
+        value = clean
     return value
 
 
@@ -551,7 +557,11 @@ def find(st, profile_id):
 
 
 def selected(st):
-    value = str((st.get("settings") or {}).get("routing") or BUILTIN_DEFAULT)
+    settings = st.get("settings")
+    if not isinstance(settings, dict):
+        settings = {}
+        st["settings"] = settings
+    value = str(settings.get("routing") or BUILTIN_DEFAULT)
     if value in BUILTIN_IDS:
         return value
     if find(st, value):
@@ -564,7 +574,17 @@ def needs_normalize(st):
     value = settings.get("routing")
     if value in LEGACY_SELECTION:
         return True
-    if not isinstance(st.get("routing_profiles"), list):
+    routes = st.get("routing_profiles")
+    if not isinstance(routes, list):
+        return True
+    if any(not isinstance(profile, dict) for profile in routes):
+        return True
+    if any(
+        not isinstance(profile.get("data"), dict)
+        or not isinstance(profile.get("id"), str)
+        or not isinstance(profile.get("name"), str)
+        for profile in routes
+    ):
         return True
     if value and value not in BUILTIN_IDS and not find(st, value):
         return True
@@ -611,7 +631,10 @@ def normalize_state(st):
     if len(clean) != len(profiles):
         st["routing_profiles"] = clean
         profiles = clean
-    settings = st.setdefault("settings", {})
+    settings = st.get("settings")
+    if not isinstance(settings, dict):
+        settings = {}
+        st["settings"] = settings
     value = settings.get("routing")
     if value in ("roscomvpn", "builtin:roscomvpn"):
         imported = next((item for item in profiles if item.get("name") == "RoscomVPN"), None)
@@ -650,12 +673,13 @@ def status(st):
     active = None
     if selected_id not in BUILTIN_IDS:
         active = next((item for item in profiles if item["id"] == selected_id), None)
+    meta = st.get("meta") if isinstance(st.get("meta"), dict) else {}
     return {
         "selected": selected_id,
         "builtins": builtin_ids(),
         "profiles": profiles,
         "active": active,
-        "error": str((st.get("meta") or {}).get("routing_error") or ""),
+        "error": str(meta.get("routing_error") or ""),
     }
 
 
@@ -810,7 +834,11 @@ def remove(st, profile_id):
     was_selected = selected(st) == profile_id
     _stored_profiles(st).remove(profile)
     if was_selected:
-        (st.setdefault("settings", {}))["routing"] = BUILTIN_DEFAULT
+        settings = st.get("settings")
+        if not isinstance(settings, dict):
+            settings = {}
+            st["settings"] = settings
+        settings["routing"] = BUILTIN_DEFAULT
     return True
 
 
@@ -827,7 +855,11 @@ def remove_for_profile(st, source_profile):
     selected_id = selected(st)
     st["routing_profiles"] = keep
     if any(profile.get("id") == selected_id for profile in removed):
-        (st.setdefault("settings", {}))["routing"] = BUILTIN_DEFAULT
+        settings = st.get("settings")
+        if not isinstance(settings, dict):
+            settings = {}
+            st["settings"] = settings
+        settings["routing"] = BUILTIN_DEFAULT
     return removed
 
 

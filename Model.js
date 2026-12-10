@@ -126,7 +126,12 @@ function captureHint(layers, port, tr) {
   return hint.replace("%1", String(port || ""))
 }
 
-function formatDate(date) {
+function formatDate(date, locale) {
+  if (typeof Qt !== "undefined" && Qt.locale && locale) {
+    try {
+      return String(date.toLocaleDateString(Qt.locale(locale), "d MMMM yyyy"))
+    } catch (error) {}
+  }
   if (typeof Qt !== "undefined" && Qt.formatDate) return String(Qt.formatDate(date, "dd.MM.yyyy"))
   var day = ("0" + date.getDate()).slice(-2)
   var month = ("0" + (date.getMonth() + 1)).slice(-2)
@@ -145,19 +150,19 @@ function usageText(profile, tr, fmt) {
     .replace("%2", formatBytes(total, fmt))
 }
 
-function untilText(profile, tr) {
+function untilText(profile, tr, locale) {
   var t = typeof tr === "function" ? tr : function(key, english) { return english }
   if (!profile || profile.kind !== "subscription") return ""
   var expire = intValue((profile.userinfo || {}).expire, 0)
   if (expire <= 0) return ""
-  return t("vpn.expires", "until %1").replace("%1", formatDate(new Date(expire * 1000)))
+  return t("vpn.expires", "until %1").replace("%1", formatDate(new Date(expire * 1000), locale))
 }
 
-function profileUsageLine(profile, tr, fmt) {
+function profileUsageLine(profile, tr, fmt, locale) {
   var parts = []
   var usage = usageText(profile, tr, fmt)
   if (usage !== "") parts.push(usage)
-  var until = untilText(profile, tr)
+  var until = untilText(profile, tr, locale)
   if (until !== "") parts.push(until)
   return parts.join(" · ")
 }
@@ -168,7 +173,7 @@ function profileMetaLine(profile, tr, fmt, locale, countFn) {
   var count = intValue(profile.node_count, 0)
   var label = typeof countFn === "function" ? countFn(count) : (count + (count === 1 ? " server" : " servers"))
   var parts = [label]
-  var until = untilText(profile, tr)
+  var until = untilText(profile, tr, locale)
   if (until !== "") parts.push(until)
   return parts.join(" · ")
 }

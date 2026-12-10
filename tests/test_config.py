@@ -49,6 +49,8 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.detect_format(SAMPLE), "clash")
         self.assertEqual(config.proxy_names(SAMPLE), ["🇳🇱 Нидерланды ", "🇩🇪 Германия"])
         self.assertEqual(config.count_proxies(SAMPLE), 2)
+        commented = 'proxies:\n  - name: Canada # comment\n  - name: "UK #1"\n'
+        self.assertEqual(config.proxy_names(commented), ["Canada", "UK #1"])
 
     def test_build_overrides_unsafe_defaults(self):
         text = config.build(SAMPLE, "secret-token", "/tmp/ctrl.sock")

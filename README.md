@@ -20,14 +20,29 @@ and lives in the right section of the bar.
   decides the server list and the generated config.
 - **Server switching** without restarting the core; latency test for the whole
   profile; search; automatic subscription refresh.
-- **Connect on login** with the last profile, capture layers and node.
-- **Honest status.** The panel polls every 2–3 seconds while open and merges
-  partial responses, so a latency test or a layer change never wipes the
-  profile or server list.
+- **Connect at system login** with the last profile, capture layers and node.
+- **Honest status.** The panel polls at the configured interval (default 5 s)
+  and merges partial responses, so a latency test or a layer change never
+  wipes the profile or server list.
+
+## Screenshots
+
+| | |
+| --- | --- |
+| ![Connected panel](screenshots/main.png) | ![Server list](screenshots/server-list.png) |
+| Connected with the current server and traffic | Search and switch servers without leaving the panel |
+| ![Settings](screenshots/settings.png) | ![Diagnostics](screenshots/diagnostics.png) |
+| Profiles, capture, login and routing | Built-in diagnostics for the core, controller and TUN |
+
+More states: [onboarding](screenshots/onboarding.png),
+[error handling](screenshots/error.png),
+[settings with diagnostics](screenshots/settings-diagnostics.png), and the
+[bar widget](screenshots/bar-widget.png). The marketplace preview is
+[`preview.png`](preview.png).
 
 ## Requirements
 
-- Omarchy with the Quickshell shell.
+- Omarchy 4.5 / 4.6 or newer with the Quickshell shell.
 - `mihomo` installed. The plugin does not bundle it:
 
   ```bash
@@ -58,9 +73,11 @@ Then open the shield icon. First-run flow:
 2. **Connect** with the switch in the panel header. The first connect starts
    the core; if `omarchy-vpn.service` exists it is used, otherwise a
    per-user mihomo process is started.
-3. **Set up TUN** if you want transparent capture. One `sudo` prompt installs
-   `omarchy-vpn.service` (runs as your user with `CAP_NET_ADMIN`/`CAP_NET_RAW`
-   and a polkit rule for passwordless restarts of that unit only).
+3. **Set up TUN** if you want transparent capture. A short terminal `sudo`
+   session writes `omarchy-vpn.service` (runs as your user with
+   `CAP_NET_ADMIN`/`CAP_NET_RAW`) and a polkit rule that lets your user
+   start, stop, restart, enable and disable that one unit without a password
+   prompt. The panel keeps a **Set up TUN** button visible until this is done.
 4. Point apps that do not use TUN or the desktop proxy at
    `127.0.0.1:7890` (the port is configurable in Settings).
 
@@ -144,14 +161,17 @@ domain/CIDR rules; `DirectSites`/`DirectIp`, `ProxySites`/`ProxyIp`,
 `DnsHosts` are honoured. Xray `.dat` URLs in the profile are not downloaded:
 mihomo uses the matching MRS sets from the RoscomVPN or MetaCubeX catalogues.
 
-## Connect on login
+## Connect at system login
 
-Settings → Connection → **Connect on login**. On every session start the panel
-calls `omahomo autoconnect`: a non-blocking file lock makes concurrent bar
-instances idempotent, an already up connection is left alone, and the last
-profile, capture layers and node are used even if the VPN was off before
-logout. With the toggle off, the previous behaviour remains: the connection is
-restored only if it was on before logout.
+Settings → **At system login** → **Connect automatically**. The trigger is the
+start of the Omarchy graphical session (the panel service starts with the
+shell), not a system boot: if you log in on another machine or start a second
+session, the helper still applies the saved profile, capture layers and node.
+On startup the panel calls `omahomo autoconnect`: a non-blocking file lock
+makes concurrent bar instances idempotent, an already up connection is left
+alone, and the saved node is restored even if the core came up on `AUTO`.
+With the toggle off, the connection is restored only if it was on before
+logout.
 
 ## Keyboard
 
@@ -168,9 +188,55 @@ restored only if it was on before logout.
 | `s` | Open settings |
 | `a` | Open settings with the subscription field focused |
 | `Esc` | Close the list, leave settings, or close the panel |
+| `PageUp` / `PageDown` | Scroll the settings page |
 | `Tab` | Move to the next bar panel |
 
+Shortcuts are for the main page; while Settings is open, the fields handle
+their own keys and `Esc` returns. Disconnecting with `d` needs no confirmation,
+but the power switch is always available.
+
 Right-click the bar icon connects or disconnects. Middle-click tests latency.
+
+## Network access and privacy
+
+The plugin has no telemetry and does not send data anywhere by itself. Network
+access happens only for features you turn on or use:
+
+- **Subscriptions and routing links** — the URL you paste, fetched with TLS
+  verification (plain HTTP is accepted for compatibility), a 30 s total
+  deadline, an 8 MiB body cap and a 512 KiB routing-profile cap. Downloaded
+  bodies are parsed, never executed. A subscription is refreshed in the
+  background only while the panel is open and the profile is older than its
+  `profile-update-interval`.
+- **Exit IP** — `https://ipinfo.io/ip`, requested through the tunnel by
+  `curl` while the panel is open and connected.
+- **Latency tests** — `https://www.gstatic.com/generate_204` from mihomo.
+- **Routing data** — the built-in policies fetch MRS files from
+  `cdn.jsdelivr.net` (MetaCubeX and RoscomVPN catalogues). Imported profiles
+  can name their own HTTPS sources.
+- **DNS** — the generated config defaults to 77.88.8.8 / 8.8.8.8 for bootstrap,
+  `https://77.88.8.8/dns-query` for direct lookups and
+  `https://8.8.8.8/dns-query#PROXY` for proxied lookups.
+
+Everything else stays local: state, profiles, configs and the controller
+socket are under `~/.config/omarchy-vpn` and `~/.cache/omarchy-vpn`, owned by
+your user with `0600` files in `0700` directories.
+
+## Security model
+
+Plugins run unsandboxed inside the long-lived Omarchy shell, and this plugin is
+honest about that: it starts and controls a network core, and TUN setup writes
+one systemd unit plus one scoped polkit rule. The helper itself runs as your
+user; only the systemd service carries `CAP_NET_ADMIN`/`CAP_NET_RAW`. The
+polkit rule names one unit and one user, not a wildcard. State and profile
+files are private, subscription URLs and VLESS links travel over stdin (not
+argv), shell commands use argument arrays rather than interpolation, and the
+generated config is validated with `mihomo -t` before it replaces a working
+one. A failed change rolls back the previous config and cache.
+
+This is not a security sandbox: treat a subscription URL as code from its
+provider, and review the source before installing any plugin. The marketplace
+listing is not a security review.
 
 ## Files and security
 
@@ -189,8 +255,9 @@ that a live connection keeps working across the upgrade:
   exposed on TCP.
 - `/etc/systemd/system/omarchy-vpn.service` — system service, runs as your user
   with network capabilities.
-- `/etc/polkit-1/rules.d/50-omarchy-vpn.rules` — lets your user manage that
-  unit only, without a password prompt.
+- `/etc/polkit-1/rules.d/50-omarchy-vpn.rules` — lets your user manage
+  `omarchy-vpn.service` only (start/stop/restart, enable/disable), without a
+  password prompt.
 
 URLs and UUIDs go to the helper over stdin; they are never placed in argv,
 shell history or logs. Subscription bodies are never executed. The generated
@@ -254,8 +321,14 @@ node tests/model.test.js
 omarchy agent look plugin ~/Projects/omahomo   # screenshot + QML errors
 ```
 
-`qmllint` is not installed by Omarchy, so the QML checks are
-`omarchy plugin validate`, the `look plugin` run above and the shell journal:
+`qmllint` ships with Qt 6 but is not on `PATH` in a normal Omarchy install:
+
+```bash
+/usr/lib/qt6/bin/qmllint -I /usr/share/omarchy/shell BarWidget.qml Service.qml
+```
+
+The QML checks are this linter, `omarchy plugin validate`, the `look plugin`
+run above and the shell journal:
 
 ```bash
 journalctl --user -t omarchy-shell -f
