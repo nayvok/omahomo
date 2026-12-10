@@ -58,6 +58,7 @@ Panel {
   property bool previewConnected: false
   property bool previewBusy: false
   property bool previewError: false
+  property bool previewOff: false
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
@@ -72,6 +73,15 @@ Panel {
   function open() { root.controller.show() }
   function close() { root.controller.hide() }
   function toggle() { root.opened ? root.controller.hide() : root.controller.show() }
+
+  // The bar and the panel hero use the same Nerd Font shield family as the
+  // rest of the shell: outline when off, check when up, alert on failure.
+  function vpnGlyph() {
+    if (root.previewError || (vpn && vpn.lastError !== "")) return "󰻌"
+    if (root.previewOff) return "󰦞"
+    if (root.previewConnected || (vpn && vpn.connected)) return "󰕥"
+    return "󰦞"
+  }
 
   function serverCountLabel(count) {
     var value = strings.tn("vpn.serverCount", count)
@@ -487,22 +497,19 @@ Panel {
     id: button
     anchors.fill: parent
     bar: root.bar
+    text: root.vpnGlyph()
+    foreground: root.previewError || (root.vpn && root.vpn.lastError !== "") ? root.urgent : root.foreground
     tooltipText: root.vpn ? root.vpn.tooltip : root.t("vpn.title", "VPN")
     active: root.vpn ? root.vpn.lastError !== "" : false
     useActiveColor: false
-    iconComponent: Component {
-      Item {
-        VpnIcon {
-          anchors.centerIn: parent
-          iconSize: button.iconSize
-          color: root.vpn && root.vpn.installed ? root.foreground : root.dim
-          accent: root.accent
-          urgent: root.urgent
-          connected: root.previewConnected || (root.vpn ? root.vpn.connected : false)
-          busy: root.previewBusy || (root.vpn ? root.vpn.busy : false)
-          error: root.previewError || (root.vpn ? root.vpn.lastError !== "" : false)
-        }
-      }
+    property real busyPulse: 1.0
+    opacity: root.previewBusy || (root.vpn && root.vpn.busy) ? busyPulse : 1.0
+
+    SequentialAnimation on busyPulse {
+      running: root.previewBusy || (root.vpn && root.vpn.busy)
+      loops: Animation.Infinite
+      NumberAnimation { to: 0.45; duration: Style.duration(520); easing.type: Easing.InOutSine }
+      NumberAnimation { to: 1.0; duration: Style.duration(520); easing.type: Easing.InOutSine }
     }
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.RightButton) {
@@ -567,14 +574,17 @@ Panel {
             foreground: root.foreground
             fontFamily: root.fontFamily
             iconComponent: Component {
-              VpnIcon {
-                iconSize: Style.font.display
-                color: root.foreground
-                accent: root.accent
-                urgent: root.urgent
-                connected: root.previewConnected || (root.vpn ? root.vpn.connected : false)
-                busy: root.previewBusy || (root.vpn ? root.vpn.busy : false)
-                error: root.previewError || (root.vpn ? root.vpn.lastError !== "" : false)
+              Text {
+                width: Style.font.display
+                height: Style.font.display
+                text: root.vpnGlyph()
+                textFormat: Text.PlainText
+                color: root.previewError || (root.vpn && root.vpn.lastError !== "") ? root.urgent : root.foreground
+                opacity: root.previewBusy || (root.vpn && root.vpn.busy) ? 0.6 : 1.0
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.display
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
               }
             }
             trailingControl: Component {
