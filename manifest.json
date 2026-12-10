@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "id": "nayvok.vpn",
-  "name": "VPN",
+  "id": "io.github.nayvok.omahomo",
+  "name": "Omahomo",
   "version": "1.0.0",
   "author": "nayvok",
   "license": "MIT",
-  "description": "VLESS subscription VPN for the Omarchy bar, powered by mihomo: SOCKS5, system proxy and TUN capture, subscription routing and fast server switching.",
+  "description": "VLESS and subscription VPN for the Omarchy bar, powered by mihomo: independent SOCKS5, system proxy and TUN capture, multiple profiles and fast server switching.",
   "kinds": [
     "bar-widget"
   ],
@@ -14,7 +14,7 @@
   },
   "barWidget": {
     "displayName": "VPN",
-    "description": "Connect a VLESS subscription, switch servers, and choose SOCKS5, system proxy or TUN capture.",
+    "description": "Connect subscriptions or VLESS links, switch servers, and combine SOCKS5, system proxy and TUN capture.",
     "category": "Network",
     "allowMultiple": false,
     "defaultSection": "right",

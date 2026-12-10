@@ -14,7 +14,7 @@ CAP_NET_RAW = 13
 
 
 def mihomo_bin():
-    override = os.environ.get("OMARCHY_VPN_MIHOMO", "").strip()
+    override = os.environ.get("OMAHOMO_MIHOMO", os.environ.get("OMARCHY_VPN_MIHOMO", "")).strip()
     if override and os.access(override, os.X_OK):
         return override
     found = which("mihomo")

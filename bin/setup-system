@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-USER_NAME="${OMARCHY_VPN_SETUP_USER:-$(id -un)}"
-HOME_DIR="${OMARCHY_VPN_SETUP_HOME:-$HOME}"
+USER_NAME="${OMAHOMO_SETUP_USER:-${OMARCHY_VPN_SETUP_USER:-$(id -un)}}"
+HOME_DIR="${OMAHOMO_SETUP_HOME:-${OMARCHY_VPN_SETUP_HOME:-$HOME}}"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME_DIR/.config}/omarchy-vpn"
 RUNTIME_DIR="$CONFIG_DIR/mihomo"
 UNIT="omarchy-vpn.service"
-MIHOMO_BIN="${OMARCHY_VPN_SETUP_MIHOMO:-$(command -v mihomo || true)}"
+MIHOMO_BIN="${OMAHOMO_SETUP_MIHOMO:-${OMARCHY_VPN_SETUP_MIHOMO:-$(command -v mihomo || true)}}"
 PLUGIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 if ! [[ "$USER_NAME" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
@@ -31,7 +31,7 @@ if [[ ! -f "$RUNTIME_DIR/config.yaml" ]]; then
   exit 1
 fi
 
-echo "Omarchy VPN setup"
+echo "Omahomo setup"
 echo "  user:   $USER_NAME"
 echo "  core:   $MIHOMO_BIN"
 echo "  config: $RUNTIME_DIR/config.yaml"
@@ -49,7 +49,7 @@ fi
 
 sudo tee "/etc/systemd/system/${UNIT}" >/dev/null <<EOF
 [Unit]
-Description=Omarchy VPN (mihomo)
+Description=Omahomo (mihomo)
 After=network.target NetworkManager.service
 Wants=network.target
 RequiresMountsFor=$CONFIG_DIR

@@ -9,8 +9,8 @@ import "Model.js" as Model
 
 Panel {
   id: root
-  moduleName: "nayvok.vpn"
-  ipcTarget: "nayvok.vpn"
+  moduleName: "io.github.nayvok.omahomo"
+  ipcTarget: "io.github.nayvok.omahomo"
   manageIpc: false
 
   // Bar widgets are instantiated once per monitor, so each one owns a small

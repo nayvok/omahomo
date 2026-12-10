@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import sys
+import traceback
+from pathlib import Path
+
+HERE = Path(__file__).resolve()
+sys.path.insert(0, str(HERE.parent.parent / "lib"))
+
+from omahomo import commands, manager, paths, state  # noqa: E402
+
+
+def emit(value):
+    sys.stdout.write(json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="omahomo")
+    sub = parser.add_subparsers(dest="command")
+
+    sub.add_parser("status")
+    sub.add_parser("doctor")
+    sub.add_parser("reconcile")
+    sub.add_parser("prepare")
+    sub.add_parser("clear-error")
+    sub.add_parser("disconnect")
+    sub.add_parser("exit-ip")
+    sub.add_parser("test")
+    sub.add_parser("version")
+    sub.add_parser("logs")
+
+    connect = sub.add_parser("connect")
+    connect.add_argument("--mode", choices=commands.VALID_MODES)
+
+    mode = sub.add_parser("mode")
+    mode.add_argument("value", choices=commands.VALID_MODES)
+
+    select = sub.add_parser("select")
+    select.add_argument("name")
+
+    subscription = sub.add_parser("subscription")
+    subscription_sub = subscription.add_subparsers(dest="subscription_command")
+    set_parser = subscription_sub.add_parser("set")
+    set_parser.add_argument("url", nargs="?")
+    set_parser.add_argument("--stdin", action="store_true")
+    subscription_sub.add_parser("refresh")
+    subscription_sub.add_parser("remove")
+    subscription_sub.add_parser("show")
+
+    setting = sub.add_parser("setting")
+    setting_sub = setting.add_subparsers(dest="setting_command")
+    setting_sub.add_parser("get")
+    setting_set = setting_sub.add_parser("set")
+    setting_set.add_argument("key")
+    setting_set.add_argument("value")
+
+    sub.add_parser("setup")
+
+    args = parser.parse_args(argv)
+    if not args.command:
+        parser.print_help()
+        return 2
+
+    try:
+        if args.command == "status":
+            result = commands.status()
+        elif args.command == "doctor":
+            result = commands.doctor()
+        elif args.command == "reconcile":
+            result = commands.reconcile()
+        elif args.command == "prepare":
+            result = commands.prepare()
+        elif args.command == "clear-error":
+            result = commands.clear_error()
+        elif args.command == "connect":
+            result = commands.connect(args.mode)
+        elif args.command == "disconnect":
+            result = commands.disconnect()
+        elif args.command == "mode":
+            result = commands.set_mode(args.value)
+        elif args.command == "select":
+            result = commands.select(args.name)
+        elif args.command == "test":
+            result = commands.test_all()
+        elif args.command == "exit-ip":
+            result = commands.exit_ip()
+        elif args.command == "version":
+            result = {"ok": True, "version": "1.0.0", "mihomo": manager.mihomo_bin()}
+        elif args.command == "logs":
+            result = {"ok": True, "log": manager.log_tail(30)}
+        elif args.command == "subscription":
+            if args.subscription_command == "set":
+                url = args.url
+                if not url and (args.stdin or not sys.stdin.isatty()):
+                    url = sys.stdin.readline().strip()
+                result = commands.subscription_set(url)
+            elif args.subscription_command == "refresh":
+                result = commands.subscription_refresh()
+            elif args.subscription_command == "remove":
+                result = commands.subscription_remove()
+            elif args.subscription_command == "show":
+                result = commands.subscription_show()
+            else:
+                parser.error("subscription subcommand required")
+                return 2
+        elif args.command == "setting":
+            if args.setting_command == "get":
+                result = commands.settings_get()
+            elif args.setting_command == "set":
+                result = commands.settings_set(args.key, args.value)
+            else:
+                parser.error("setting subcommand required")
+                return 2
+        elif args.command == "setup":
+            commands.prepare()
+            script = HERE.parent / "setup-system"
+            os.execv(str(script), [str(script)])
+        else:
+            parser.error("unknown command")
+            return 2
+        emit(result)
+        return 0 if result.get("ok", True) else 1
+    except Exception as exc:
+        if os.environ.get("OMAHOMO_DEBUG", os.environ.get("OMARCHY_VPN_DEBUG", "")) == "1":
+            traceback.print_exc()
+        state.set_error(str(exc))
+        emit({"ok": False, "error": str(exc)})
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

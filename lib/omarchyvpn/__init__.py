@@ -1,1 +1,0 @@
-# Omarchy VPN Python package.

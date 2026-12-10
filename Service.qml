@@ -15,7 +15,7 @@ Item {
   property int refreshIntervalSec: intSetting("refreshIntervalSec", 5, 2, 60)
   onSettingsChanged: refreshIntervalSec = intSetting("refreshIntervalSec", 5, 2, 60)
 
-  readonly property string helper: Qt.resolvedUrl("bin/omarchy-vpnctl").toString().replace(/^file:\/\//, "")
+  readonly property string helper: Qt.resolvedUrl("bin/omahomo").toString().replace(/^file:\/\//, "")
 
   property bool statusReady: false
   property var core: ({})
