@@ -32,7 +32,7 @@ bar, vpn, security
 ### Suggest a missing tag
 _No response_
 ### Maintainer notes
-Plugin ID io.github.nayvok.omahomo, version 1.2.0, tag v1.2.0 at the pushed commit (`git rev-parse HEAD`).
+Plugin ID io.github.nayvok.omahomo, version 1.2.1, tag v1.2.1 at the pushed commit (`git rev-parse HEAD`).
 
 mihomo is an external dependency, not bundled: install with
 `omarchy pkg aur add mihomo-bin clash-geoip`. SOCKS5 and the desktop proxy work

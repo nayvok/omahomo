@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1
+
+- New English marketplace preview with the headline, feature list and the
+  connected panel plus settings. No runtime changes.
+
 ## 1.2.0
 
 Marketplace-readiness and hardening release.
