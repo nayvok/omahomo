@@ -1,0 +1,76 @@
+import os
+from pathlib import Path
+
+APP = "omarchy-vpn"
+
+
+def home() -> Path:
+    return Path(os.environ.get("HOME") or Path.home())
+
+
+def config_root() -> Path:
+    base = os.environ.get("XDG_CONFIG_HOME")
+    return (Path(base) if base else home() / ".config") / APP
+
+
+def state_root() -> Path:
+    base = os.environ.get("XDG_STATE_HOME")
+    return (Path(base) if base else home() / ".local" / "state") / APP
+
+
+def cache_root() -> Path:
+    base = os.environ.get("XDG_CACHE_HOME")
+    return (Path(base) if base else home() / ".cache") / APP
+
+
+def runtime_dir() -> Path:
+    return config_root() / "mihomo"
+
+
+def config_file() -> Path:
+    return runtime_dir() / "config.yaml"
+
+
+def check_file() -> Path:
+    return runtime_dir() / "config.check.yaml"
+
+
+def socket_file() -> Path:
+    return runtime_dir() / "ctrl.sock"
+
+
+def secret_file() -> Path:
+    return runtime_dir() / "secret"
+
+
+def state_file() -> Path:
+    return config_root() / "state.json"
+
+
+def lock_file() -> Path:
+    return config_root() / ".lock"
+
+
+def pid_file() -> Path:
+    return state_root() / "mihomo.pid"
+
+
+def log_file() -> Path:
+    return state_root() / "mihomo.log"
+
+
+def source_file() -> Path:
+    return cache_root() / "subscription.yaml"
+
+
+def delays_file() -> Path:
+    return cache_root() / "delays.json"
+
+
+def ensure_dirs() -> None:
+    for path in (config_root(), runtime_dir(), state_root(), cache_root()):
+        path.mkdir(parents=True, exist_ok=True)
+        try:
+            path.chmod(0o700)
+        except OSError:
+            pass

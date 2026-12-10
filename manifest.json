@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "id": "nayvok.vpn",
+  "name": "VPN",
+  "version": "1.0.0",
+  "author": "nayvok",
+  "license": "MIT",
+  "description": "VLESS subscription VPN for the Omarchy bar, powered by mihomo: SOCKS5, system proxy and TUN capture, subscription routing and fast server switching.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "VPN",
+    "description": "Connect a VLESS subscription, switch servers, and choose SOCKS5, system proxy or TUN capture.",
+    "category": "Network",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "refreshIntervalSec": 5
+    },
+    "schema": [
+      {
+        "key": "refreshIntervalSec",
+        "type": "integer",
+        "label": "Status refresh interval (s)",
+        "min": 2,
+        "max": 60,
+        "step": 1,
+        "defaultValue": 5
+      }
+    ]
+  }
+}

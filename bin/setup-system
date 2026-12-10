@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+USER_NAME="${OMARCHY_VPN_SETUP_USER:-$(id -un)}"
+HOME_DIR="${OMARCHY_VPN_SETUP_HOME:-$HOME}"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME_DIR/.config}/omarchy-vpn"
+RUNTIME_DIR="$CONFIG_DIR/mihomo"
+UNIT="omarchy-vpn.service"
+MIHOMO_BIN="${OMARCHY_VPN_SETUP_MIHOMO:-$(command -v mihomo || true)}"
+PLUGIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+if ! [[ "$USER_NAME" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
+  echo "Unsupported user name: $USER_NAME" >&2
+  exit 1
+fi
+
+if [[ -z "$MIHOMO_BIN" ]]; then
+  cat >&2 <<'EOF'
+mihomo is not installed.
+
+Install it first, then run this setup again:
+
+  omarchy pkg aur add mihomo-bin clash-geoip
+
+EOF
+  exit 1
+fi
+
+if [[ ! -f "$RUNTIME_DIR/config.yaml" ]]; then
+  echo "VPN config is missing. Open the VPN widget and add a subscription first." >&2
+  exit 1
+fi
+
+echo "Omarchy VPN setup"
+echo "  user:   $USER_NAME"
+echo "  core:   $MIHOMO_BIN"
+echo "  config: $RUNTIME_DIR/config.yaml"
+echo
+
+# Stop a development instance that may still own the socket.
+if [[ -f "${XDG_STATE_HOME:-$HOME_DIR/.local/state}/omarchy-vpn/mihomo.pid" ]]; then
+  pid="$(cat "${XDG_STATE_HOME:-$HOME_DIR/.local/state}/omarchy-vpn/mihomo.pid" 2>/dev/null || true)"
+  if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+    echo "Stopping the user-level mihomo instance ($pid)…"
+    kill "$pid" 2>/dev/null || true
+    sleep 1
+  fi
+fi
+
+sudo tee "/etc/systemd/system/${UNIT}" >/dev/null <<EOF
+[Unit]
+Description=Omarchy VPN (mihomo)
+After=network.target NetworkManager.service
+Wants=network.target
+RequiresMountsFor=$CONFIG_DIR
+
+[Service]
+Type=simple
+User=$USER_NAME
+Group=$USER_NAME
+Environment=HOME=$HOME_DIR
+LimitNOFILE=65535
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+ExecStart=$MIHOMO_BIN -d $RUNTIME_DIR
+ExecStartPost=-$PLUGIN_DIR/bin/wait-and-reconcile
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+if [[ -d /etc/polkit-1/rules.d ]]; then
+  sudo tee /etc/polkit-1/rules.d/50-omarchy-vpn.rules >/dev/null <<EOF
+polkit.addRule(function(action, subject) {
+  if (action.id == "org.freedesktop.systemd1.manage-units" &&
+      action.lookup("unit") == "$UNIT" &&
+      subject.user == "$USER_NAME") {
+    return polkit.Result.YES;
+  }
+});
+EOF
+  sudo chmod 0644 /etc/polkit-1/rules.d/50-omarchy-vpn.rules
+fi
+
+sudo systemctl daemon-reload
+sudo systemctl enable "$UNIT"
+sudo systemctl restart "$UNIT"
+
+echo
+echo "Waiting for the mihomo controller…"
+for _ in $(seq 1 40); do
+  if [[ -S "$RUNTIME_DIR/ctrl.sock" ]]; then
+    break
+  fi
+  sleep 0.2
+done
+
+if systemctl is-active --quiet "$UNIT"; then
+  echo "OK: $UNIT is active."
+  echo "TUN is available: the service carries CAP_NET_ADMIN and CAP_NET_RAW."
+else
+  echo "The service did not start. Recent logs:" >&2
+  sudo journalctl -u "$UNIT" -n 30 --no-pager >&2 || true
+  exit 1
+fi
