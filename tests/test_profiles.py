@@ -16,7 +16,7 @@ from omahomo import commands, config, paths, profiles, state, subscription
 LINK_REALITY = (
     "vless://11111111-1111-1111-1111-111111111111@reality.example:443"
     "?type=tcp&security=reality&sni=reality.example&fp=firefox"
-    "&pbk=YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE&sid=abcd"
+    "&pbk=urG7cl-X5IkihCYFCySLh2vUsocEEbMFbDdAQUUXEXk&sid=abcd"
     "&flow=xtls-rprx-vision#Test%20Reality"
 )
 LINK_WS = (

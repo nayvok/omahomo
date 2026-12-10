@@ -994,10 +994,16 @@ def profile_remove_node(profile_id, node):
 def _routing_apply(st, before_state, before_config):
     try:
         state.save(st)
+        # Render even while disconnected: the service starts from this file on
+        # the next connect, so a policy change must not wait for a live core.
+        active = profiles.active(st)
+        source = _source(st) if active else ""
+        if source:
+            _commit_source(source, st)
+        elif not st.get("profiles"):
+            _commit_source("", st)
         if not _runtime(st).get("enabled") or not manager.controller_up():
             return
-        source = _source(st)
-        _commit_source(source, st)
         manager.reload_config()
         _reapply_runtime(st)
         st.setdefault("meta", {})["exit_ip"] = ""
