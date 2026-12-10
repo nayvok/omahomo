@@ -115,7 +115,7 @@ def parse_link(link: str) -> dict:
     uuid = parts.username or ""
     if not uuid:
         raise NodeError("missing vless uuid")
-    if not _UUID_RE.match(uuid):
+    if not _UUID_RE.fullmatch(uuid):
         raise NodeError("invalid vless uuid")
 
     try:
@@ -209,9 +209,7 @@ def parse_link(link: str) -> dict:
     elif network == "grpc":
         proxy["grpc-opts"] = {"grpc-service-name": service_name}
     elif network == "h2":
-        h2_opts = {"path": path or "/"}
-        if host_header:
-            h2_opts["host"] = [host_header]
+        h2_opts = {"host": [host_header], "path": path or "/"}
         proxy["h2-opts"] = h2_opts
 
     if alpn:

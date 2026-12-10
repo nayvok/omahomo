@@ -23,6 +23,8 @@ def main(argv=None):
     sub.add_parser("status")
     sub.add_parser("doctor")
     sub.add_parser("reconcile")
+    autoconnect = sub.add_parser("autoconnect")
+    autoconnect.add_argument("--wait", type=int, default=45)
     sub.add_parser("prepare")
     sub.add_parser("clear-error")
     sub.add_parser("disconnect")
@@ -97,6 +99,8 @@ def main(argv=None):
             result = commands.doctor()
         elif args.command == "reconcile":
             result = commands.reconcile()
+        elif args.command == "autoconnect":
+            result = commands.autoconnect(args.wait)
         elif args.command == "prepare":
             result = commands.prepare()
         elif args.command == "clear-error":

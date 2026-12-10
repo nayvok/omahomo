@@ -36,6 +36,8 @@ Item {
   property bool subscribing: false
   property string pendingCapture: ""
   property bool refreshPending: false
+  property bool autoconnectTried: false
+  property bool autoconnectRunning: false
 
   readonly property bool installed: !!core.installed
   readonly property bool running: !!core.running
@@ -189,6 +191,12 @@ Item {
     settingsState = data.settings && typeof data.settings === "object" ? data.settings : ({})
     lastError = String(data.error || "").slice(0, 400)
     errorAt = intValue(data.error_at, 0)
+    if (!root.autoconnectTried) {
+      root.autoconnectTried = true
+      if (root.settingsState.connect_on_login === true && !root.connected && root.hasProfiles) {
+        Qt.callLater(function() { root.startAutoconnect() })
+      }
+    }
     return true
   }
 
@@ -281,7 +289,7 @@ Item {
       }
       if (root.refreshPending) {
         root.refreshPending = false
-        Qt.callLater(root.refresh)
+        Qt.callLater(function() { root.refresh() })
       }
     }
   }
@@ -295,6 +303,33 @@ Item {
     actionProcess.inputText = inputText || ""
     actionProcess.command = [helper].concat(args)
     actionProcess.running = true
+    return true
+  }
+
+  Process {
+    id: autoconnectProcess
+    command: [root.helper, "autoconnect", "--wait", "45"]
+    stdout: StdioCollector { id: autoconnectOut; waitForEnd: true }
+    stderr: StdioCollector { id: autoconnectErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      root.autoconnectRunning = false
+      var payload = null
+      try { payload = JSON.parse(String(autoconnectOut.text || "")) } catch (error) { payload = null }
+      if (payload && typeof payload === "object") {
+        if (payload.ok === false) {
+          if (!root.connected) root.lastError = String(payload.error || root.t("vpn.actionFailed", "Action failed")).slice(0, 400)
+        } else {
+          root.applyStatus(autoconnectOut.text)
+        }
+      }
+      root.refresh()
+    }
+  }
+
+  function startAutoconnect() {
+    if (root.autoconnectRunning || actionProcess.running || !root.hasProfiles) return false
+    root.autoconnectRunning = true
+    autoconnectProcess.running = true
     return true
   }
 

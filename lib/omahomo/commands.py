@@ -634,6 +634,71 @@ def test_all():
     return result
 
 
+def autoconnect(wait=45):
+    """Connect on login when the user opted in.
+
+    Idempotent and cheap to call from several bar instances: a non-blocking
+    state lock serialises the calls and an already up connection is left
+    alone. ``connect_on_login`` off simply skips.
+    """
+    st = _load()
+    if not _settings(st).get("connect_on_login"):
+        result = _status(st)
+        result["skipped"] = "disabled"
+        return result
+    try:
+        with state.locked(blocking=False):
+            return _autoconnect_locked(wait)
+    except state.LockBusy:
+        result = _status(state.load())
+        result["skipped"] = "busy"
+        return result
+
+
+def _autoconnect_locked(wait):
+    try:
+        seconds = int(wait)
+    except (TypeError, ValueError):
+        seconds = 45
+    seconds = max(1, min(300, seconds))
+    deadline = time.time() + seconds
+    st = state.load()
+    if not st.get("profiles"):
+        result = _status(st)
+        result["skipped"] = "no-profiles"
+        return result
+    if _runtime(st).get("enabled") and manager.controller_up():
+        configs = {}
+        try:
+            configs = manager.api().configs()
+        except Exception:
+            configs = {}
+        if any(_capture_active(st, configs).values()):
+            result = _status(st)
+            result["skipped"] = "connected"
+            return result
+    last_error = ""
+    while time.time() < deadline:
+        try:
+            result = connect()
+        except Exception as exc:
+            last_error = str(exc)
+        else:
+            if result.get("connection", {}).get("enabled"):
+                result["skipped"] = ""
+                return result
+            last_error = str(result.get("error") or "connection is not up")
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            break
+        time.sleep(min(2.5, remaining))
+    result = _status(state.load())
+    result["ok"] = False
+    result["skipped"] = ""
+    result["error"] = last_error or "autoconnect timed out"
+    return result
+
+
 # ---------------------------------------------------------------- profiles
 
 
