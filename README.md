@@ -114,10 +114,13 @@ The generated mihomo config has two neutral built-in policies:
 - **Direct** — every connection goes direct; private ranges stay local.
 
 RoscomVPN is not hardcoded as the default. It is an ordinary imported routing
-profile: use **RoscomVPN JSON** in Settings → Routing to fetch the published
+profile: use **Add RoscomVPN** in Settings → Routing to fetch the published
 `INCY/DEFAULT.JSON`, or add your own URL. Imported profiles are listed under
 the two built-in choices; the list grows with as many profiles as you add, so
-there is no fixed grid to run out of cells.
+there is no fixed grid to run out of cells. Adding a profile does not switch
+the active policy: click its row to use it. A routing profile delivered by a
+subscription is selected automatically when it arrives and the current choice
+is still the neutral default.
 
 A subscription can ship its own routing profile exactly the way Happ and INCY
 do:
@@ -135,7 +138,7 @@ subscription removes the routes that came with it.
 
 The same JSON can be imported by hand from Settings → Routing: a URL (GitHub
 blob links are converted to raw), an `incy://`/Happ deeplink, base64, or the
-JSON itself. There is a one-click **RoscomVPN JSON** shortcut for the published
+JSON itself. There is a one-click **Add RoscomVPN** shortcut for the published
 `INCY/DEFAULT.JSON`. Rules become mihomo `rule-providers` (MRS) plus inline
 domain/CIDR rules; `DirectSites`/`DirectIp`, `ProxySites`/`ProxyIp`,
 `BlockSites`/`BlockIp`, `GlobalProxy`, `RouteOrder`, DNS servers and

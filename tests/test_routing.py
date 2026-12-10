@@ -1,6 +1,10 @@
 import base64
 import json
+import os
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from support import FakeEnvironment, IsolatedCase, SAMPLE_SUB, headers_for, modern_state
@@ -138,17 +142,19 @@ class RoutingInstallTests(IsolatedCase):
         self.assertIn("lkfl2.nalog.ru", text)
         self.assertNotIn("RULE-SET,category-ads,REJECT-DROP", text)
 
-    def test_import_command_selects_profile(self):
+    def test_import_command_adds_without_switching(self):
         env = FakeEnvironment()
         self.patch_environment(env)
         self.write_state(modern_state())
         result = commands.routing_import(json.dumps(PROFILE))
         self.assertTrue(result["ok"])
-        selected = result["routing"]["selected"]
-        self.assertTrue(selected.startswith("route-"))
+        self.assertEqual(result["routing"]["selected"], "builtin:global")
+        profile_id = result["routing"]["profiles"][0]["id"]
         self.assertEqual(result["routing"]["profiles"][0]["name"], "TestRoute")
-        self.assertEqual(result["settings"]["routing"], selected)
         self.assertEqual(len(state.load()["routing_profiles"]), 1)
+        selected = commands.routing_set(profile_id)
+        self.assertEqual(selected["routing"]["selected"], profile_id)
+        self.assertEqual(selected["settings"]["routing"], profile_id)
 
     def test_default_is_neutral_global(self):
         st = state.load()
@@ -163,6 +169,32 @@ class RoutingInstallTests(IsolatedCase):
         with self.assertRaises(routing.RoutingError):
             routing.refresh(st, "route-missing")
 
+    def test_stdin_import_does_not_wait_for_eof(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        self.write_state(modern_state())
+        helper = Path(__file__).resolve().parents[1] / "bin" / "omahomo"
+        proc = subprocess.Popen(
+            [sys.executable, str(helper), "routing", "import", "--stdin"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=dict(os.environ),
+        )
+        try:
+            proc.stdin.write(json.dumps(PROFILE) + "\n")
+            proc.stdin.flush()
+            out, err = proc.communicate(timeout=5)
+        finally:
+            if proc.stdin:
+                proc.stdin.close()
+        self.assertEqual(proc.returncode, 0, err)
+        result = json.loads(out)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["routing"]["selected"], "builtin:global")
+        self.assertEqual(len(result["routing"]["profiles"]), 1)
+
     def test_set_and_remove_builtin(self):
         env = FakeEnvironment()
         self.patch_environment(env)
@@ -172,7 +204,8 @@ class RoutingInstallTests(IsolatedCase):
         with self.assertRaises(commands.CommandFailure):
             commands.routing_remove("builtin:direct")
         result = commands.routing_import(json.dumps(PROFILE))
-        profile_id = result["routing"]["selected"]
+        profile_id = result["routing"]["profiles"][0]["id"]
+        commands.routing_set(profile_id)
         removed = commands.routing_remove(profile_id)
         self.assertEqual(removed["routing"]["selected"], "builtin:global")
 

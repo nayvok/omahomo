@@ -341,6 +341,24 @@ Item {
     return true
   }
 
+  Timer {
+    id: actionWatchdog
+    interval: 180000
+    running: actionProcess.running
+    onTriggered: {
+      if (!actionProcess.running) return
+      actionProcess.running = false
+      root.busy = false
+      root.testing = false
+      root.subscribing = false
+      root.pendingCapture = ""
+      root.pendingLayer = ""
+      root.actionName = ""
+      root.lastError = root.t("vpn.actionTimeout", "The action timed out. Try again")
+      root.refresh()
+    }
+  }
+
   Process {
     id: actionProcess
     property string inputText: ""
@@ -352,6 +370,9 @@ Item {
         write(inputText)
         inputText = ""
       }
+      // A command that reads stdin needs EOF; without this it waits forever
+      // and leaves the whole panel busy. Commands that ignore stdin are fine.
+      stdinEnabled = false
     }
     onExited: function(exitCode) {
       var payload = null

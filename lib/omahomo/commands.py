@@ -1045,9 +1045,12 @@ def routing_import(value):
         profile, _changed = routing.import_value(st, value, source="manual")
     except routing.RoutingError as exc:
         raise CommandFailure(str(exc)) from exc
-    _settings(st)["routing"] = profile["id"]
     st.setdefault("meta", {})["routing_error"] = ""
-    _routing_apply(st, before_state, before_config)
+    # Adding a profile is not the same as enabling it: leave the current
+    # policy alone and let the user pick the new row explicitly. Subscription
+    # metadata still auto-selects when it arrives, which is the provider's
+    # explicit "use this" signal.
+    state.save(st)
     result = _status(st)
     result["routing_added"] = profile["id"]
     return result

@@ -165,7 +165,7 @@
   "vpn.routingAdd": "Добавить профиль",
   "vpn.routingAddPlaceholder": "https://… или incy://…",
   "vpn.routingAddHint": "Ссылка, deeplink, base64 или сам JSON.",
-  "vpn.routingAddRoscom": "RoscomVPN JSON",
+  "vpn.routingAddRoscom": "Добавить RoscomVPN",
   "vpn.routingAdded": "Профиль маршрутизации добавлен",
   "vpn.routingRemoved": "Профиль маршрутизации удалён",
   "vpn.routingRefresh": "Обновить профиль",
@@ -175,5 +175,6 @@
   "vpn.addVlessTab": "VLESS",
   "vpn.routingFailed": "Не удалось загрузить профиль маршрутизации",
   "vpn.routingManual": "Свой профиль",
-  "vpn.routingImported": "Добавленные"
+  "vpn.routingImported": "Добавленные профили",
+  "vpn.actionTimeout": "Действие зависло. Попробуй ещё раз."
 }

@@ -1893,7 +1893,7 @@ Panel {
               }
 
               Button {
-                text: root.t("vpn.routingAddRoscom", "RoscomVPN JSON")
+                text: root.t("vpn.routingAddRoscom", "Add RoscomVPN")
                 iconText: "󰐕"
                 foreground: root.foreground
                 fontFamily: root.fontFamily

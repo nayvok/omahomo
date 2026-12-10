@@ -163,7 +163,7 @@
   "vpn.routingAdd": "Add profile",
   "vpn.routingAddPlaceholder": "https://… or incy://…",
   "vpn.routingAddHint": "A link, deeplink, base64, or the JSON itself.",
-  "vpn.routingAddRoscom": "RoscomVPN JSON",
+  "vpn.routingAddRoscom": "Add RoscomVPN",
   "vpn.routingAdded": "Routing profile added",
   "vpn.routingRemoved": "Routing profile removed",
   "vpn.routingRefresh": "Refresh profile",
@@ -173,5 +173,6 @@
   "vpn.addVlessTab": "VLESS",
   "vpn.routingFailed": "Routing profile could not be loaded",
   "vpn.routingManual": "Custom profile",
-  "vpn.routingImported": "Imported"
+  "vpn.routingImported": "Added profiles",
+  "vpn.actionTimeout": "The action timed out. Try again."
 }

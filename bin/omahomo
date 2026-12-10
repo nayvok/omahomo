@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import select
 import sys
 import traceback
 from pathlib import Path
@@ -14,6 +15,27 @@ from omahomo import commands, manager, paths, state  # noqa: E402
 
 def emit(value):
     sys.stdout.write(json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def read_stdin_text(quiet=0.25):
+    """Read piped stdin without requiring the writer to close the pipe.
+
+    Quickshell's Process keeps the write end open after ``stdinEnabled`` is
+    cleared on some versions, so ``read()`` would block forever and leave the
+    panel busy. Read what is available, then stop after a short quiet period.
+    """
+    if sys.stdin.isatty():
+        return sys.stdin.readline().strip()
+    chunks = []
+    while True:
+        ready, _writable, _errors = select.select([sys.stdin], [], [], quiet)
+        if not ready:
+            break
+        line = sys.stdin.readline()
+        if not line:
+            break
+        chunks.append(line)
+    return "".join(chunks)
 
 
 def main(argv=None):
@@ -172,7 +194,7 @@ def main(argv=None):
                     url = sys.stdin.readline().strip()
                 result = commands.profile_add_subscription(url)
             elif args.profile_command == "add-link":
-                text = sys.stdin.read() if (args.stdin or not sys.stdin.isatty()) else ""
+                text = read_stdin_text() if (args.stdin or not sys.stdin.isatty()) else ""
                 result = commands.profile_add_links(text)
             elif args.profile_command == "remove-node":
                 result = commands.profile_remove_node(args.profile, args.node)
@@ -205,7 +227,7 @@ def main(argv=None):
             elif args.routing_command == "import":
                 value = args.value
                 if not value and (args.stdin or not sys.stdin.isatty()):
-                    value = sys.stdin.read().strip()
+                    value = read_stdin_text().strip()
                 result = commands.routing_import(value)
             elif args.routing_command == "refresh":
                 result = commands.routing_refresh(args.id)
