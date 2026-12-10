@@ -89,7 +89,11 @@ class RoutingParseTests(unittest.TestCase):
         plan = routing.plan_from_data(profile)
         urls = [item["url"] for item in plan["providers"]]
         self.assertTrue(any("roscomvpn-geosite" in item for item in urls))
-        self.assertTrue(any("roscomvpn-geoip" in item for item in urls))
+        # geoip:ru is not in the RoscomVPN geoip catalogue; it falls back to MetaCubeX.
+        self.assertFalse(any("roscomvpn-geoip" in item for item in urls))
+        direct = dict(profile, DirectIp=["geoip:direct"])
+        direct_urls = [item["url"] for item in routing.plan_from_data(direct)["providers"]]
+        self.assertTrue(any("roscomvpn-geoip" in item for item in direct_urls))
 
 
 class RoutingInstallTests(IsolatedCase):
@@ -146,6 +150,14 @@ class RoutingInstallTests(IsolatedCase):
         self.assertEqual(result["settings"]["routing"], selected)
         self.assertEqual(len(state.load()["routing_profiles"]), 1)
 
+    def test_default_is_neutral_global(self):
+        st = state.load()
+        self.assertEqual(routing.selected(st), routing.BUILTIN_GLOBAL)
+        plan = routing.plan(st)
+        self.assertEqual(plan["rules"][-1], "MATCH,PROXY")
+        self.assertFalse(any("category-ads" in rule for rule in plan["rules"]))
+        self.assertEqual(routing.builtin_ids(), [routing.BUILTIN_GLOBAL, routing.BUILTIN_DIRECT])
+
     def test_refresh_unknown_profile_is_an_error(self):
         st = state.load()
         with self.assertRaises(routing.RoutingError):
@@ -162,7 +174,7 @@ class RoutingInstallTests(IsolatedCase):
         result = commands.routing_import(json.dumps(PROFILE))
         profile_id = result["routing"]["selected"]
         removed = commands.routing_remove(profile_id)
-        self.assertEqual(removed["routing"]["selected"], "builtin:roscomvpn")
+        self.assertEqual(removed["routing"]["selected"], "builtin:global")
 
 
 class SubscriptionRoutingTests(IsolatedCase):
@@ -212,12 +224,14 @@ class SubscriptionRoutingTests(IsolatedCase):
         self.assertEqual(result["routing"]["selected"], route["id"])
 
     def test_legacy_routing_setting_is_migrated(self):
-        data = modern_state()
-        data["settings"]["routing"] = "roscomvpn"
-        self.write_state(data)
-        result = commands.status()
-        self.assertEqual(result["routing"]["selected"], "builtin:roscomvpn")
-        self.assertEqual(self.read_state()["settings"]["routing"], "builtin:roscomvpn")
+        for legacy in ("roscomvpn", "builtin:roscomvpn"):
+            data = modern_state()
+            data["settings"]["routing"] = legacy
+            self.write_state(data)
+            result = commands.status()
+            self.assertEqual(result["routing"]["selected"], "builtin:global")
+            self.assertEqual(self.read_state()["settings"]["routing"], "builtin:global")
+            self.assertEqual(result["routing"]["builtins"], ["builtin:global", "builtin:direct"])
 
 
 if __name__ == "__main__":

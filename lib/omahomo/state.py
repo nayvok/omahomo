@@ -23,7 +23,7 @@ DEFAULT_STATE = {
         "capture": dict(DEFAULT_LAYERS),
         "mode": "socks",
         "connect_on_login": False,
-        "routing": "builtin:roscomvpn",
+        "routing": "builtin:global",
         "last_node": "AUTO",
     },
     "runtime": {

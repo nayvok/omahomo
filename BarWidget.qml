@@ -66,6 +66,13 @@ Panel {
     return value === key ? fallback : value
   }
 
+  // The inherited Panel.open()/close() names collide with the ShellIpc
+  // methods of the same name in this component's scope, so drive the exposed
+  // controller alias directly. Both the bar button and the IPC use these.
+  function open() { root.controller.show() }
+  function close() { root.controller.hide() }
+  function toggle() { root.opened ? root.controller.hide() : root.controller.show() }
+
   function serverCountLabel(count) {
     var value = strings.tn("vpn.serverCount", count)
     if (value === "vpn.serverCount") value = count === 1 ? "%1 server" : "%1 servers"
@@ -305,8 +312,7 @@ Panel {
   function routingDescription() {
     var id = vpn ? vpn.routingId : ""
     if (id === "builtin:direct") return root.t("vpn.routingDirectHint", "All connections go direct, without the VPN.")
-    if (id === "builtin:global") return root.t("vpn.routingGlobalHint", "All traffic goes through the selected server.")
-    return root.t("vpn.routingRoscomHint", "RU/BY direct, YouTube/Telegram/GitHub through the VPN, ads blocked.")
+    return root.t("vpn.routingGlobalHint", "All traffic goes through the selected server.")
   }
 
   function routingBuiltinSelected() {
@@ -739,12 +745,15 @@ Panel {
           }
 
           // ---------- Statistics ----------
+          PanelSeparator {
+            visible: !!root.vpn && root.vpn.connected
+            foreground: root.foreground
+          }
+
           Column {
             visible: !!root.vpn && root.vpn.connected
             width: parent.width
             spacing: Style.space(6)
-
-            PanelSeparator { foreground: root.foreground }
 
             StatRow {
               label: root.t("vpn.exitIp", "Exit IP").toUpperCase()
@@ -761,11 +770,13 @@ Panel {
           }
 
           // ---------- Capture ----------
+          PanelSeparator {
+            foreground: root.foreground
+          }
+
           Column {
             width: parent.width
             spacing: Style.space(6)
-
-            PanelSeparator { foreground: root.foreground }
 
             PanelSectionHeader {
               text: root.t("vpn.modes", "Capture").toUpperCase()
@@ -808,12 +819,15 @@ Panel {
           }
 
           // ---------- Servers ----------
+          PanelSeparator {
+            visible: root.showServers
+            foreground: root.foreground
+          }
+
           Column {
             visible: root.showServers
             width: parent.width
             spacing: Style.space(6)
-
-            PanelSeparator { foreground: root.foreground }
 
             RowLayout {
               width: parent.width
@@ -1073,11 +1087,13 @@ Panel {
             }
 
             // ---------- Profiles ----------
+            PanelSeparator {
+              foreground: root.foreground
+            }
+
             Column {
               width: parent.width
               spacing: Style.space(6)
-
-              PanelSeparator { foreground: root.foreground }
 
               PanelSectionHeader {
                 text: root.t("vpn.profiles", "Profiles").toUpperCase()
@@ -1525,11 +1541,13 @@ Panel {
             }
 
             // ---------- Connection ----------
+            PanelSeparator {
+              foreground: root.foreground
+            }
+
             Column {
               width: parent.width
               spacing: Style.space(6)
-
-              PanelSeparator { foreground: root.foreground }
 
               PanelSectionHeader {
                 text: root.t("vpn.connection", "Connection").toUpperCase()
@@ -1636,11 +1654,13 @@ Panel {
             }
 
             // ---------- Routing ----------
+            PanelSeparator {
+              foreground: root.foreground
+            }
+
             Column {
               width: parent.width
               spacing: Style.space(6)
-
-              PanelSeparator { foreground: root.foreground }
 
               PanelSectionHeader {
                 text: root.t("vpn.routing", "Routing").toUpperCase()
@@ -1664,16 +1684,16 @@ Panel {
 
                 Button {
                   Layout.fillWidth: true
-                  text: root.t("vpn.routingRoscom", "RoscomVPN")
+                  text: root.t("vpn.routingGlobal", "Through VPN")
                   foreground: root.foreground
                   fontFamily: root.fontFamily
                   fontSize: Style.font.caption
                   verticalPadding: Style.space(6)
                   horizontalPadding: Style.space(2)
                   bordered: true
-                  selected: !!root.vpn && root.vpn.routingId === "builtin:roscomvpn"
+                  selected: !!root.vpn && root.vpn.routingId === "builtin:global"
                   enabled: !(root.vpn && root.vpn.busy)
-                  onClicked: if (root.vpn) root.vpn.setRouting("builtin:roscomvpn")
+                  onClicked: if (root.vpn) root.vpn.setRouting("builtin:global")
                 }
 
                 Button {
@@ -1690,19 +1710,6 @@ Panel {
                   onClicked: if (root.vpn) root.vpn.setRouting("builtin:direct")
                 }
 
-                Button {
-                  Layout.fillWidth: true
-                  text: root.t("vpn.routingGlobal", "Through VPN")
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  fontSize: Style.font.caption
-                  verticalPadding: Style.space(6)
-                  horizontalPadding: Style.space(2)
-                  bordered: true
-                  selected: !!root.vpn && root.vpn.routingId === "builtin:global"
-                  enabled: !(root.vpn && root.vpn.busy)
-                  onClicked: if (root.vpn) root.vpn.setRouting("builtin:global")
-                }
               }
 
               Text {
@@ -1714,6 +1721,11 @@ Panel {
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.Wrap
+              }
+
+              InfoLabel {
+                visible: !!root.vpn && root.vpn.routingProfiles.length > 0
+                text: root.t("vpn.routingImported", "Imported").toUpperCase()
               }
 
               Column {
@@ -1898,56 +1910,14 @@ Panel {
             }
 
 
-            // ---------- TUN ----------
-            Column {
-              width: parent.width
-              spacing: Style.space(6)
-
-              PanelSeparator { foreground: root.foreground }
-
-              PanelSectionHeader {
-                text: "TUN"
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-              }
-
-              RowLayout {
-                width: parent.width
-                spacing: Style.space(8)
-
-                Text {
-                  Layout.fillWidth: true
-                  textFormat: Text.PlainText
-                  text: root.vpn && root.vpn.tunReady
-                    ? root.t("vpn.tunReady", "TUN is ready — the system service carries the network capabilities.")
-                    : root.t("vpn.setupHintShort", "TUN needs the system service with network capabilities.")
-                  color: root.vpn && root.vpn.tunReady ? root.foreground : root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                  wrapMode: Text.Wrap
-                  Layout.alignment: Qt.AlignVCenter
-                }
-
-                Button {
-                  visible: !(root.vpn && root.vpn.tunReady)
-                  text: root.t("vpn.setupTun", "Set up TUN")
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  fontSize: Style.font.bodySmall
-                  verticalPadding: Style.space(7)
-                  bordered: true
-                  Layout.alignment: Qt.AlignVCenter
-                  onClicked: if (root.vpn) root.vpn.openSetup()
-                }
-              }
+            // ---------- Diagnostics ----------
+            PanelSeparator {
+              foreground: root.foreground
             }
 
-            // ---------- Diagnostics ----------
             Column {
               width: parent.width
               spacing: Style.space(6)
-
-              PanelSeparator { foreground: root.foreground }
 
               PanelSectionHeader {
                 text: root.t("vpn.diagnostics", "Diagnostics").toUpperCase()

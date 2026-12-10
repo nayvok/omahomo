@@ -80,7 +80,6 @@
   "vpn.apply": "Apply",
   "vpn.connectOnLogin": "Connect on login",
   "vpn.routing": "Routing",
-  "vpn.routingRoscom": "RoscomVPN",
   "vpn.routingSubscription": "From subscription",
   "vpn.routingHint": "Pick a preset or add a profile by link.",
   "vpn.back": "Back",
@@ -151,9 +150,7 @@
   "vpn.collapseProfile": "Hide servers",
   "vpn.add": "Add",
   "vpn.connection": "Connection",
-  "vpn.tunReady": "TUN is ready — the system service carries the network capabilities.",
   "vpn.copied": "Copied",
-  "vpn.routingRoscomHint": "RU/BY direct, YouTube/Telegram/GitHub through the VPN, ads blocked.",
   "vpn.routingDirect": "Direct",
   "vpn.routingDirectHint": "All connections go direct, without the VPN.",
   "vpn.routingGlobal": "Through VPN",
@@ -175,5 +172,6 @@
   "vpn.addSubscriptionTab": "Subscription",
   "vpn.addVlessTab": "VLESS",
   "vpn.routingFailed": "Routing profile could not be loaded",
-  "vpn.routingManual": "Custom profile"
+  "vpn.routingManual": "Custom profile",
+  "vpn.routingImported": "Imported"
 }

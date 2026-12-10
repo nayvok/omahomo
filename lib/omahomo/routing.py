@@ -13,14 +13,14 @@ import json
 import re
 import urllib.parse
 
-BUILTIN_DEFAULT = "builtin:roscomvpn"
-BUILTIN_ROSO = "builtin:roscomvpn"
 BUILTIN_DIRECT = "builtin:direct"
 BUILTIN_GLOBAL = "builtin:global"
-BUILTIN_IDS = (BUILTIN_ROSO, BUILTIN_DIRECT, BUILTIN_GLOBAL)
+BUILTIN_DEFAULT = BUILTIN_GLOBAL
+BUILTIN_IDS = (BUILTIN_GLOBAL, BUILTIN_DIRECT)
 
 LEGACY_SELECTION = {
-    "roscomvpn": BUILTIN_ROSO,
+    "roscomvpn": BUILTIN_GLOBAL,
+    "builtin:roscomvpn": BUILTIN_GLOBAL,
     "subscription": "auto",
 }
 
@@ -48,65 +48,15 @@ MAX_RULES = 5000
 ROUTE_KEYS = ("block", "proxy", "direct")
 DEFAULT_ROUTE_ORDER = ("block", "proxy", "direct")
 
-BUILTIN_PROVIDERS = {
-    "private-domains": ("domain", "geosite", "private", 2592000),
-    "category-ru": ("domain", "geosite", "category-ru", 86400),
-    "whitelist": ("domain", "geosite", "whitelist", 86400),
-    "microsoft": ("domain", "geosite", "microsoft", 86400),
-    "apple": ("domain", "geosite", "apple", 86400),
-    "google-play": ("domain", "geosite", "google-play", 86400),
-    "epicgames": ("domain", "geosite", "epicgames", 86400),
-    "origin": ("domain", "geosite", "origin", 86400),
-    "riot": ("domain", "geosite", "riot", 86400),
-    "escapefromtarkov": ("domain", "geosite", "escapefromtarkov", 86400),
-    "steam": ("domain", "geosite", "steam", 86400),
-    "twitch": ("domain", "geosite", "twitch", 86400),
-    "pinterest": ("domain", "geosite", "pinterest", 86400),
-    "faceit": ("domain", "geosite", "faceit", 86400),
-    "github": ("domain", "geosite", "github", 86400),
-    "twitch-ads": ("domain", "geosite", "twitch-ads", 86400),
-    "youtube": ("domain", "geosite", "youtube", 86400),
-    "telegram": ("domain", "geosite", "telegram", 86400),
-    "win-spy": ("domain", "geosite", "win-spy", 86400),
-    "torrent-domains": ("domain", "geosite", "torrent", 86400),
-    "category-ads": ("domain", "geosite", "category-ads", 2592000),
-    "private-ips": ("ipcidr", "geoip", "private", 2592000),
-    "direct-ips": ("ipcidr", "geoip", "direct", 86400),
+# Names that exist in the RoscomVPN rule sets. Used only when an imported
+# profile points at the RoscomVPN geo files, to decide whether a token should
+# use the RoscomVPN MRS catalogue or fall back to MetaCubeX.
+ROSCOM_SITE_NAMES = {
+    "private", "category-ru", "whitelist", "microsoft", "apple",
+    "google-play", "epicgames", "origin", "riot", "escapefromtarkov",
+    "steam", "twitch", "pinterest", "faceit", "github", "twitch-ads",
+    "youtube", "telegram", "win-spy", "torrent", "category-ads",
 }
-
-BUILTIN_RULES = [
-    "RULE-SET,private-ips,DIRECT,no-resolve",
-    "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT-DROP",
-    "RULE-SET,private-domains,DIRECT",
-    "RULE-SET,category-ads,REJECT-DROP",
-    "RULE-SET,win-spy,REJECT-DROP",
-    "RULE-SET,torrent-domains,DIRECT",
-    "RULE-SET,google-play,PROXY",
-    "RULE-SET,twitch-ads,PROXY",
-    "RULE-SET,youtube,PROXY",
-    "RULE-SET,telegram,PROXY",
-    "RULE-SET,github,PROXY",
-    "RULE-SET,epicgames,DIRECT",
-    "RULE-SET,origin,DIRECT",
-    "RULE-SET,riot,DIRECT",
-    "RULE-SET,escapefromtarkov,DIRECT",
-    "RULE-SET,steam,DIRECT",
-    "RULE-SET,faceit,DIRECT",
-    "RULE-SET,twitch,DIRECT",
-    "RULE-SET,microsoft,DIRECT",
-    "RULE-SET,apple,DIRECT",
-    "RULE-SET,pinterest,DIRECT",
-    "RULE-SET,category-ru,DIRECT",
-    "RULE-SET,whitelist,DIRECT",
-    "RULE-SET,direct-ips,DIRECT",
-    "MATCH,PROXY",
-]
-
-ROS_SITE_NAMES = {
-    name
-    for _behavior, kind, name, _interval in BUILTIN_PROVIDERS.values()
-    if kind == "geosite"
-} | {"torrent", "whitelist", "twitch-ads"}
 ROS_IP_NAMES = {"private", "direct", "whitelist"}
 
 _LINK_RE = re.compile(
@@ -256,21 +206,12 @@ def _provider(key, behavior, url, interval=86400):
 
 def _private_providers():
     return [
-        _provider("private-domains", "domain", ROS_SITE % "private", 2592000),
-        _provider("private-ips", "ipcidr", ROS_IP % "private", 2592000),
+        _provider("private-domains", "domain", META_SITE % "private", 2592000),
+        _provider("private-ips", "ipcidr", META_IP % "private", 2592000),
     ]
 
 
-def _builtin_providers(keys):
-    providers = []
-    for key in keys:
-        behavior, kind, name, interval = BUILTIN_PROVIDERS[key]
-        url = (ROS_SITE if kind == "geosite" else ROS_IP) % name
-        providers.append(_provider(key, behavior, url, interval))
-    return providers
-
-
-def builtin_plan(profile_id=BUILTIN_ROSO):
+def builtin_plan(profile_id=BUILTIN_DEFAULT):
     """Return the routing plan for a built-in preset."""
     if profile_id == BUILTIN_DIRECT:
         return {
@@ -284,23 +225,15 @@ def builtin_plan(profile_id=BUILTIN_ROSO):
             ],
             "dns": {},
         }
-    if profile_id == BUILTIN_GLOBAL:
-        return {
-            "id": BUILTIN_GLOBAL,
-            "name": "Global",
-            "providers": _private_providers(),
-            "rules": [
-                "RULE-SET,private-ips,DIRECT,no-resolve",
-                "RULE-SET,private-domains,DIRECT",
-                "MATCH,PROXY",
-            ],
-            "dns": {},
-        }
     return {
-        "id": BUILTIN_ROSO,
-        "name": "RoscomVPN",
-        "providers": _builtin_providers(list(BUILTIN_PROVIDERS)),
-        "rules": list(BUILTIN_RULES),
+        "id": BUILTIN_GLOBAL,
+        "name": "Global",
+        "providers": _private_providers(),
+        "rules": [
+            "RULE-SET,private-ips,DIRECT,no-resolve",
+            "RULE-SET,private-domains,DIRECT",
+            "MATCH,PROXY",
+        ],
         "dns": {},
     }
 
@@ -343,7 +276,7 @@ def _site_rules(token, target, providers, cache, used, sites_base, sites_ros):
             return []
         if name in ROS_SITE_ONLY:
             base = ROS_SITE
-        elif sites_ros and name not in ROS_SITE_NAMES:
+        elif sites_ros and name not in ROSCOM_SITE_NAMES:
             base = META_SITE
         else:
             base = sites_base
@@ -680,12 +613,13 @@ def normalize_state(st):
         profiles = clean
     settings = st.setdefault("settings", {})
     value = settings.get("routing")
-    if value in LEGACY_SELECTION:
-        if value == "roscomvpn":
-            settings["routing"] = BUILTIN_ROSO
-        else:
-            imported = [item for item in profiles if item.get("source") == "subscription"]
-            settings["routing"] = imported[0]["id"] if imported else BUILTIN_ROSO
+    if value in ("roscomvpn", "builtin:roscomvpn"):
+        imported = next((item for item in profiles if item.get("name") == "RoscomVPN"), None)
+        settings["routing"] = imported["id"] if imported else BUILTIN_GLOBAL
+        return True
+    if value == "subscription":
+        imported = [item for item in profiles if item.get("source") == "subscription"]
+        settings["routing"] = imported[0]["id"] if imported else BUILTIN_GLOBAL
         return True
     if not value or (value not in BUILTIN_IDS and not find(st, value)):
         settings["routing"] = BUILTIN_DEFAULT

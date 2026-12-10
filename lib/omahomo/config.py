@@ -9,11 +9,6 @@ from .util import atomic_write, run, tail
 
 TOP_KEY = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*):(.*)$")
 
-# Built-in routing rules live in routing.py so the UI, the importer and the
-# renderer share one source of truth.
-RULE_PROVIDERS = routing.BUILTIN_PROVIDERS
-RULES = routing.BUILTIN_RULES
-
 ROUTE_EXCLUDE = [
     "10.0.0.0/8",
     "100.64.0.0/10",

@@ -82,7 +82,6 @@
   "vpn.apply": "Применить",
   "vpn.connectOnLogin": "Подключаться при входе",
   "vpn.routing": "Маршрутизация",
-  "vpn.routingRoscom": "RoscomVPN",
   "vpn.routingSubscription": "Из подписки",
   "vpn.routingHint": "Выбери пресет или добавь профиль по ссылке.",
   "vpn.back": "Назад",
@@ -153,9 +152,7 @@
   "vpn.collapseProfile": "Скрыть серверы",
   "vpn.add": "Добавить",
   "vpn.connection": "Подключение",
-  "vpn.tunReady": "TUN готов — системный сервис с сетевыми возможностями.",
   "vpn.copied": "Скопировано",
-  "vpn.routingRoscomHint": "RU/BY напрямую, YouTube/Telegram/GitHub через VPN, реклама блокируется.",
   "vpn.routingDirect": "Напрямую",
   "vpn.routingDirectHint": "Все соединения идут напрямую, без VPN.",
   "vpn.routingGlobal": "Через VPN",
@@ -177,5 +174,6 @@
   "vpn.addSubscriptionTab": "Подписка",
   "vpn.addVlessTab": "VLESS",
   "vpn.routingFailed": "Не удалось загрузить профиль маршрутизации",
-  "vpn.routingManual": "Свой профиль"
+  "vpn.routingManual": "Свой профиль",
+  "vpn.routingImported": "Добавленные"
 }

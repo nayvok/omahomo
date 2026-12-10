@@ -107,12 +107,17 @@ and the profile is older than its `profile-update-interval`.
 
 ## Routing
 
-The generated mihomo config has three built-in policies:
+The generated mihomo config has two neutral built-in policies:
 
-- **RoscomVPN** (default) — RU/BY direct, YouTube/Telegram/GitHub through the
-  proxy, ads and telemetry blocked. Uses the RoscomVPN MRS rule sets.
+- **Through VPN** (default) — every connection goes through the selected
+  server; private ranges stay local.
 - **Direct** — every connection goes direct; private ranges stay local.
-- **Through VPN** — every connection goes through the selected server.
+
+RoscomVPN is not hardcoded as the default. It is an ordinary imported routing
+profile: use **RoscomVPN JSON** in Settings → Routing to fetch the published
+`INCY/DEFAULT.JSON`, or add your own URL. Imported profiles are listed under
+the two built-in choices; the list grows with as many profiles as you add, so
+there is no fixed grid to run out of cells.
 
 A subscription can ship its own routing profile exactly the way Happ and INCY
 do:
