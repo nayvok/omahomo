@@ -91,7 +91,6 @@ Panel {
     return vpn.nodes.length > 0 ? vpn.nodes[0] : null
   }
   readonly property string exitIp: vpn ? String(vpn.exitIp || "") : ""
-  readonly property string roscomRoutingUrl: "https://raw.githubusercontent.com/hydraponique/roscomvpn-routing/main/INCY/DEFAULT.JSON"
   function profileDisplayName(profile) {
     if (!profile) return ""
     if (profile.kind === "manual") return t("vpn.manualTitle", String(profile.name || "My servers"))
@@ -1892,21 +1891,6 @@ Panel {
                 }
               }
 
-              Button {
-                text: root.t("vpn.routingAddRoscom", "Add RoscomVPN")
-                iconText: "󰐕"
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                fontSize: Style.font.caption
-                verticalPadding: Style.space(5)
-                bordered: true
-                enabled: !(root.vpn && root.vpn.busy)
-                opacity: enabled ? 1 : 0.55
-                onClicked: {
-                  if (!root.vpn) return
-                  root.routingPending = root.vpn.addRouting(root.roscomRoutingUrl)
-                }
-              }
             }
 
 

@@ -163,7 +163,6 @@
   "vpn.routingAdd": "Add profile",
   "vpn.routingAddPlaceholder": "https://… or incy://…",
   "vpn.routingAddHint": "A link, deeplink, base64, or the JSON itself.",
-  "vpn.routingAddRoscom": "Add RoscomVPN",
   "vpn.routingAdded": "Routing profile added",
   "vpn.routingRemoved": "Routing profile removed",
   "vpn.routingRefresh": "Refresh profile",
