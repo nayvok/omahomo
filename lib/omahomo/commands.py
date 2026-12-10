@@ -1039,8 +1039,6 @@ def routing_import(value):
     if not value:
         raise CommandFailure("empty routing profile")
     st = _load()
-    before_state = copy.deepcopy(st)
-    before_config = _snapshot_config()
     try:
         profile, _changed = routing.import_value(st, value, source="manual")
     except routing.RoutingError as exc:
