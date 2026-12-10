@@ -48,6 +48,25 @@ def main(argv=None):
     select = sub.add_parser("select")
     select.add_argument("name")
 
+    profile = sub.add_parser("profile")
+    profile_sub = profile.add_subparsers(dest="profile_command")
+    profile_sub.add_parser("list")
+    profile_use = profile_sub.add_parser("use")
+    profile_use.add_argument("id")
+    profile_remove = profile_sub.add_parser("remove")
+    profile_remove.add_argument("id")
+    profile_refresh = profile_sub.add_parser("refresh")
+    profile_refresh.add_argument("id", nargs="?")
+    profile_sub.add_parser("refresh-all")
+    profile_add_url = profile_sub.add_parser("add-url")
+    profile_add_url.add_argument("url", nargs="?")
+    profile_add_url.add_argument("--stdin", action="store_true")
+    profile_add_link = profile_sub.add_parser("add-link")
+    profile_add_link.add_argument("--stdin", action="store_true")
+    profile_remove_node = profile_sub.add_parser("remove-node")
+    profile_remove_node.add_argument("profile")
+    profile_remove_node.add_argument("node")
+
     subscription = sub.add_parser("subscription")
     subscription_sub = subscription.add_subparsers(dest="subscription_command")
     set_parser = subscription_sub.add_parser("set")
@@ -114,6 +133,30 @@ def main(argv=None):
             result = {"ok": True, "version": "1.0.0", "mihomo": manager.mihomo_bin()}
         elif args.command == "logs":
             result = {"ok": True, "log": manager.log_tail(30)}
+        elif args.command == "profile":
+            if args.profile_command == "list":
+                result = commands.profile_list()
+            elif args.profile_command == "use":
+                result = commands.profile_use(args.id)
+            elif args.profile_command == "remove":
+                result = commands.profile_remove(args.id)
+            elif args.profile_command == "refresh":
+                result = commands.profile_refresh(args.id)
+            elif args.profile_command == "refresh-all":
+                result = commands.profile_refresh_all()
+            elif args.profile_command == "add-url":
+                url = args.url
+                if not url and (args.stdin or not sys.stdin.isatty()):
+                    url = sys.stdin.readline().strip()
+                result = commands.profile_add_subscription(url)
+            elif args.profile_command == "add-link":
+                text = sys.stdin.read() if (args.stdin or not sys.stdin.isatty()) else ""
+                result = commands.profile_add_links(text)
+            elif args.profile_command == "remove-node":
+                result = commands.profile_remove_node(args.profile, args.node)
+            else:
+                parser.error("profile subcommand required")
+                return 2
         elif args.command == "subscription":
             if args.subscription_command == "set":
                 url = args.url

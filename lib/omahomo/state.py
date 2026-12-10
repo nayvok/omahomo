@@ -13,8 +13,10 @@ CAPTURE_KEYS = ("socks", "system", "tun")
 DEFAULT_LAYERS = {"socks": True, "system": False, "tun": False}
 
 DEFAULT_STATE = {
-    "version": 2,
+    "version": 3,
     "subscription": None,
+    "profiles": [],
+    "active_profile": "",
     "settings": {
         "port": 7890,
         "capture": dict(DEFAULT_LAYERS),
@@ -173,6 +175,14 @@ def load():
     state = _merge(DEFAULT_STATE, raw)
     migrate(state, raw)
     return state
+
+
+def disk_version():
+    raw = load_json(paths.state_file(), {})
+    try:
+        return int((raw or {}).get("version") or 0)
+    except (TypeError, ValueError, AttributeError):
+        return 0
 
 
 def _backup_before_upgrade(new_version):

@@ -3,7 +3,7 @@ import json
 import os
 import time
 
-from . import config, manager, paths, state, subscription, sysproxy
+from . import config, manager, paths, profiles, state, subscription, sysproxy
 from .util import atomic_write, read_text, run, tail
 
 VALID_MODES = ("socks", "system", "tun")
@@ -40,6 +40,24 @@ def _mode(st):
     return state.primary_mode(_layers(st))
 
 
+def _load():
+    """Load state and run the profile migration once, with an on-disk backup."""
+    st = state.load()
+    if not profiles.needs_migration(st):
+        return st
+    with state.locked():
+        st = state.load()
+        if not profiles.needs_migration(st):
+            return st
+        if state.disk_version() < 2:
+            # Persist the capture migration first so the upgrade to v3 leaves a
+            # state.json.v2.bak backup of the intermediate schema.
+            state.save(st)
+        if profiles.migrate(st):
+            state.save(st)
+    return st
+
+
 def _capture_active(st, configs=None):
     port = _port(st)
     result = {"socks": False, "system": False, "tun": False}
@@ -65,22 +83,28 @@ def _capture_active(st, configs=None):
     return result
 
 
-def _sub_public(st):
-    sub = st.get("subscription")
-    if not sub:
+def _sub_public(profile):
+    if not profile or profile.get("kind") != "subscription":
         return None
     return {
-        "provider": sub.get("provider") or "VPN",
-        "format": sub.get("format") or "",
-        "interval_hours": sub.get("interval_hours") or 6,
-        "userinfo": sub.get("userinfo") or {},
-        "node_count": sub.get("node_count") or 0,
-        "updated_at": sub.get("updated_at") or 0,
-        "sha256": sub.get("sha256") or "",
+        "provider": profile.get("provider") or "VPN",
+        "format": profile.get("format") or "clash",
+        "interval_hours": profile.get("interval_hours") or 6,
+        "userinfo": profile.get("userinfo") or {},
+        "node_count": profile.get("node_count") or 0,
+        "updated_at": profile.get("updated_at") or 0,
+        "sha256": profile.get("sha256") or "",
     }
 
 
-def _source():
+def _source(st):
+    profile = profiles.active(st)
+    if profile:
+        text = profiles.source(st, profile)
+        if text:
+            return text
+        if profile.get("kind") == "manual":
+            return ""
     try:
         return read_text(paths.source_file())
     except OSError:
@@ -101,7 +125,7 @@ def _clean_label(name):
     return str(name or "").strip()
 
 
-def _node_rows(st, names, delays, selected, selected_kind, auto_now=""):
+def _node_rows(names, delays, selected, selected_kind, auto_now="", manual=False):
     rows = [
         {
             "name": "AUTO",
@@ -120,7 +144,7 @@ def _node_rows(st, names, delays, selected, selected_kind, auto_now=""):
                 "name": name,
                 "label": _clean_label(name),
                 "kind": "node",
-                "section": _node_section(name),
+                "section": "manual" if manual else _node_section(name),
                 "delay": int(delays.get(name, 0) or 0),
                 "current": selected_kind == "node" and selected == name,
             }
@@ -136,6 +160,7 @@ def _select_existing(st, api_obj):
     manager.select_node(wanted)
     _settings(st)["last_node"] = wanted
     _runtime(st)["selected"] = wanted
+    profiles.set_last_node(st, wanted)
     return wanted
 
 
@@ -273,25 +298,38 @@ def _reapply_runtime(st):
     _apply_capture(st, _layers(st))
 
 
+def _ensure_config(source):
+    secret = state.secret()
+    socket_path = paths.socket_file()
+    binary = manager.mihomo_bin()
+    expected = config.build(source, secret, socket_path)
+    try:
+        current = read_text(paths.config_file())
+    except OSError:
+        current = ""
+    if current == expected:
+        return False
+    if binary:
+        config.commit(source, secret, socket_path, binary)
+    else:
+        config.write(source, secret, socket_path)
+    return True
+
+
 def _ensure_ready(st):
-    sub = st.get("subscription")
-    if not sub or not sub.get("url"):
-        raise CommandFailure("no subscription configured")
-    source = _source()
+    profile = profiles.active(st)
+    if not profile:
+        raise CommandFailure("no profiles configured")
+    profiles.ensure_cache(st, profile)
+    source = profiles.source(st, profile)
     if not source:
-        raise CommandFailure("subscription cache is missing; refresh the subscription")
-    if not paths.config_file().exists():
-        config.commit(source, state.secret(), paths.socket_file(), manager.mihomo_bin())
+        raise CommandFailure("profile cache is missing; refresh the profile")
     binary = manager.mihomo_bin()
     if not binary:
         raise CommandFailure("mihomo is not installed")
+    _ensure_config(source)
     manager_state = manager.ensure_running()
     _runtime(st)["manager"] = manager_state
-
-
-def _finish_error(message):
-    state.set_error(message)
-    return {"ok": False, "error": str(message)}
 
 
 def _clear(st):
@@ -299,12 +337,95 @@ def _clear(st):
     st["meta"]["last_error_at"] = 0
 
 
+def _snapshot_config():
+    try:
+        return read_text(paths.config_file())
+    except OSError:
+        return None
+
+
+def _restore_config(text):
+    try:
+        if text is None:
+            for path in (paths.config_file(), paths.check_file()):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+        else:
+            atomic_write(paths.config_file(), text, 0o600)
+    except Exception:
+        pass
+
+
+def _commit_source(source):
+    secret = state.secret()
+    socket_path = paths.socket_file()
+    binary = manager.mihomo_bin()
+    if source:
+        if binary:
+            config.commit(source, secret, socket_path, binary)
+        else:
+            config.write(source, secret, socket_path)
+    else:
+        if binary:
+            config.commit_idle(secret, socket_path, binary)
+        else:
+            config.write_idle(secret, socket_path)
+
+
+def _activate(st, profile):
+    """Persist ``profile`` as active and render its config.
+
+    Returns (previous_state, previous_config) so the caller can roll the whole
+    transaction back when the reload fails.
+    """
+    previous_state = copy.deepcopy(st)
+    previous_config = _snapshot_config()
+    st["active_profile"] = profile["id"] if profile else ""
+    if profile:
+        wanted = str(profile.get("last_node") or "AUTO")
+        _settings(st)["last_node"] = wanted
+        _runtime(st)["selected"] = wanted
+        profiles.ensure_cache(st, profile)
+    source = profiles.source(st, profile) if profile else ""
+    state.save(st)
+    try:
+        _commit_source(source)
+    except Exception:
+        state.save(previous_state)
+        _restore_config(previous_config)
+        raise
+    return previous_state, previous_config
+
+
+def _commit_and_reload(st, previous_state, previous_config):
+    if not manager.controller_up():
+        return
+    try:
+        manager.reload_config()
+        _reapply_runtime(st)
+        state.save(st)
+    except Exception:
+        state.save(previous_state)
+        _restore_config(previous_config)
+        try:
+            if manager.controller_up():
+                manager.reload_config()
+        except Exception:
+            pass
+        raise
+
+
 def _status(st=None):
-    st = st or state.load()
+    st = st or _load()
     settings = _settings(st)
     runtime = _runtime(st)
     port = _port(st)
     desired = _layers(st)
+    active_profile = profiles.active(st)
+    active_public = profiles.public(active_profile)
+    manual = bool(active_profile and active_profile.get("kind") == "manual")
     api_up = manager.controller_up()
     configs = {}
     delays = {}
@@ -327,7 +448,7 @@ def _status(st=None):
         except Exception:
             api_up = False
     if not names:
-        source = _source()
+        source = _source(st)
         if source:
             names = [name for name in config.proxy_names(source) if name != "AUTO"]
     try:
@@ -340,8 +461,7 @@ def _status(st=None):
         sys_state = sysproxy.state(port)
     except Exception:
         sys_state = {"mode": "", "host": "", "port": 0, "active": False}
-    sub = _sub_public(st)
-    rows = _node_rows(st, names, delays, selected, selected_kind, auto_now)
+    rows = _node_rows(names, delays, selected, selected_kind, auto_now, manual)
     caps = manager.cap_effective() if api_up else False
     return {
         "ok": True,
@@ -373,7 +493,9 @@ def _status(st=None):
             "exit_ip": st.get("meta", {}).get("exit_ip", ""),
             "system_proxy": sys_state,
         },
-        "subscription": sub,
+        "profile": active_public,
+        "profiles": profiles.listings(st),
+        "subscription": _sub_public(active_profile),
         "nodes": rows,
         "settings": {
             "port": port,
@@ -389,11 +511,11 @@ def _status(st=None):
 
 
 def status():
-    return _status()
+    return _status(_load())
 
 
 def connect(mode=None):
-    st = state.load()
+    st = _load()
     if mode is not None and mode not in VALID_MODES:
         raise CommandFailure("unknown capture mode")
     layers = state.layers_from_mode(mode) if mode else _layers(st)
@@ -414,7 +536,6 @@ def connect(mode=None):
         raise
     _runtime(st)["enabled"] = True
     _runtime(st)["manager"] = "systemd" if manager.unit_active() else "process"
-    _settings(st)["last_node"] = _runtime(st).get("selected") or "AUTO"
     st["meta"]["exit_ip"] = ""
     st["meta"]["exit_ip_at"] = 0
     _clear(st)
@@ -423,7 +544,7 @@ def connect(mode=None):
 
 
 def disconnect():
-    st = state.load()
+    st = _load()
     _teardown(st)
     _runtime(st)["enabled"] = False
     st["meta"]["exit_ip"] = ""
@@ -437,7 +558,7 @@ def set_capture(value):
     layers = state.normalize_layers(value)
     if not any(layers.values()):
         raise CommandFailure("at least one capture layer must stay enabled")
-    st = state.load()
+    st = _load()
     if layers["system"] and not layers["socks"]:
         layers["socks"] = True
     if _runtime(st).get("enabled") and manager.controller_up():
@@ -458,7 +579,7 @@ def toggle_capture(layer):
     layer = str(layer or "").strip()
     if layer not in CAPTURE_KEYS:
         raise CommandFailure("unknown capture layer")
-    st = state.load()
+    st = _load()
     layers = state.normalize_layers(_layers(st))
     if layer == "socks" and layers.get("system"):
         raise CommandFailure("the system proxy needs SOCKS5; turn the system proxy off first")
@@ -481,7 +602,7 @@ def select(name):
     name = str(name or "").strip()
     if not name:
         raise CommandFailure("empty node name")
-    st = state.load()
+    st = _load()
     if manager.controller_up():
         names = manager.node_names()
         if name != "AUTO" and name not in names:
@@ -489,6 +610,7 @@ def select(name):
         manager.select_node(name)
         _runtime(st)["selected"] = name
     _settings(st)["last_node"] = name
+    profiles.set_last_node(st, name)
     _clear(st)
     state.save(st)
     return _status(st)
@@ -512,92 +634,285 @@ def test_all():
     return result
 
 
-def _apply_subscription(st, body, headers, url):
-    meta = subscription.metadata(headers, body)
-    if meta["format"] != "clash":
-        raise CommandFailure("unsupported subscription format: %s" % meta["format"])
-    binary = manager.mihomo_bin()
-    if binary:
-        config.commit(body, state.secret(), paths.socket_file(), binary)
-    else:
-        config.write(body, state.secret(), paths.socket_file())
-    subscription.store(body)
-    st["subscription"] = {
-        "url": url,
-        "provider": meta["provider"],
-        "format": meta["format"],
-        "interval_hours": meta["interval_hours"],
-        "userinfo": meta["userinfo"],
-        "node_count": meta["node_count"],
-        "sha256": meta["sha256"],
-        "updated_at": meta["fetched_at"],
+# ---------------------------------------------------------------- profiles
+
+
+def profile_list():
+    st = _load()
+    return {
+        "ok": True,
+        "profiles": profiles.listings(st),
+        "active_profile": st.get("active_profile") or "",
     }
-    _settings(st).setdefault("last_node", "AUTO")
-    return st
 
 
-def subscription_set(url, stdin_url=False):
+def profile_add_subscription(url):
     url = str(url or "").strip()
     if not url:
         raise CommandFailure("empty subscription url")
-    body, headers, final_url = subscription.fetch(url)
-    st = state.load()
-    _apply_subscription(st, body, headers, url)
-    _clear(st)
+    body, headers, _final_url = subscription.fetch(url)
+    meta = subscription.metadata(headers, body)
+    if meta["format"] != "clash":
+        raise CommandFailure("unsupported subscription format: %s" % meta["format"])
+    st = _load()
+    before_state = copy.deepcopy(st)
+    before_config = _snapshot_config()
+    profile = profiles.upsert_subscription(st, url, body, headers, meta)
+    try:
+        previous_state, previous_config = _activate(st, profile)
+        _clear(st)
+        if manager.controller_up():
+            _commit_and_reload(st, previous_state, previous_config)
+        else:
+            state.save(st)
+    except Exception:
+        state.save(before_state)
+        _restore_config(before_config)
+        raise
+    return _status(st)
+
+
+def profile_use(profile_id):
+    st = _load()
+    profile = profiles.find(st, profile_id)
+    if not profile:
+        raise CommandFailure("unknown profile")
+    source = profiles.source(st, profile)
+    if not source:
+        raise CommandFailure("profile has no servers")
+    before_state = copy.deepcopy(st)
+    before_config = _snapshot_config()
+    try:
+        previous_state, previous_config = _activate(st, profile)
+        _clear(st)
+        if manager.controller_up():
+            _commit_and_reload(st, previous_state, previous_config)
+        else:
+            state.save(st)
+    except Exception:
+        state.save(before_state)
+        _restore_config(before_config)
+        raise
+    return _status(st)
+
+
+def profile_remove(profile_id):
+    st = _load()
+    profile = profiles.find(st, profile_id)
+    if not profile:
+        raise CommandFailure("unknown profile")
+    cache_id = profile["id"]
+    before_state = copy.deepcopy(st)
+    before_config = _snapshot_config()
+    remaining = [item for item in st.get("profiles", []) if item.get("id") != profile_id]
+    try:
+        if not remaining:
+            _runtime(st)["enabled"] = False
+            _teardown(st)
+            profiles.drop(st, profile_id)
+            previous_state, previous_config = _activate(st, None)
+        else:
+            profiles.drop(st, profile_id)
+            previous_state, previous_config = _activate(st, profiles.active(st))
+        _clear(st)
+        if manager.controller_up():
+            _commit_and_reload(st, previous_state, previous_config)
+        else:
+            state.save(st)
+    except Exception:
+        state.save(before_state)
+        _restore_config(before_config)
+        try:
+            if manager.controller_up():
+                manager.reload_config()
+        except Exception:
+            pass
+        raise
+    profiles.remove_cache(cache_id)
+    return _status(st)
+
+
+def profile_refresh(profile_id=None):
+    st = _load()
+    profile = profiles.find(st, profile_id) if profile_id else profiles.active(st)
+    if not profile:
+        raise CommandFailure("unknown profile")
+    if profile.get("kind") != "subscription":
+        raise CommandFailure("only subscriptions can be refreshed")
+    body, headers, _final_url = subscription.fetch(profile["url"])
+    meta = subscription.metadata(headers, body)
+    if meta["format"] != "clash":
+        raise CommandFailure("unsupported subscription format: %s" % meta["format"])
+    before_state = copy.deepcopy(st)
+    before_config = _snapshot_config()
+    active_id = st.get("active_profile") or ""
+    updated = profiles.upsert_subscription(st, profile["url"], body, headers, meta)
+    try:
+        if updated["id"] == active_id:
+            previous_state, previous_config = _activate(st, updated)
+            _clear(st)
+            if manager.controller_up():
+                _commit_and_reload(st, previous_state, previous_config)
+            else:
+                state.save(st)
+        else:
+            _clear(st)
+            state.save(st)
+    except Exception:
+        state.save(before_state)
+        _restore_config(before_config)
+        raise
+    result = _status(st)
+    result["refreshed"] = updated["id"]
+    return result
+
+
+def profile_refresh_all():
+    st = _load()
+    subs = [profile for profile in st.get("profiles", []) if profile.get("kind") == "subscription"]
+    if not subs:
+        raise CommandFailure("no subscriptions configured")
+    before_state = copy.deepcopy(st)
+    before_config = _snapshot_config()
+    updated = []
+    failed = []
+    for profile in subs:
+        try:
+            body, headers, _final_url = subscription.fetch(profile["url"])
+            meta = subscription.metadata(headers, body)
+            if meta["format"] != "clash":
+                raise CommandFailure("unsupported subscription format: %s" % meta["format"])
+        except Exception as exc:
+            failed.append({"id": profile["id"], "error": str(exc)})
+            continue
+        profiles.upsert_subscription(st, profile["url"], body, headers, meta)
+        updated.append(profile["id"])
+    active_id = st.get("active_profile") or ""
     state.save(st)
-    if manager.controller_up():
+    if updated and active_id in updated and manager.controller_up():
         try:
             manager.reload_config()
             _reapply_runtime(st)
             state.save(st)
         except Exception as exc:
-            state.set_error("config reload failed: %s" % exc)
-            raise
-    return _status(st)
+            state.save(before_state)
+            _restore_config(before_config)
+            failed.append({"id": active_id, "error": str(exc)})
+    result = _status(st)
+    result["summary"] = {"updated": updated, "failed": failed}
+    return result
+
+
+def profile_add_links(text):
+    if not str(text or "").strip():
+        raise CommandFailure("empty vless link")
+    st = _load()
+    before_state = copy.deepcopy(st)
+    before_config = _snapshot_config()
+    outcome = profiles.add_links(st, text)
+    if outcome["added"] == 0:
+        message = "; ".join(outcome["errors"]) or "no valid vless links"
+        raise CommandFailure(message[:400])
+    try:
+        previous_state, previous_config = _activate(st, outcome["profile"])
+        _clear(st)
+        if manager.controller_up():
+            _commit_and_reload(st, previous_state, previous_config)
+        else:
+            state.save(st)
+    except Exception:
+        state.save(before_state)
+        _restore_config(before_config)
+        raise
+    result = _status(st)
+    result["summary"] = {"added": outcome["added"], "errors": outcome["errors"]}
+    return result
+
+
+def profile_remove_node(profile_id, node):
+    st = _load()
+    profile = profiles.find(st, profile_id)
+    if not profile:
+        raise CommandFailure("unknown profile")
+    if profile.get("kind") != "manual":
+        raise CommandFailure("not a manual profile")
+    was_active = (st.get("active_profile") or "") == profile_id
+    before_state = copy.deepcopy(st)
+    before_config = _snapshot_config()
+    try:
+        outcome = profiles.remove_node(st, profile_id, node)
+        if outcome["dropped"]:
+            if not st.get("profiles"):
+                _runtime(st)["enabled"] = False
+                _teardown(st)
+            previous_state, previous_config = _activate(st, profiles.active(st))
+            _clear(st)
+            if manager.controller_up():
+                _commit_and_reload(st, previous_state, previous_config)
+            else:
+                state.save(st)
+        elif was_active:
+            target = profiles.find(st, profile_id)
+            profiles.ensure_cache(st, target)
+            previous_state, previous_config = _activate(st, target)
+            _clear(st)
+            if manager.controller_up():
+                _commit_and_reload(st, previous_state, previous_config)
+            else:
+                state.save(st)
+        else:
+            profiles.ensure_cache(st, profiles.find(st, profile_id) or profile)
+            _clear(st)
+            state.save(st)
+    except Exception:
+        state.save(before_state)
+        _restore_config(before_config)
+        raise
+    result = _status(st)
+    result["summary"] = {"removed": True}
+    return result
+
+
+# ------------------------------------------------- subscription aliases
+
+
+def subscription_set(url, stdin_url=False):
+    return profile_add_subscription(url)
 
 
 def subscription_refresh():
-    st = state.load()
-    sub = st.get("subscription")
-    if not sub or not sub.get("url"):
+    st = _load()
+    active = profiles.active(st)
+    if active and active.get("kind") == "subscription":
+        return profile_refresh(active["id"])
+    subs = [profile for profile in st.get("profiles", []) if profile.get("kind") == "subscription"]
+    if not subs:
         raise CommandFailure("no subscription configured")
-    body, headers, _ = subscription.fetch(sub["url"])
-    _apply_subscription(st, body, headers, sub["url"])
-    _clear(st)
-    state.save(st)
-    if manager.controller_up():
-        manager.reload_config()
-        _reapply_runtime(st)
-        state.save(st)
-    return _status(st)
+    return profile_refresh(subs[0]["id"])
 
 
 def subscription_remove():
-    st = state.load()
-    try:
-        disconnect()
-    except Exception:
-        pass
-    st = state.load()
-    st["subscription"] = None
-    _runtime(st)["enabled"] = False
-    _clear(st)
-    state.save(st)
-    for path in (paths.source_file(), paths.config_file(), paths.check_file()):
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
-    return _status(st)
+    st = _load()
+    active = profiles.active(st)
+    if active and active.get("kind") == "subscription":
+        return profile_remove(active["id"])
+    subs = [profile for profile in st.get("profiles", []) if profile.get("kind") == "subscription"]
+    if not subs:
+        raise CommandFailure("no subscription configured")
+    return profile_remove(subs[0]["id"])
 
 
 def subscription_show():
-    st = state.load()
-    return {"ok": True, "subscription": _sub_public(st)}
+    st = _load()
+    active = profiles.active(st)
+    if not active or active.get("kind") != "subscription":
+        subs = [profile for profile in st.get("profiles", []) if profile.get("kind") == "subscription"]
+        active = subs[0] if subs else None
+    return {"ok": True, "subscription": _sub_public(active)}
 
 
 def exit_ip():
-    st = state.load()
+    st = _load()
     if not _runtime(st).get("enabled") or not manager.controller_up():
         raise CommandFailure("not connected")
     layers = state.normalize_layers(_runtime(st).get("layers"), _layers(st))
@@ -611,7 +926,7 @@ def exit_ip():
 
 
 def reconcile():
-    st = state.load()
+    st = _load()
     if not _runtime(st).get("enabled"):
         _teardown(st)
         state.save(st)
@@ -625,18 +940,25 @@ def reconcile():
         _teardown(st)
         _runtime(st)["enabled"] = False
         _clear(st)
+        if not st.get("profiles"):
+            try:
+                _commit_source("")
+                if manager.controller_up():
+                    manager.reload_config()
+            except Exception:
+                pass
         state.save(st)
         state.set_error(str(exc))
-    return _status()
+    return _status(st)
 
 
 def settings_get():
-    st = state.load()
+    st = _load()
     return {"ok": True, "settings": _status(st)["settings"]}
 
 
 def settings_set(key, value):
-    st = state.load()
+    st = _load()
     if key == "port":
         port = int(value)
         if port < 1024 or port > 65535:
@@ -670,33 +992,22 @@ def prepare():
     paths.ensure_dirs()
     secret = state.secret()
     if not paths.config_file().exists():
-        text = (
-            "# Generated by omahomo. Idle config before the first profile.\n"
-            "mixed-port: 0\n"
-            "port: 0\n"
-            "socks-port: 0\n"
-            "allow-lan: false\n"
-            "bind-address: 127.0.0.1\n"
-            "mode: rule\n"
-            "log-level: warning\n"
-            'external-controller-unix: %s\n'
-            'secret: %s\n'
-        ) % (json.dumps(str(paths.socket_file())), json.dumps(secret))
-        atomic_write(paths.config_file(), text, 0o600)
+        config.write_idle(secret, paths.socket_file())
     return {"ok": True, "config": str(paths.config_file()), "socket": str(paths.socket_file())}
 
 
 def doctor():
     result = manager.doctor()
-    st = state.load()
+    st = _load()
     checks = result.get("checks", [])
     desired = _layers(st)
     active = _capture_active(st)
+    active_profile = profiles.active(st)
     checks.append(
         {
-            "id": "subscription",
-            "ok": bool(st.get("subscription")),
-            "detail": (_sub_public(st) or {}).get("provider", "none"),
+            "id": "profile",
+            "ok": bool(active_profile),
+            "detail": profiles.public(active_profile)["name"] if active_profile else "none",
         }
     )
     checks.append(
@@ -706,7 +1017,13 @@ def doctor():
             "detail": "%s (active: %s)" % (state.capture_summary(desired), state.capture_summary(active)),
         }
     )
-    checks.append({"id": "listener", "ok": bool(active["socks"]), "detail": "127.0.0.1:%d" % _port(st) if active["socks"] else "closed"})
+    checks.append(
+        {
+            "id": "listener",
+            "ok": bool(active["socks"]),
+            "detail": "127.0.0.1:%d" % _port(st) if active["socks"] else "closed",
+        }
+    )
     if paths.check_file().exists():
         ok, output = config.validate(manager.mihomo_bin(), paths.check_file())
         checks.append({"id": "config_valid", "ok": ok, "detail": tail(output, lines=4) if not ok else "ok"})

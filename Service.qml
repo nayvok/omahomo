@@ -21,6 +21,8 @@ Item {
   property var core: ({})
   property var connection: ({})
   property var subscription: null
+  property var profile: null
+  property var profiles: []
   property string exitIp: ""
   property var nodes: []
   property var settingsState: ({})
@@ -61,25 +63,28 @@ Item {
   readonly property string selected: String(connection.selected || settingsState.last_node || "AUTO")
   readonly property string selectedKind: String(connection.selected_kind || "auto")
   readonly property string autoNow: String(connection.auto_now || "")
-  readonly property string provider: subscription ? String(subscription.provider || "VPN") : ""
+  readonly property string provider: profile ? String(profile.provider || profile.name || "VPN") : ""
+  readonly property bool hasProfiles: profiles.length > 0
+  readonly property string profileId: profile ? String(profile.id || "") : ""
+  readonly property string profileName: profile ? String(profile.name || profile.provider || "") : ""
   readonly property string errorText: localizedError(lastError)
-  readonly property int nodeCount: subscription ? intValue(subscription.node_count, nodes.length) : nodes.length
+  readonly property int nodeCount: profile ? intValue(profile.node_count, nodes.length) : nodes.length
   readonly property string statusTitle: {
     if (!statusReady) return root.t("vpn.checking")
+    if (!installed) return root.t("vpn.coreMissing")
     if (lastError !== "") return root.t("vpn.error")
     if (busy) return root.t("vpn.working")
-    if (!installed) return root.t("vpn.coreMissing")
-    if (!subscription) return root.t("vpn.noSubscription")
+    if (!profile) return root.t("vpn.noProfiles", "No profiles")
     if (connected) return selectedKind === "auto" && autoNow !== "" ? autoNow : (selected === "AUTO" ? root.t("vpn.auto") : selected)
     return root.t("vpn.disconnected")
   }
   readonly property string tooltip: {
     if (!statusReady) return root.t("vpn.checking")
+    if (!installed) return root.t("vpn.coreMissing")
     if (lastError !== "") return root.t("vpn.errorTooltip") + ": " + errorText
     if (busy) return root.t("vpn.working")
-    if (!installed) return root.t("vpn.coreMissing")
-    if (!subscription) return root.t("vpn.noSubscription")
-    if (!connected) return root.t("vpn.disconnected") + " · " + provider
+    if (!profile) return root.t("vpn.noProfiles", "No profiles")
+    if (!connected) return root.t("vpn.disconnected") + " · " + profileName
     var node = selectedKind === "auto" && autoNow !== "" ? root.t("vpn.auto") + " (" + autoNow + ")" : selected
     return node + " · " + captureLabel(capture)
   }
@@ -177,7 +182,9 @@ Item {
       reconcileScheduled = true
       reconcileTimer.restart()
     }
-    subscription = data.subscription && typeof data.subscription === "object" ? data.subscription : null
+    if (data.subscription !== undefined) subscription = data.subscription && typeof data.subscription === "object" ? data.subscription : null
+    if (data.profile !== undefined) profile = data.profile && typeof data.profile === "object" ? data.profile : null
+    if (Array.isArray(data.profiles)) profiles = data.profiles
     nodes = Array.isArray(data.nodes) ? data.nodes : []
     settingsState = data.settings && typeof data.settings === "object" ? data.settings : ({})
     lastError = String(data.error || "").slice(0, 400)
@@ -219,10 +226,10 @@ Item {
   }
 
   function maybeRefreshSubscription() {
-    if (!subscription || busy) return
-    var updated = intValue(subscription.updated_at, 0)
-    var hours = Math.max(1, intValue(subscription.interval_hours, 6))
-    if (updated > 0 && (Date.now() / 1000 - updated) >= hours * 3600) refreshSubscription()
+    if (!profile || profile.kind !== "subscription" || busy) return
+    var updated = intValue(profile.updated_at, 0)
+    var hours = Math.max(1, intValue(profile.interval_hours, 6))
+    if (updated > 0 && (Date.now() / 1000 - updated) >= hours * 3600) refreshProfile(profile.id)
   }
 
   Timer {
@@ -284,7 +291,7 @@ Item {
     actionName = name || ""
     busy = true
     if (name === "test") testing = true
-    if (name === "subscription") subscribing = true
+    if (name === "subscription" || name === "profile") subscribing = true
     actionProcess.inputText = inputText || ""
     actionProcess.command = [helper].concat(args)
     actionProcess.running = true
@@ -334,7 +341,7 @@ Item {
   }
 
   function connect() {
-    if (busy || !installed || !subscription) return false
+    if (busy || !installed || !profile) return false
     return startAction(["connect"], "", "connect")
   }
 
@@ -386,14 +393,52 @@ Item {
   }
 
   function setSubscription(url) {
+    return addSubscription(url)
+  }
+
+  function addSubscription(url) {
     var value = String(url || "").trim()
     if (value === "" || busy || subscribing) return false
-    return startAction(["subscription", "set", "--stdin"], value + "\n", "subscription")
+    return startAction(["profile", "add-url", "--stdin"], value + "\n", "profile")
+  }
+
+  function addVless(text) {
+    var value = String(text || "").trim()
+    if (value === "" || busy || subscribing) return false
+    return startAction(["profile", "add-link", "--stdin"], value + "\n", "profile")
+  }
+
+  function setActiveProfile(id) {
+    var value = String(id || "")
+    if (value === "" || busy) return false
+    return startAction(["profile", "use", value], "", "profile")
+  }
+
+  function removeProfile(id) {
+    var value = String(id || "")
+    if (value === "" || busy) return false
+    return startAction(["profile", "remove", value], "", "profile")
+  }
+
+  function refreshProfile(id) {
+    var value = String(id || "")
+    if (value === "" || busy) return false
+    return startAction(["profile", "refresh", value], "", "profile")
+  }
+
+  function refreshAllProfiles() {
+    if (busy || profiles.length === 0) return false
+    return startAction(["profile", "refresh-all"], "", "profile")
+  }
+
+  function removeManualNode(profileId, node) {
+    if (busy || String(profileId || "") === "" || String(node || "") === "") return false
+    return startAction(["profile", "remove-node", String(profileId), String(node)], "", "profile")
   }
 
   function refreshSubscription() {
-    if (busy || !subscription) return false
-    return startAction(["subscription", "refresh"], "", "subscription")
+    if (busy || !profile) return false
+    return refreshProfile(profile.id)
   }
 
   function setSetting(key, value) {
@@ -402,8 +447,8 @@ Item {
   }
 
   function removeSubscription() {
-    if (busy) return false
-    return startAction(["subscription", "remove"], "", "subscription")
+    if (busy || !profile || profile.kind !== "subscription") return false
+    return removeProfile(profile.id)
   }
 
   function dismissError() {

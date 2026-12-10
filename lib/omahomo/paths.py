@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 
 APP = "omarchy-vpn"
@@ -59,6 +60,20 @@ def log_file() -> Path:
     return state_root() / "mihomo.log"
 
 
+def profiles_dir() -> Path:
+    return cache_root() / "profiles"
+
+
+PROFILE_ID = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+
+
+def profile_file(profile_id) -> Path:
+    value = str(profile_id or "")
+    if not PROFILE_ID.match(value):
+        raise ValueError("invalid profile id")
+    return profiles_dir() / (value + ".yaml")
+
+
 def source_file() -> Path:
     return cache_root() / "subscription.yaml"
 
@@ -68,7 +83,7 @@ def delays_file() -> Path:
 
 
 def ensure_dirs() -> None:
-    for path in (config_root(), runtime_dir(), state_root(), cache_root()):
+    for path in (config_root(), runtime_dir(), state_root(), cache_root(), profiles_dir()):
         path.mkdir(parents=True, exist_ok=True)
         try:
             path.chmod(0o700)
