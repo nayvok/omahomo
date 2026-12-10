@@ -1,92 +1,128 @@
-# Omarchy VPN
+# Omahomo
 
 A native VPN control panel for the Omarchy bar, powered by
-[mihomo](https://github.com/MetaCubeX/mihomo). It manages a VLESS/Reality
-subscription, switches servers without restarting the core, and offers three
-capture modes:
+[mihomo](https://github.com/MetaCubeX/mihomo). It runs independent capture
+layers (SOCKS5, system proxy and TUN in any combination), keeps several
+profiles — subscriptions and single VLESS links — with exactly one active, and
+can bring the connection up when you log in.
 
-| Mode | What it does |
-| --- | --- |
-| **SOCKS5** | Opens a local mixed SOCKS5 + HTTP port. Apps that point at it (ZeroOmega, curl) use the tunnel; nothing else is redirected. |
-| **System proxy** | The same local port plus the desktop proxy (`gsettings`) and proxy environment for newly started apps. Apps that ignore desktop proxy settings keep going direct. |
-| **TUN** | A transparent `Meta` tunnel for every app on the machine. Needs a one-time system service setup with `CAP_NET_ADMIN`. |
+The plugin id is `io.github.nayvok.omahomo`. The bar widget is called **VPN**
+and lives in the right section of the bar.
 
-The bar icon is a custom shield/bolt mark: dim outline when off, accent bolt and
-dot when connected, a pulsing bolt while connecting, and an urgent dot on
-errors.
+## What it does
+
+- **Independent capture layers.** SOCKS5, the desktop system proxy and a
+  transparent TUN interface can be enabled together; the choice is saved and
+  re-applied on every start.
+- **Profiles.** Any number of Clash/Mihomo subscriptions plus one “My servers”
+  profile that collects standalone `vless://` links. One profile is active and
+  decides the server list and the generated config.
+- **Server switching** without restarting the core; latency test for the whole
+  profile; search; automatic subscription refresh.
+- **Connect on login** with the last profile, capture layers and node.
+- **Honest status.** The panel polls every 2–3 seconds while open and merges
+  partial responses, so a latency test or a layer change never wipes the
+  profile or server list.
 
 ## Requirements
 
 - Omarchy with the Quickshell shell.
-- `mihomo` and a subscription that returns a Clash/Mihomo YAML profile
-  (base64/link subscriptions are detected and rejected with a clear message).
-  Install the core with:
+- `mihomo` installed. The plugin does not bundle it:
 
   ```bash
   omarchy pkg aur add mihomo-bin clash-geoip
   ```
 
-- `python3`, `curl`, `gsettings` and `systemctl` are part of a normal Omarchy
-  install.
+  The core is expected at `/usr/bin/mihomo` or `~/.local/bin/mihomo`; set
+  `OMAHOMO_MIHOMO=/path/to/mihomo` to override.
+- `python3`, `curl`, `gsettings` and `systemctl` (all part of a normal Omarchy
+  install).
+- TUN needs a one-time system service setup with `CAP_NET_ADMIN`; SOCKS5 and
+  the system proxy work without it.
 
 ## Install
 
-The plugin lives in `~/.config/omarchy/plugins/nayvok.vpn`. Validate and put it
-on the bar:
-
 ```bash
-omarchy plugin validate ~/.config/omarchy/plugins/nayvok.vpn
-omarchy bar put nayvok.vpn --before omarchy.network
+omarchy plugin add https://github.com/nayvok/omahomo --enable --yes
+# optional: place the widget between audio and network
+omarchy bar put io.github.nayvok.omahomo --before omarchy.network
 ```
 
-Then open the shield icon. The first-run flow is:
+Then open the shield icon. First-run flow:
 
-1. **Install core** if mihomo is missing.
-2. **Add subscription** — paste the HTTPS URL. It is sent to the helper over
-   stdin, stored with mode `0600`, and never placed in shell history or argv.
-3. **Set up TUN** if you want TUN. One `sudo` prompt installs
-   `omarchy-vpn.service`, a system service that runs mihomo as your user with
-   `CAP_NET_ADMIN`/`CAP_NET_RAW`. SOCKS5 and system proxy work without this.
-4. Point ZeroOmega at `127.0.0.1:7890` (or change the port in Settings).
+1. **Add a profile.** Paste a Clash/Mihomo subscription URL (settings → Add
+   profile) or one `vless://` link per line. Secrets are sent to the helper
+   over stdin and never appear in a process command line.
+2. **Connect** with the switch in the panel header. The first connect starts
+   the core; if `omarchy-vpn.service` exists it is used, otherwise a
+   per-user mihomo process is started.
+3. **Set up TUN** if you want transparent capture. One `sudo` prompt installs
+   `omarchy-vpn.service` (runs as your user with `CAP_NET_ADMIN`/`CAP_NET_RAW`
+   and a polkit rule for passwordless restarts of that unit only).
+4. Point apps that do not use TUN or the desktop proxy at
+   `127.0.0.1:7890` (the port is configurable in Settings).
 
-The setup helper records the absolute `mihomo` path in
-`/etc/systemd/system/omarchy-vpn.service`. If you later move from a local
-binary to the packaged core (`/usr/bin/mihomo`), rerun **Set up TUN** so the
-unit points at the new path.
+## Capture layers
 
-Disabling the widget hides the panel but leaves the connection and the service
-running. Use the power switch to disconnect, or `sudo systemctl stop
-omarchy-vpn.service` to stop the core.
+| Layer | What it does |
+| --- | --- |
+| **SOCKS5** | Opens a mixed SOCKS5 + HTTP listener on `127.0.0.1:<port>`. Apps pointed at it use the tunnel. |
+| **System proxy** | The same listener plus the desktop proxy (`gsettings`) and proxy environment for newly started apps. Implies SOCKS5. |
+| **TUN** | A transparent `Meta` interface for every app. Needs the system service. |
 
-The subscription list is collapsed by default. Click the current server row to
-expand a searchable, scrollable list grouped into **Auto**, **Countries**,
-**Whitelists** and **Service**.
+Combinations are allowed and saved: SOCKS5 + TUN is the usual “local apps plus
+everything else” setup; all three work too. At least one layer stays on, SOCKS5
+cannot be switched off while the system proxy is on, and TUN is applied last so
+a failed TUN setup does not tear down the listener. A failed change rolls the
+stack back to the previous layers and the reason is shown in the panel for a
+few seconds. The system proxy is intentionally redundant with TUN; the panel
+mentions it instead of forbidding it.
 
-## Routing
+## Profiles
 
-The subscription's proxies are preserved, but its `rules` are replaced with the
-RoscomVPN DEFAULT policy: RU/BY and private destinations direct, ads and
-Windows telemetry blocked, YouTube/Telegram/GitHub through the VPN, games
-direct, everything else through the selected proxy. The rule data is maintained
-by the RoscomVPN routing project and fetched as mihomo MRS sets.
+**Subscriptions** must return a Clash/Mihomo YAML profile. Link lists and
+base64 payloads are rejected with a clear message. Each subscription remembers
+its own last node, update interval and traffic/expiry metadata.
 
-The subscription's own routing is not used in this version. For the GruVPN
-profile this is not a loss: its only rule is `MATCH`, so it has no split
-routing of its own.
+**My servers** collects standalone `vless://` links. Supported: Reality, TLS,
+WS, gRPC and H2 transports, `xtls-rprx-vision` flow. `quic`, `kcp`, HTTP header
+transport and malformed links are rejected per line; the valid lines are still
+added and the panel reports “added N, errors M”. Duplicate links are ignored,
+duplicate names get a ` 2`, ` 3` suffix, and names are limited to 64 characters.
+
+One profile is active. Switching profiles validates the generated config with
+`mihomo -t`, reloads the core, re-applies the capture layers and leaves the
+previous profile/state untouched if anything fails. Removing the active
+profile activates the next one, or disconnects and writes an idle config when
+none is left. “Refresh all” updates every subscription and reports partial
+failures.
+
+The active subscription is refreshed in the background when the panel is open
+and the profile is older than its `profile-update-interval`.
+
+## Connect on login
+
+Settings → Connection → **Connect on login**. On every session start the panel
+calls `omahomo autoconnect`: a non-blocking file lock makes concurrent bar
+instances idempotent, an already up connection is left alone, and the last
+profile, capture layers and node are used even if the VPN was off before
+logout. With the toggle off, the previous behaviour remains: the connection is
+restored only if it was on before logout.
 
 ## Keyboard
 
 | Key | Action |
 | --- | --- |
-| `j` / `k` | Move through header → modes → current server → list |
-| `h` / `l` | Move within the header or mode pills |
-| `Enter` | Toggle connection, pick a mode, expand the list, select a server |
+| `j` / `k` (or arrows) | Move through header → capture chips → current server → list |
+| `h` / `l` | Move within the header or between capture chips |
+| `Enter` | Toggle a chip, the power switch or the gear; expand the list; select a server |
 | `/` | Focus server search |
 | `r` | Refresh status |
-| `t` | Test all server latencies |
+| `t` | Test latency for every server |
 | `c` | Copy the exit IP |
 | `d` | Disconnect |
-| `s` / `a` | Open settings / add subscription |
+| `s` | Open settings |
+| `a` | Open settings with the subscription field focused |
 | `Esc` | Close the list, leave settings, or close the panel |
 | `Tab` | Move to the next bar panel |
 
@@ -94,28 +130,99 @@ Right-click the bar icon connects or disconnects. Middle-click tests latency.
 
 ## Files and security
 
-- `~/.config/omarchy-vpn/state.json` — subscription URL, settings, runtime
-  state; `0600`, directory `0700`.
-- `~/.config/omarchy-vpn/mihomo/config.yaml` — generated mihomo config; `0600`.
-- `~/.config/omarchy-vpn/mihomo/ctrl.sock` — controller socket; the directory is
-  `0700` and the socket is not exposed on TCP.
-- `/etc/systemd/system/omarchy-vpn.service` — system service, runs as your user
-  with network capabilities; config and cache stay in your home.
-- `/etc/polkit-1/rules.d/50-omarchy-vpn.rules` — allows your user to manage only
-  that unit without a password prompt.
+Service names and data paths are kept from the previous `nayvok.vpn` release so
+that a live connection keeps working across the upgrade:
 
-The helper never executes subscription content. It validates the generated
-config with `mihomo -t` before replacing the running one, writes atomically, and
-keeps the last good config if validation fails.
+- `~/.config/omarchy-vpn/state.json` — profiles (URLs, manual links), settings,
+  runtime state; `0600` in a `0700` directory. Schema version 3; upgrades from
+  version 1 create `state.json.v1.bak` / `state.json.v2.bak`.
+- `~/.cache/omarchy-vpn/profiles/<profile>.yaml` — one YAML source per profile,
+  `0600`; the legacy `subscription.yaml` is only read for migration.
+- `~/.config/omarchy-vpn/mihomo/config.yaml` — generated mihomo config, `0600`,
+  validated with `mihomo -t` before it replaces the running one.
+- `~/.config/omarchy-vpn/mihomo/ctrl.sock` — Unix controller socket; never
+  exposed on TCP.
+- `/etc/systemd/system/omarchy-vpn.service` — system service, runs as your user
+  with network capabilities.
+- `/etc/polkit-1/rules.d/50-omarchy-vpn.rules` — lets your user manage that
+  unit only, without a password prompt.
+
+URLs and UUIDs go to the helper over stdin; they are never placed in argv,
+shell history or logs. Subscription bodies are never executed. The generated
+config is written atomically and the last good config stays in place if
+validation fails.
+
+### Upgrading from the `nayvok.vpn` plugin id
+
+The service unit is written at install time and its `ExecStartPost` points at
+the plugin directory that ran `bin/setup-system`. If you upgrade from the old
+`nayvok.vpn` directory, rerun the setup once so the unit points at
+`~/.config/omarchy/plugins/io.github.nayvok.omahomo`:
+
+```bash
+~/.config/omarchy/plugins/io.github.nayvok.omahomo/bin/setup-system
+```
+
+Until then the release leaves a small compatibility shim in
+`~/.config/omarchy/plugins/nayvok.vpn/bin/wait-and-reconcile`; the shim has no
+manifest and is ignored by the plugin registry. The bar entry, plugin id and
+widget module name change to `io.github.nayvok.omahomo`.
+
+## Development
+
+The repository is the working copy; install it as a symlink:
+
+```bash
+omarchy plugin remove nayvok.vpn --yes   # when migrating from the old id
+ln -s ~/Projects/omahomo ~/.config/omarchy/plugins/io.github.nayvok.omahomo
+omarchy plugin enable io.github.nayvok.omahomo --after omarchy.audio
+```
+
+Quickshell's inotify watcher does not follow symlinks, so edits in
+`~/Projects/omahomo` are not picked up automatically. Use:
+
+```bash
+omarchy-shell shell reloadPlugins
+```
+
+If the widget still shows the old code (Quickshell keeps compiled QML types
+cached for a symlinked plugin), restart the shell instead:
+
+```bash
+omarchy restart shell
+```
+
+Validation and tests:
+
+```bash
+omarchy plugin validate ~/Projects/omahomo
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
+node tests/model.test.js
+omarchy agent look plugin ~/Projects/omahomo   # screenshot + QML errors
+```
+
+`qmllint` is not installed by Omarchy, so the QML checks are
+`omarchy plugin validate`, the `look plugin` run above and the shell journal:
+
+```bash
+journalctl --user -t omarchy-shell -f
+```
+
+The Python helper takes `status`, `connect`, `disconnect`, `capture show|set|toggle`,
+`profile list|use|remove|refresh|refresh-all|add-url|add-link|remove-node`,
+`autoconnect`, `doctor`, `logs` and more; run `bin/omahomo --help` for the full
+list. `bin/omarchy-vpnctl` is a compatibility shim for old scripts and unit
+files.
 
 ## Uninstall
 
 ```bash
-omarchy plugin remove nayvok.vpn --yes
+omarchy plugin remove io.github.nayvok.omahomo --yes
 sudo systemctl disable --now omarchy-vpn.service
 sudo rm -f /etc/systemd/system/omarchy-vpn.service
 sudo rm -f /etc/polkit-1/rules.d/50-omarchy-vpn.rules
-rm -rf ~/.config/omarchy-vpn ~/.cache/omarchy-vpn
+rm -rf ~/.config/omarchy-vpn ~/.cache/omarchy-vpn ~/.local/state/omarchy-vpn
+rm -rf ~/.config/omarchy/plugins/nayvok.vpn   # old-id shim, if present
 ```
 
 ## Credits
