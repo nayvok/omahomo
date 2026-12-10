@@ -937,6 +937,8 @@ def profile_remove_node(profile_id, node):
         state.save(before_state)
         _restore_config(before_config)
         raise
+    if outcome.get("dropped"):
+        profiles.remove_cache(profile_id)
     result = _status(st)
     result["summary"] = {"removed": True}
     return result

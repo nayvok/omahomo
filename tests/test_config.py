@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 
-from omahomo import config, subscription  # noqa: E402
+from omahomo import config, nodes, subscription  # noqa: E402
 
 
 SAMPLE = """\
@@ -86,6 +86,51 @@ class SubscriptionTests(unittest.TestCase):
         self.assertEqual(meta["format"], "clash")
         self.assertEqual(meta["userinfo"], {"upload": 1, "download": 2, "total": 3, "expire": 4})
         self.assertEqual(meta["node_count"], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+REALITY_LINK = (
+    "vless://11111111-1111-1111-1111-111111111111@reality.example:443"
+    "?type=tcp&security=reality&sni=reality.example&fp=firefox"
+    "&pbk=YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE&sid=abcd"
+    "&flow=xtls-rprx-vision#Reality"
+)
+
+
+class ProfileConfigTests(unittest.TestCase):
+    def test_build_from_proxies_renders_manual_node(self):
+        parsed = nodes.parse_link(REALITY_LINK)
+        block = nodes.proxies_block([{"proxy": parsed["proxy"]}])
+        text = config.build_from_proxies(block, "secret-token", "/tmp/ctrl.sock")
+        self.assertIn('name: "Reality"', text)
+        self.assertIn("reality-opts:", text)
+        self.assertIn("MATCH,PROXY", text)
+        self.assertIn("mixed-port: 0", text)
+
+    def test_build_from_proxies_rejects_empty_block(self):
+        with self.assertRaises(ValueError):
+            config.build_from_proxies("", "s", "/tmp/sock")
+        with self.assertRaises(ValueError):
+            config.build_from_proxies("proxies:\n", "s", "/tmp/sock")
+
+    def test_idle_config_has_no_proxy_dependency(self):
+        text = config.idle("secret-token", "/tmp/ctrl.sock")
+        self.assertIn("mixed-port: 0", text)
+        self.assertIn("rules:\n  - MATCH,DIRECT", text)
+        self.assertNotIn("proxy-groups", text)
+        self.assertNotIn("MATCH,PROXY", text)
+        self.assertIn('external-controller-unix: "/tmp/ctrl.sock"', text)
+
+    def test_check_copy_drops_controller_and_tun(self):
+        parsed = nodes.parse_link(REALITY_LINK)
+        block = nodes.proxies_block([{"proxy": parsed["proxy"]}])
+        text = config.build_check_from_proxies(block, "secret-token", "/tmp/ctrl.sock")
+        self.assertIn("tun:\n  enable: false", text)
+        self.assertNotIn("external-controller-unix", text)
+        self.assertNotIn("secret:", text)
 
 
 if __name__ == "__main__":

@@ -76,6 +76,8 @@ def normalize_layers(value, fallback=None):
     if result["system"]:
         result["socks"] = True
     if not any(result.values()) and fallback is not None:
+        if isinstance(fallback, str) and "," not in fallback:
+            return layers_from_mode(fallback)
         return normalize_layers(fallback)
     return result
 
@@ -116,6 +118,14 @@ def migrate(st, raw=None):
         st["version"] = 2
         changed = True
 
+    if version >= 2:
+        # The merge with DEFAULT_STATE fills an explicitly empty capture dict;
+        # take the raw values when the file has them so an empty set can still
+        # fall back to the legacy mode.
+        if "capture" in raw_settings:
+            settings["capture"] = copy.deepcopy(raw_settings.get("capture"))
+        if "layers" in raw_runtime:
+            runtime["layers"] = copy.deepcopy(raw_runtime.get("layers"))
     capture = normalize_layers(settings.get("capture"), settings.get("mode") or "socks")
     if capture != settings.get("capture"):
         settings["capture"] = capture
