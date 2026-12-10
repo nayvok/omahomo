@@ -29,6 +29,8 @@ Item {
   property string lastError: ""
   property int errorAt: 0
   property var doctorResult: null
+  property var lastSummary: null
+  property string lastSummaryAction: ""
 
   property bool busy: false
   property bool testing: false
@@ -361,6 +363,10 @@ Item {
       try { payload = JSON.parse(String(actionOut.text || "")) } catch (error) { payload = null }
       var applied = false
       if (payload && typeof payload === "object") {
+        if (payload.summary && typeof payload.summary === "object") {
+          root.lastSummary = payload.summary
+          root.lastSummaryAction = root.actionName
+        }
         if (payload.ok === false) {
           root.lastError = String(payload.error || root.t("vpn.actionFailed", "Action failed")).slice(0, 400)
         } else if (root.actionName === "doctor") {

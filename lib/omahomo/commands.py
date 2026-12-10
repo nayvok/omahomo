@@ -387,6 +387,8 @@ def _activate(st, profile):
         wanted = str(profile.get("last_node") or "AUTO")
         _settings(st)["last_node"] = wanted
         _runtime(st)["selected"] = wanted
+        st.setdefault("meta", {})["exit_ip"] = ""
+        st["meta"]["exit_ip_at"] = 0
         profiles.ensure_cache(st, profile)
     source = profiles.source(st, profile) if profile else ""
     state.save(st)
@@ -611,6 +613,8 @@ def select(name):
         _runtime(st)["selected"] = name
     _settings(st)["last_node"] = name
     profiles.set_last_node(st, name)
+    st.setdefault("meta", {})["exit_ip"] = ""
+    st["meta"]["exit_ip_at"] = 0
     _clear(st)
     state.save(st)
     return _status(st)

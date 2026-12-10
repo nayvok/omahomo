@@ -192,6 +192,10 @@ def public(profile):
             "node_count": len(profile.get("nodes") or []),
             "updated_at": profile.get("updated_at") or 0,
             "last_node": profile.get("last_node") or "AUTO",
+            "nodes": [
+                {"id": node.get("id") or "", "name": node.get("name") or ""}
+                for node in (profile.get("nodes") or [])
+            ],
         }
     return {
         "id": profile.get("id") or "",

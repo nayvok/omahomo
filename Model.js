@@ -6,8 +6,9 @@ function intValue(value, fallback) {
 function sectionOrder(section) {
   if (section === "auto") return 0
   if (section === "countries") return 1
-  if (section === "whitelist") return 2
-  return 3
+  if (section === "manual") return 2
+  if (section === "whitelist") return 3
+  return 4
 }
 
 function sortKey(label) {
@@ -44,6 +45,7 @@ function sectionLabel(section, tr) {
   var t = typeof tr === "function" ? tr : function(key, english) { return english }
   if (section === "auto") return t("vpn.sectionAuto", "Auto")
   if (section === "countries") return t("vpn.sectionCountries", "Countries")
+  if (section === "manual") return t("vpn.sectionManual", "Mine")
   if (section === "whitelist") return t("vpn.sectionWhitelist", "Whitelists")
   return t("vpn.sectionService", "Service")
 }
@@ -74,8 +76,11 @@ function formatBytes(value, fmt) {
   var f = typeof fmt === "function" ? fmt : function(v, d) { return d === undefined ? String(v) : Number(v).toFixed(d) }
   var number = Number(value)
   if (!isFinite(number) || number <= 0) return ""
+  if (number < 1024) return f(number, 0) + " B"
+  if (number < 1024 ** 2) return f(number / 1024, 1) + " KiB"
   if (number < 1024 ** 3) return f(number / (1024 ** 2), 1) + " MiB"
-  return f(number / (1024 ** 3), 1) + " GiB"
+  if (number < 1024 ** 4) return f(number / (1024 ** 3), number >= 10 * 1024 ** 3 ? 0 : 1) + " GiB"
+  return f(number / (1024 ** 4), number >= 10 * 1024 ** 4 ? 0 : 1) + " TiB"
 }
 
 function usedTraffic(userinfo) {
@@ -119,11 +124,77 @@ function captureLabel(mode, tr) {
   return t("vpn.captureSocks", "SOCKS5")
 }
 
-function captureHint(mode, port, tr) {
+function layersOf(layers) {
+  var value = layers && typeof layers === "object" ? layers : {}
+  var result = { socks: !!value.socks, system: !!value.system, tun: !!value.tun }
+  if (result.system) result.socks = true
+  return result
+}
+
+function captureSummary(layers, tr) {
+  var value = layersOf(layers)
+  // "System proxy" already implies the local listener, so the hero summary
+  // hides SOCKS5 in that case to stay on one line.
+  if (value.system && value.tun) return captureLabel("system", tr) + " + " + captureLabel("tun", tr)
+  if (value.system) return captureLabel("system", tr)
+  if (value.tun) return value.socks ? captureLabel("socks", tr) + " + " + captureLabel("tun", tr) : captureLabel("tun", tr)
+  return captureLabel("socks", tr)
+}
+
+function captureHint(layers, port, tr) {
   var t = typeof tr === "function" ? tr : function(key, english) { return english }
-  if (mode === "system") return t("vpn.captureHintSystem", "Apps that honour the desktop proxy setting")
-  if (mode === "tun") return t("vpn.captureHintTun", "All traffic through the TUN interface")
+  var value = layersOf(layers)
+  if (value.system && value.tun) return t("vpn.captureHintAll", "SOCKS5, the system proxy and TUN are on; the system proxy overlaps with TUN")
+  if (value.system) return t("vpn.captureHintSystem", "Apps that honour the desktop proxy setting")
+  if (value.tun) return t("vpn.captureHintSocksTun", "SOCKS5 for apps that point at it, TUN for everything else")
   return t("vpn.captureHintSocks", "Only apps pointed at 127.0.0.1:%1").replace("%1", String(port || ""))
+}
+
+function formatDate(date) {
+  if (typeof Qt !== "undefined" && Qt.formatDate) return String(Qt.formatDate(date, "dd.MM.yyyy"))
+  var day = ("0" + date.getDate()).slice(-2)
+  var month = ("0" + (date.getMonth() + 1)).slice(-2)
+  return day + "." + month + "." + date.getFullYear()
+}
+
+function usageText(profile, tr, fmt) {
+  var t = typeof tr === "function" ? tr : function(key, english) { return english }
+  if (!profile || profile.kind !== "subscription") return ""
+  var info = profile.userinfo || {}
+  var used = usedTraffic(info)
+  var total = intValue(info.total, 0)
+  if (used <= 0 || total <= 0) return ""
+  return t("vpn.usage", "%1 of %2")
+    .replace("%1", formatBytes(used, fmt))
+    .replace("%2", formatBytes(total, fmt))
+}
+
+function untilText(profile, tr) {
+  var t = typeof tr === "function" ? tr : function(key, english) { return english }
+  if (!profile || profile.kind !== "subscription") return ""
+  var expire = intValue((profile.userinfo || {}).expire, 0)
+  if (expire <= 0) return ""
+  return t("vpn.expires", "until %1").replace("%1", formatDate(new Date(expire * 1000)))
+}
+
+function profileUsageLine(profile, tr, fmt) {
+  var parts = []
+  var usage = usageText(profile, tr, fmt)
+  if (usage !== "") parts.push(usage)
+  var until = untilText(profile, tr)
+  if (until !== "") parts.push(until)
+  return parts.join(" · ")
+}
+
+function profileMetaLine(profile, tr, fmt, locale, countFn) {
+  var t = typeof tr === "function" ? tr : function(key, english) { return english }
+  if (!profile) return ""
+  var count = intValue(profile.node_count, 0)
+  var label = typeof countFn === "function" ? countFn(count) : (count + (count === 1 ? " server" : " servers"))
+  var parts = [label]
+  var until = untilText(profile, tr)
+  if (until !== "") parts.push(until)
+  return parts.join(" · ")
 }
 
 function nodeTitle(node, tr) {
@@ -136,10 +207,10 @@ function nodeTitle(node, tr) {
 function statusTitle(vpn, tr) {
   var t = typeof tr === "function" ? tr : function(key, english) { return english }
   if (!vpn || !vpn.statusReady) return t("vpn.checking", "Checking…")
+  if (!vpn.installed) return t("vpn.coreMissing", "mihomo not installed")
   if (vpn.lastError !== "") return t("vpn.error", "VPN error")
   if (vpn.busy) return t("vpn.working", "Working…")
-  if (!vpn.installed) return t("vpn.coreMissing", "mihomo not installed")
-  if (!vpn.subscription) return t("vpn.noSubscription", "No subscription")
+  if (!vpn.profile) return t("vpn.noProfiles", "No profiles")
   if (vpn.connected) return t("vpn.connected", "Connected")
   return t("vpn.disconnected", "Disconnected")
 }
@@ -159,7 +230,14 @@ if (typeof module !== "undefined") {
     expiryLine: expiryLine,
     formatUpdated: formatUpdated,
     captureLabel: captureLabel,
+    layersOf: layersOf,
+    captureSummary: captureSummary,
     captureHint: captureHint,
+    formatDate: formatDate,
+    usageText: usageText,
+    untilText: untilText,
+    profileUsageLine: profileUsageLine,
+    profileMetaLine: profileMetaLine,
     nodeTitle: nodeTitle,
     statusTitle: statusTitle
   }
