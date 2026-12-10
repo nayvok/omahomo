@@ -123,9 +123,7 @@ Panel {
       return t("vpn.working", "Working…")
     }
     if (!vpn.profile) return t("vpn.noProfiles", "No profiles")
-    var status = vpn.connected ? t("vpn.connected", "Connected") : t("vpn.disconnected", "Disconnected")
-    var summary = Model.captureSummary(vpn.captureLayers, root.t)
-    return summary !== "" ? status + " · " + summary : status
+    return vpn.connected ? t("vpn.connected", "Connected") : t("vpn.disconnected", "Disconnected")
   }
   readonly property bool showError: !!vpn && vpn.lastError !== ""
   readonly property bool showCoreMissing: !!vpn && vpn.statusReady && !vpn.installed

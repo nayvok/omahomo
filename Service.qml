@@ -69,6 +69,11 @@ Item {
   readonly property string routingError: routingState ? String(routingState.error || "") : ""
   readonly property string profileId: profile ? String(profile.id || "") : ""
   readonly property string profileName: profile ? String(profile.name || profile.provider || "") : ""
+  readonly property string providerLabel: {
+    if (!profile) return ""
+    if (profile.kind === "manual") return root.t("vpn.manualTitle", "My servers")
+    return profileName || provider || "VPN"
+  }
   readonly property string errorText: localizedError(lastError)
   readonly property int nodeCount: profile ? intValue(profile.node_count, nodes.length) : nodes.length
   readonly property string statusTitle: {
@@ -86,9 +91,9 @@ Item {
     if (lastError !== "") return root.t("vpn.errorTooltip") + ": " + errorText
     if (busy) return root.t("vpn.working")
     if (!profile) return root.t("vpn.noProfiles", "No profiles")
-    if (!connected) return root.t("vpn.disconnected") + " · " + profileName
-    var node = selectedKind === "auto" && autoNow !== "" ? root.t("vpn.auto") + " (" + autoNow + ")" : selected
-    return node + " · " + captureLabel(capture)
+    if (!connected) return root.t("vpn.disconnected") + " · " + providerLabel
+    var node = selectedKind === "auto" && autoNow !== "" ? String(autoNow) : (selected === "AUTO" ? root.t("vpn.auto") : selected)
+    return node + " · " + providerLabel
   }
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
@@ -128,12 +133,6 @@ Item {
     if (value.indexOf("no profiles configured") !== -1) return t("vpn.noProfiles", "No profiles")
     if (value.indexOf("unknown capture layer") !== -1) return t("vpn.actionFailed", "Action failed")
     return value
-  }
-
-  function captureLabel(value) {
-    if (value === "system") return t("vpn.captureSystem", "System proxy")
-    if (value === "tun") return "TUN"
-    return "SOCKS5"
   }
 
   function layersFrom(value) {
