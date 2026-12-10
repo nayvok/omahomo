@@ -953,21 +953,25 @@ Panel {
                 section.property: "section"
                 section.criteria: ViewSection.FullString
                 section.delegate: PanelSectionHeader {
-                  width: ListView.view.width
+                  width: ListView.view.width - Style.space(10)
                   text: Model.sectionLabel(section, root.t).toUpperCase()
                   foreground: root.foreground
                   fontFamily: root.fontFamily
                   topPadding: Style.space(5)
                   bottomPadding: Style.space(1)
                 }
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                ScrollBar.vertical: ScrollBar {
+                  id: serverScroll
+                  policy: ScrollBar.AsNeeded
+                  width: Style.space(3)
+                }
                 onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
                 onCountChanged: if (root.nodeCursor >= count) root.nodeCursor = Math.max(0, count - 1)
 
                 delegate: Item {
                   required property var modelData
                   required property int index
-                  width: ListView.view.width
+                  width: ListView.view.width - Style.space(10)
                   height: nodeRow.implicitHeight
 
                   ServerRow {
@@ -1024,11 +1028,16 @@ Panel {
           boundsBehavior: Flickable.StopAtBounds
           flickableDirection: Flickable.VerticalFlick
           interactive: contentHeight > height
-          ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+          ScrollBar.vertical: ScrollBar {
+            id: settingsScroll
+            policy: ScrollBar.AsNeeded
+            width: Style.space(3)
+          }
 
           Column {
             id: settingsColumn
-            width: settingsFlick.width
+            // Keep the scrollbar in its own gutter instead of over the text.
+            width: settingsFlick.width - Style.space(10)
             spacing: Style.space(12)
 
             // ---------- Settings header ----------
