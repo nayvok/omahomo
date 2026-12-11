@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import unittest
 
 from support import FakeEnvironment, IsolatedCase, ROOT, modern_state
@@ -95,6 +96,40 @@ class FailureHandlingTests(IsolatedCase):
         )
         self.assertIn("no profiles configured", proc.stdout)
         self.assertNotIn("another omahomo command is running", proc.stdout)
+
+    def test_error_reporting_does_not_wait_for_the_state_lock(self):
+        self.write_state(modern_state())
+        child = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import fcntl,sys,time; "
+                "f=open(sys.argv[1],'a+'); fcntl.flock(f, fcntl.LOCK_EX); "
+                "print('locked', flush=True); time.sleep(5)",
+                str(paths.lock_file()),
+            ],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            self.assertEqual(child.stdout.readline().strip(), "locked")
+            started = time.monotonic()
+            proc = subprocess.run(
+                [sys.executable, str(ROOT / "bin" / "omahomo"), "routing", "show", "route-missing"],
+                env=os.environ.copy(),
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            elapsed = time.monotonic() - started
+        finally:
+            child.kill()
+            child.wait(timeout=5)
+            if child.stdout:
+                child.stdout.close()
+        self.assertLess(elapsed, 3.0)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("unknown routing profile", proc.stdout)
 
     def test_disconnect_does_not_claim_success_when_proxy_teardown_fails(self):
         env = FakeEnvironment(system_active=True)

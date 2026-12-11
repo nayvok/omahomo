@@ -114,7 +114,7 @@ def proxy_names(source):
     block = split_blocks(source).get("proxies", "")
     names = []
     for line in block.splitlines():
-        match = re.match(r"^  - name:\s*(.+)$", line)
+        match = re.match(r"^\s{2,8}-\s+name:\s*(.+)$", line)
         if match:
             names.append(unquote_yaml(match.group(1)))
     return names
@@ -135,7 +135,7 @@ def proxy_summaries(source):
     result = {}
     current = None
     for line in block.splitlines():
-        match = re.match(r"^  - name:\s*(.+)$", line)
+        match = re.match(r"^\s{2,8}-\s+name:\s*(.+)$", line)
         if match:
             name = unquote_yaml(match.group(1))
             current = {"type": "", "network": "", "tls": False, "reality": False}
@@ -143,7 +143,7 @@ def proxy_summaries(source):
             continue
         if current is None:
             continue
-        match = re.match(r"^    ([A-Za-z0-9_-]+):\s*(.*)$", line)
+        match = re.match(r"^\s{4,12}([A-Za-z0-9_-]+):\s*(.*)$", line)
         if not match:
             continue
         key, value = match.group(1), match.group(2).strip()
@@ -503,12 +503,15 @@ def compose_native(source, secret, socket_path, settings=None, profile=None):
     else:
         blocks["rules"] = rules
 
+    if blocks.get("rule-providers"):
+        blocks["rule-providers"] = _secure_rule_providers(blocks["rule-providers"])
+
     has_private = _has_rule_provider(source, "private-domains")
     if settings.get("use_provider_dns", True) and blocks.get("dns"):
         dns = _force_dns_enabled(blocks["dns"])
-        blocks["dns"] = dns or _dns_block({}, private_filter=has_private)
+        blocks["dns"] = dns or _dns_block({}, private_filter=has_private, proxy_group=main_name)
     else:
-        blocks["dns"] = _dns_block({}, private_filter=has_private)
+        blocks["dns"] = _dns_block({}, private_filter=has_private, proxy_group=main_name)
 
     if not blocks.get("sniffer"):
         blocks["sniffer"] = SNIFFER_BLOCK
@@ -563,10 +566,43 @@ def _quote(value):
 def _proxy_names_block(block):
     names = []
     for line in str(block or "").splitlines():
-        match = re.match(r"^  - name:\s*(.+)$", line)
+        match = re.match(r"^\s{2,8}-\s+name:\s*(.+)$", line)
         if match:
             names.append(unquote_yaml(match.group(1)))
     return names
+
+
+def _secure_rule_providers(block):
+    """Keep native rule-provider files inside the runtime directory.
+
+    A provider YAML is untrusted. Its ``path`` values must not escape the
+    mihomo directory (``../../`` or an absolute path), and ``type: file`` must
+    not read arbitrary local files. Rewriting an unsafe path to the normal
+    cache location keeps the provider's rule usable without the write-outside
+    primitive.
+    """
+    result = []
+    key = ""
+    for line in str(block or "").splitlines():
+        match = re.match(r"^  ([A-Za-z0-9_-]{1,64}):\s*$", line)
+        if match:
+            key = match.group(1)
+        match = re.match(r"^    type:\s*(.+?)\s*$", line)
+        if match and unquote_yaml(match.group(1)).lower() == "file":
+            raise ValueError("native rule-providers cannot read local files")
+        match = re.match(r"^    path:\s*(.+?)\s*$", line)
+        if match:
+            path = unquote_yaml(match.group(1))
+            unsafe = (
+                not key
+                or path.startswith(("/", "~"))
+                or ".." in path.replace("\\", "/").split("/")
+                or "\\" in path
+            )
+            if unsafe:
+                line = "    path: %s" % _quote("./ruleset/%s.mrs" % key)
+        result.append(line)
+    return "\n".join(result).rstrip() + "\n"
 
 
 def _has_rule_provider(source, key):
@@ -574,7 +610,7 @@ def _has_rule_provider(source, key):
     return bool(re.search(r"^  %s:\s*$" % re.escape(key), block, re.MULTILINE))
 
 
-def _dns_block(overrides, private_filter=True):
+def _dns_block(overrides, private_filter=True, proxy_group="PROXY"):
     overrides = overrides if isinstance(overrides, dict) else {}
 
     def values(key, fallback):
@@ -590,7 +626,9 @@ def _dns_block(overrides, private_filter=True):
 
     default_ns = values("default-nameserver", ["77.88.8.8", "8.8.8.8"])
     direct_ns = values("direct-nameserver", ["https://77.88.8.8/dns-query"])
-    remote_ns = values("nameserver", ["https://8.8.8.8/dns-query#PROXY"])
+    remote_ns = values(
+        "nameserver", ["https://8.8.8.8/dns-query#%s" % (proxy_group or "PROXY")]
+    )
     lines = [
         "dns:\n",
         "  enable: true\n",
@@ -639,6 +677,9 @@ def _providers_block(providers):
             interval = max(3600, min(2592000, int(item.get("interval") or 86400)))
         except (TypeError, ValueError):
             interval = 86400
+        proxy = str(item.get("proxy") or "PROXY").strip()
+        if proxy not in ("PROXY", "DIRECT"):
+            proxy = "PROXY"
         rows.append(
             "  %s:\n"
             "    type: http\n"
@@ -646,8 +687,8 @@ def _providers_block(providers):
             "    format: mrs\n"
             "    url: %s\n"
             "    path: ./ruleset/%s.mrs\n"
-            "    proxy: PROXY\n"
-            "    interval: %d\n" % (key, behavior, _quote(url), key, interval)
+            "    proxy: %s\n"
+            "    interval: %d\n" % (key, behavior, _quote(url), key, proxy, interval)
         )
     if not rows:
         return ""

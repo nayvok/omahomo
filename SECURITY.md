@@ -39,10 +39,13 @@ still forces Omahomo's control surface: localhost binding, `allow-lan: false`,
 zero public ports, a Unix-socket controller, no external UI, no listeners or
 tunnels, and TUN disabled in the base config. `proxy-providers` are rejected in
 native mode in this release because they can write remote files; use managed
-mode or a profile with inline `proxies`.
+mode or a profile with inline `proxies`. Native `rule-providers` may not use
+`type: file` or a path outside the runtime directory; unsafe cache paths are
+rewritten under `./ruleset/`.
 
 ## Supported versions
 
-Security fixes target the latest release tag. The marketplace listing records
-the exact commit that was reviewed; later commits are unverified until they go
-through the marketplace verification workflow.
+Security fixes target the latest release tag, or `main` before the next tag.
+Once the plugin is listed, the marketplace snapshot records the exact commit
+that was reviewed; later commits are unverified until they go through the
+verification workflow.

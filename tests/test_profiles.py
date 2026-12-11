@@ -1,6 +1,10 @@
 import base64
 import json
+import os
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 
 from support import (
     FakeEnvironment,
@@ -172,6 +176,57 @@ class ProfileSubscriptionTests(IsolatedCase):
         self.assertEqual(refreshed["profiles"][0]["format"], "links")
         self.assertEqual(refreshed["profiles"][0]["node_count"], 2)
         self.assertIn('network: "xhttp"', paths.profile_file(profile["id"]).read_text())
+
+    def test_stdin_keeps_every_line_of_a_multi_link_paste(self):
+        helper = Path(__file__).resolve().parents[1] / "bin" / "omahomo"
+        proc = subprocess.Popen(
+            [sys.executable, str(helper), "profile", "add-auto", "--stdin"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=dict(os.environ),
+        )
+        try:
+            proc.stdin.write(LINK_REALITY + "\n" + LINK_WS + "\n")
+            proc.stdin.flush()
+            out, err = proc.communicate(timeout=8)
+        finally:
+            if proc.stdin:
+                proc.stdin.close()
+        self.assertEqual(proc.returncode, 0, err)
+        result = json.loads(out)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["profile"]["node_count"], 2)
+
+    def test_custom_profile_name_survives_refresh(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        self.write_state(modern_state())
+        self.patch_fetch(
+            (SAMPLE_SUB, headers_for("ProviderName"), "u1"),
+            (SAMPLE_SUB, headers_for("ProviderName"), "u2"),
+        )
+        added = commands.profile_add_subscription("https://example.test/name")
+        renamed = commands.profile_rename(added["profile"]["id"], "Home VPN")
+        self.assertEqual(renamed["profile"]["name"], "Home VPN")
+        refreshed = commands.profile_refresh(added["profile"]["id"])
+        self.assertEqual(refreshed["profile"]["name"], "Home VPN")
+
+    def test_link_subscription_keeps_supported_nodes_from_a_mixed_list(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        self.write_state(modern_state())
+        body = base64.b64encode(
+            (LINK_REALITY + "\nssr://unsupported.example:443\n" + LINK_XHTTP).encode()
+        ).decode()
+        self.patch_fetch((body, headers_for("MixedVPN"), "u1"))
+        result = commands.profile_add_subscription("https://example.test/mixed")
+        self.assertEqual(result["profile"]["node_count"], 2)
+        self.assertTrue(result["summary"]["errors"])
+        self.assertIn("unsupported link type", result["summary"]["errors"][0])
+        cache = paths.profile_file(result["profile"]["id"]).read_text()
+        self.assertIn('network: "xhttp"', cache)
 
     def test_failed_refresh_keeps_the_last_good_cache(self):
         env = FakeEnvironment()

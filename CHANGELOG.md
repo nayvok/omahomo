@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.7.0
+
+- Routing details show the rule-data source: MetaCubeX, RoscomVPN or a mix,
+  how many rule sets are used, and whether they are already cached. The page
+  also warns about invalid `geosite:`/`geoip:` names, ignored custom geo URLs
+  and categories that fall back to MetaCubeX.
+- Fixed the default rule-data source. Profiles without a RoscomVPN geo URL were
+  still building RoscomVPN MRS URLs for every category, which produced 404s for
+  categories RoscomVPN does not publish. MetaCubeX is now the default, as the
+  documentation always said.
+- Private-domain and private-IP rule sets are downloaded through `DIRECT`
+  instead of the tunnel, so local-network rules keep working while the VPN is
+  down.
+- Status polling makes one `gsettings` call instead of three and one
+  `systemctl show` instead of four, reducing per-poll process churn on
+  multi-monitor setups.
+- Marketplace metadata: `System` category and a description that names the
+  supported protocols, so VPN, VLESS, mihomo and Xray searches can find it.
+  README simplified; `clash-geoip` is no longer recommended because the
+  generated config does not use monolithic `.dat` files.
+
 ## 1.6.1
 
 - XHTTP servers from subscriptions are kept. Omahomo now asks providers for
@@ -144,8 +165,9 @@ Marketplace-readiness and hardening release.
   serialized across bar instances.
 - Exact server names (including trailing spaces) are preserved and restored at
   startup.
-- Plain HTTP / BOM / oversized / duplicate-name subscriptions fail clearly;
-  routing base64url profiles decode correctly.
+- Malformed, BOM, oversized and duplicate-name subscriptions fail clearly;
+  plain HTTP is accepted for compatibility. Routing base64url profiles decode
+  correctly.
 - TUN setup is reachable from the main panel when TUN is not configured.
 - Settings page no longer triggers main-page shortcuts; PageUp/PageDown scroll.
 - The status poll honours the configured interval and refreshes a stale

@@ -9,7 +9,7 @@ from unittest import mock
 
 from support import FakeEnvironment, IsolatedCase, SAMPLE_SUB, headers_for, modern_state
 
-from omahomo import commands, config, paths, routing, state, util
+from omahomo import commands, config, paths, routing, state, subscription, util
 
 PROFILE = {
     "Name": "TestRoute",
@@ -47,6 +47,14 @@ class RoutingParseTests(unittest.TestCase):
         self.assertTrue(minimal["GlobalProxy"])
         with self.assertRaises(routing.RoutingError):
             routing.normalize_profile("nope")
+
+    def test_plain_http_dns_is_dropped(self):
+        profile = routing.normalize_profile(
+            {"Name": "DNS", "RemoteDNSDomain": "http://1.1.1.1/dns-query",
+             "DomesticDNSDomain": "https://77.88.8.8/dns-query"}
+        )
+        self.assertEqual(profile["RemoteDNSDomain"], "")
+        self.assertEqual(profile["DomesticDNSDomain"], "https://77.88.8.8/dns-query")
 
     def test_decode_value(self):
         self.assertEqual(routing.decode_value(encoded())["data"]["Name"], "TestRoute")
@@ -107,6 +115,77 @@ class RoutingParseTests(unittest.TestCase):
         direct = dict(profile, DirectIp=["geoip:direct"])
         direct_urls = [item["url"] for item in routing.plan_from_data(direct)["providers"]]
         self.assertTrue(any("roscomvpn-geoip" in item for item in direct_urls))
+
+    def test_default_profile_uses_metacube_mrs(self):
+        plan = routing.plan_from_data(PROFILE)
+        urls = [item["url"] for item in plan["providers"]]
+        self.assertTrue(all("metacube" in url.lower() for url in urls))
+        # Names published only by RoscomVPN still use its catalogue.
+        special = routing.plan_from_data(dict(PROFILE, ProxySites=["geosite:twitch-ads"]))
+        special_urls = [item["url"] for item in special["providers"]]
+        self.assertTrue(any("roscomvpn" in url for url in special_urls))
+
+    def test_routing_urls_cannot_target_local_addresses(self):
+        for url in (
+            "http://127.0.0.1:9090/routing.json",
+            "http://localhost/routing.json",
+            "http://[::1]/routing.json",
+            "http://192.168.1.1/routing.json",
+        ):
+            with self.assertRaises(routing.RoutingError):
+                routing.fetch_json(url)
+        with mock.patch.object(subscription, "fetch") as fetch:
+            with self.assertRaises(routing.RoutingError):
+                routing.fetch_json("http://169.254.169.254/latest/meta-data")
+        fetch.assert_not_called()
+
+    def test_private_rule_sets_are_downloaded_directly(self):
+        plan = routing.builtin_plan(routing.BUILTIN_GLOBAL)
+        private = [item for item in plan["providers"] if item["key"].startswith("private-")]
+        self.assertEqual(len(private), 2)
+        self.assertTrue(all(item["proxy"] == "DIRECT" for item in private))
+        text = config.build(
+            "proxies:\n  - name: One\n    type: vless\n", "s", "/tmp/sock", routing_plan=plan
+        )
+        self.assertIn("    proxy: DIRECT\n", text)
+        # A provider-supplied plan cannot smuggle an arbitrary proxy group.
+        custom = dict(plan["providers"][0], proxy="EVIL")
+        block = config._providers_block([custom])
+        self.assertIn("    proxy: PROXY\n", block)
+        self.assertNotIn("EVIL", block)
+
+    def test_geo_summary_reports_sources_cache_and_warnings(self):
+        profile = dict(
+            PROFILE,
+            ProxySites=["geosite:youtube", "geosite:bad/name"],
+            Geositeurl="https://example.test/custom-geosite.dat",
+        )
+        plan = routing.plan_from_data(profile)
+        geo = routing.geo_summary(plan, routing.normalize_profile(profile))
+        self.assertEqual(geo["sources"], ["MetaCubeX"])
+        self.assertGreater(geo["sets"], 2)
+        self.assertGreaterEqual(geo["cached"], 0)
+        codes = [item["code"] for item in geo["warnings"]]
+        self.assertIn("invalid_categories", codes)
+        self.assertIn("custom_url_ignored", codes)
+        invalid = next(item for item in geo["warnings"] if item["code"] == "invalid_categories")
+        self.assertIn("geosite:bad/name", invalid["items"])
+        custom = next(item for item in geo["warnings"] if item["code"] == "custom_url_ignored")
+        self.assertEqual(custom["kind"], "geosite")
+
+    def test_geo_summary_reports_roscom_fallback(self):
+        profile = dict(
+            PROFILE,
+            Geositeurl="https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite/release/geosite.dat",
+            Geoipurl="https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geoip/release/geoip.dat",
+        )
+        plan = routing.plan_from_data(profile)
+        geo = routing.geo_summary(plan, routing.normalize_profile(profile))
+        self.assertIn("RoscomVPN", geo["sources"])
+        self.assertIn("MetaCubeX", geo["sources"])
+        fallback = next(item for item in geo["warnings"] if item["code"] == "roscom_fallback")
+        self.assertIn("geosite:category-ads-all", fallback["items"])
+        self.assertNotIn("geosite:youtube", fallback["items"])
 
 
 class RoutingInstallTests(IsolatedCase):
@@ -481,10 +560,14 @@ class SubscriptionRoutingTests(IsolatedCase):
         self.assertEqual(shown["counts"]["rules"], len(shown["plan"]["rules"]))
         self.assertGreater(shown["counts"]["providers"], 0)
         self.assertIn("RULE-SET,site-category-ru,DIRECT", shown["plan"]["rules"])
+        self.assertIn("MetaCubeX", shown["geo"]["sources"])
+        self.assertGreater(shown["geo"]["sets"], 0)
         builtin = commands.routing_show("builtin:global")
         self.assertTrue(builtin["builtin"])
         self.assertFalse(builtin["editable"])
         self.assertEqual(builtin["plan"]["rules"][-1], "MATCH,PROXY")
+        self.assertEqual(builtin["geo"]["sources"], ["MetaCubeX"])
+        self.assertEqual(builtin["geo"]["sets"], 2)
         with self.assertRaises(commands.CommandFailure):
             commands.routing_show("route-missing")
 

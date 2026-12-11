@@ -67,6 +67,15 @@ class NativeConfigTests(unittest.TestCase):
         self.assertNotIn("secret:", check)
         self.assertNotIn("listeners:", check)
 
+    def test_native_dns_uses_the_provider_group(self):
+        no_dns = NATIVE.replace(
+            "dns:\n  enable: true\n  listen: 0.0.0.0:1053\n  nameserver:\n    - 1.1.1.1\n",
+            "",
+        )
+        text = config.compose_native(no_dns, "secret", "/tmp/ctrl.sock")
+        self.assertIn("dns-query#→ Main", text)
+        self.assertNotIn("dns-query#PROXY", text)
+
     def test_native_without_groups_generates_proxy(self):
         text = config.compose_native(
             'proxies:\n  - name: "A"\n    type: vless\n    server: a.example\n    port: 443\n    uuid: 11111111-1111-1111-1111-111111111111\n',
@@ -113,6 +122,33 @@ rule-providers:
         )
         self.assertIn("rule-set:private-domains", text)
         self.assertIn("  private-domains:", text)
+
+    def test_native_rule_provider_paths_are_kept_inside_the_runtime_dir(self):
+        source = """\
+proxies:
+  - name: "A"
+    type: vless
+    server: a.example
+    port: 443
+    uuid: 11111111-1111-1111-1111-111111111111
+rules:
+  - RULE-SET,private-domains,DIRECT
+  - MATCH,DIRECT
+rule-providers:
+  private-domains:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://example.test/private.mrs
+    path: ../../../../.ssh/authorized_keys
+"""
+        text = config.compose_native(source, "s", "/tmp/c.sock")
+        self.assertIn('path: "./ruleset/private-domains.mrs"', text)
+        self.assertNotIn("authorized_keys", text)
+        with self.assertRaises(ValueError):
+            config.compose_native(
+                source.replace("type: http", "type: file"), "s", "/tmp/c.sock"
+            )
 
     def test_proxy_providers_are_rejected(self):
         with self.assertRaises(ValueError):

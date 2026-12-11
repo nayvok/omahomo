@@ -143,6 +143,7 @@ class FakeEnvironment:
         self.manager.node_delays.return_value = {}
         self.manager.unit_active.return_value = False
         self.manager.unit_enabled.return_value = False
+        self.manager.unit_facts.return_value = {"active": False, "enabled": False, "pid": 0}
         self.manager.unit_name.return_value = "omarchy-vpn.service"
         self.manager.exit_ip.return_value = "203.0.113.9"
         self.manager.test_all.return_value = {"Alpha": 12}

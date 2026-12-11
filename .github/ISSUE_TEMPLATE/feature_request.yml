@@ -1,0 +1,23 @@
+name: Feature request
+description: Suggest a smaller or more useful workflow for Omahomo.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+      description: Describe the workflow, not just the missing button.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+    validations:
+      required: true
+  - type: input
+    id: provider
+    attributes:
+      label: Provider or protocol (optional)
+      placeholder: "Happ/INCY, XHTTP, TUIC, ..."

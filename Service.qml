@@ -1,7 +1,6 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
-import qs.Commons
 import qs.Commons as Commons
 
 // Shared state for every bar instance. The Python helper owns the mihomo
@@ -26,6 +25,7 @@ Item {
   property var routingState: ({})
   property var routingDetail: null
   property string routingDetailFor: ""
+  property string routingDetailRequest: ""
   property string routingDetailPending: ""
   property bool mainGroupSelectable: true
   property string exitIp: ""
@@ -198,6 +198,14 @@ Item {
     return !!(captureLayers && captureLayers[layer])
   }
 
+  // A status poll returns the same profile, node and routing documents every
+  // few seconds. Assigning a fresh but identical value still emits the change
+  // signal, which recreates every Repeater row and resets ListView scrolling.
+  // Compare small JSON documents before assigning them.
+  function sameValue(a, b) {
+    try { return JSON.stringify(a) === JSON.stringify(b) } catch (error) { return false }
+  }
+
   function applyStatus(text) {
     var data = null
     try { data = JSON.parse(String(text || "")) } catch (error) { return false }
@@ -218,13 +226,19 @@ Item {
       if (!connection.enabled) exitIp = ""
       else if (connection.exit_ip !== undefined) exitIp = String(connection.exit_ip)
     }
-    if (data.subscription !== undefined) subscription = data.subscription && typeof data.subscription === "object" ? data.subscription : null
-    if (data.profile !== undefined) profile = data.profile && typeof data.profile === "object" ? data.profile : null
-    if (Array.isArray(data.profiles)) profiles = data.profiles
-    if (Array.isArray(data.nodes)) nodes = data.nodes
+    if (data.subscription !== undefined) {
+      var nextSubscription = data.subscription && typeof data.subscription === "object" ? data.subscription : null
+      if (!sameValue(subscription, nextSubscription)) subscription = nextSubscription
+    }
+    if (data.profile !== undefined) {
+      var nextProfile = data.profile && typeof data.profile === "object" ? data.profile : null
+      if (!sameValue(profile, nextProfile)) profile = nextProfile
+    }
+    if (Array.isArray(data.profiles) && !sameValue(profiles, data.profiles)) profiles = data.profiles
+    if (Array.isArray(data.nodes) && !sameValue(nodes, data.nodes)) nodes = data.nodes
     if (data.main_group_selectable !== undefined) mainGroupSelectable = data.main_group_selectable !== false
-    if (data.routing && typeof data.routing === "object") routingState = data.routing
-    if (data.settings && typeof data.settings === "object") settingsState = data.settings
+    if (data.routing && typeof data.routing === "object" && !sameValue(routingState, data.routing)) routingState = data.routing
+    if (data.settings && typeof data.settings === "object" && !sameValue(settingsState, data.settings)) settingsState = data.settings
     if (data.error !== undefined) lastError = String(data.error || "").slice(0, 400)
     if (data.error_at !== undefined) errorAt = intValue(data.error_at, 0)
     if (!root.autoconnectTried) {
@@ -323,12 +337,18 @@ Item {
     onExited: function(exitCode) {
       var data = null
       try { data = JSON.parse(String(routingDetailOut.text || "")) } catch (error) { data = null }
-      if (data && data.ok === true && data.profile && String(data.profile.id || "") === root.routingDetailFor) {
-        root.routingDetail = data
-      } else if (data && data.ok === false && String(root.routingDetailFor) !== "") {
-        root.routingDetail = { ok: false, error: String(data.error || "") }
-      } else if (!data && exitCode !== 0) {
-        root.routingDetail = { ok: false, error: String(routingDetailErr.text || "").trim() }
+      var requested = root.routingDetailRequest
+      var wanted = root.routingDetailFor
+      // An old request that finishes after the user opened another profile
+      // must not paint its error (or its data) under the new profile.
+      if (requested === wanted && requested !== "") {
+        if (data && data.ok === true && data.profile && String(data.profile.id || "") === requested) {
+          root.routingDetail = data
+        } else if (data && data.ok === false) {
+          root.routingDetail = { ok: false, error: String(data.error || "") }
+        } else if (!data && exitCode !== 0) {
+          root.routingDetail = { ok: false, error: String(routingDetailErr.text || "").trim() }
+        }
       }
       if (root.routingDetailPending !== "") {
         var next = root.routingDetailPending
@@ -615,6 +635,7 @@ Item {
       routingDetailPending = value
       return true
     }
+    routingDetailRequest = value
     routingDetailProcess.command = [helper, "routing", "show", value]
     routingDetailProcess.running = true
     return true
@@ -672,7 +693,7 @@ Item {
       "omarchy-launch-floating-terminal-with-presentation",
       "bash",
       "-lc",
-      "omarchy pkg aur add mihomo-bin clash-geoip"
+      "omarchy pkg aur add mihomo-bin"
     ])
   }
 

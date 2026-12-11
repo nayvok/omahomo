@@ -5,13 +5,21 @@ CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy-vpn"
 SOCKET="$CONFIG_DIR/mihomo/ctrl.sock"
 HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/omahomo"
 
+ready=0
 for _ in $(seq 1 100); do
   pid="$(systemctl show -p MainPID --value omarchy-vpn.service 2>/dev/null || true)"
   if [[ "$pid" != "0" && -n "$pid" && -S "$SOCKET" ]]; then
+    ready=1
     break
   fi
   sleep 0.2
 done
+if [[ "$ready" != "1" ]]; then
+  # systemd will restart mihomo itself. Starting a second user-level core here
+  # would race the service for ctrl.sock and the mixed port.
+  echo "mihomo did not become ready; skipping reconcile" >&2
+  exit 0
+fi
 # A restart can leave the old Meta device for a moment.
 for _ in $(seq 1 25); do
   [[ ! -e /sys/class/net/Meta ]] && break

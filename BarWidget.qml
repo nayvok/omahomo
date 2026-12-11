@@ -156,9 +156,12 @@ Panel {
   readonly property string exitIp: vpn ? String(vpn.exitIp || "") : ""
   function profileDisplayName(profile) {
     if (!profile) return ""
-    if (profile.kind === "manual") return t("vpn.manualTitle", String(profile.name || "My servers"))
-    if (profile.kind === "local" && String(profile.name || "") === "Local config") return t("vpn.localProfile", "Local profile")
-    return String(profile.name || profile.provider || "")
+    var name = String(profile.name || "")
+    if (profile.kind === "manual" && (name === "" || name === "My servers" || name === "Мои серверы")) {
+      return t("vpn.manualTitle", "My servers")
+    }
+    if (profile.kind === "local" && name === "Local config") return t("vpn.localProfile", "Local profile")
+    return name || String(profile.provider || "")
   }
 
   function profileById(id) {
@@ -223,7 +226,8 @@ Panel {
     if (!vpn || !detailProfile || detailsDirty === false || vpn.busy) return
     if (detailProfile.kind !== "local") return
     vpn.setProfileSource(detailsProfileId, detailsYaml)
-    detailsDirty = false
+    // Keep the buffer dirty until the helper confirms the write; a failed save
+    // must be retryable instead of looking successful.
   }
 
   function setDetailsAutoUpdate(value) {
@@ -277,7 +281,12 @@ Panel {
     var info = detailProfile.userinfo || {}
     var expire = Number(info.expire || 0)
     if (!isFinite(expire) || expire <= 0) return ""
-    return Qt.formatDate(new Date(expire * 1000), "dd.MM.yyyy")
+    var date = new Date(expire * 1000)
+    try {
+      return date.toLocaleDateString(Qt.locale(Commons.I18n.formatLocale), "d MMM yyyy")
+    } catch (error) {
+      return Qt.formatDate(date, "dd.MM.yyyy")
+    }
   }
 
   function detailNodeCount() {
@@ -291,7 +300,12 @@ Panel {
     if (!detailProfile || detailProfile.kind !== "subscription") return ""
     var stamp = parseInt(detailProfile.updated_at, 10)
     if (!isFinite(stamp) || stamp <= 0) return ""
-    return Qt.formatDateTime(new Date(stamp * 1000), "dd.MM.yyyy HH:mm")
+    var date = new Date(stamp * 1000)
+    try {
+      return date.toLocaleString(Qt.locale(Commons.I18n.formatLocale), "d MMM yyyy, HH:mm")
+    } catch (error) {
+      return Qt.formatDateTime(date, "dd.MM.yyyy HH:mm")
+    }
   }
 
   readonly property string heroTitle: {
@@ -563,15 +577,15 @@ Panel {
 
   function addKindLabel(text) {
     var kind = root.addInputKind(text)
-    if (kind === "empty") return root.t("vpn.kindEmpty", "Вставь ссылку или YAML")
-    if (kind === "subscription") return root.t("vpn.kindSubscription", "Подписка")
-    if (kind === "yaml") return root.t("vpn.kindYaml", "YAML-конфиг")
-    if (kind === "unknown") return root.t("vpn.kindUnknown", "Не распознано")
+    if (kind === "empty") return root.t("vpn.kindEmpty", "Paste a link or YAML")
+    if (kind === "subscription") return root.t("vpn.kindSubscription", "Subscription")
+    if (kind === "yaml") return root.t("vpn.kindYaml", "YAML profile")
+    if (kind === "unknown") return root.t("vpn.kindUnknown", "Not recognised")
     if (kind.indexOf("server:") === 0) {
-      return root.t("vpn.kindServer", "Сервер") + " · " + root.schemeLabel(kind.slice(7))
+      return root.t("vpn.kindServer", "Server") + " · " + root.schemeLabel(kind.slice(7))
     }
     var count = parseInt(kind.slice(8), 10)
-    return root.t("vpn.kindServers", "Серверы") + " · " + Commons.I18n.formatNumber(isFinite(count) ? count : 0)
+    return root.t("vpn.kindServers", "Servers") + " · " + Commons.I18n.formatNumber(isFinite(count) ? count : 0)
   }
 
   function submitAdd() {
@@ -676,6 +690,47 @@ Panel {
     var current = root.routingDetailCurrent()
     if (current && current.profile) return String(current.profile.url || "")
     return ""
+  }
+
+  function routingDetailGeo() {
+    var current = root.routingDetailCurrent()
+    return current && current.geo && typeof current.geo === "object" ? current.geo : null
+  }
+
+  function routingDetailGeoLine() {
+    var geo = root.routingDetailGeo()
+    if (!geo || !Array.isArray(geo.sources) || geo.sources.length === 0) return ""
+    var parts = [geo.sources.join(" + ")]
+    parts.push(root.t("vpn.routingGeoSets", "Rule sets: %1").arg(String(geo.sets || 0)))
+    if (Number(geo.cached || 0) > 0) {
+      parts.push(root.t("vpn.routingGeoCached", "%1 of %2 cached")
+        .arg(String(geo.cached)).arg(String(geo.sets || 0)))
+    } else {
+      parts.push(root.t("vpn.routingGeoPending", "downloads on connect"))
+    }
+    return parts.join(" · ")
+  }
+
+  function routingDetailGeoWarnings() {
+    var geo = root.routingDetailGeo()
+    if (!geo || !Array.isArray(geo.warnings)) return []
+    var lines = []
+    for (var i = 0; i < geo.warnings.length; i++) {
+      var warning = geo.warnings[i]
+      if (!warning || typeof warning !== "object") continue
+      var items = Array.isArray(warning.items) ? warning.items : []
+      if (warning.code === "invalid_categories") {
+        lines.push(root.t("vpn.routingGeoInvalid", "Invalid category names: %1. Fix the spelling or remove the prefix.")
+          .arg(items.slice(0, 4).join(", ")))
+      } else if (warning.code === "custom_url_ignored") {
+        lines.push(root.t("vpn.routingGeoCustomUrl", "The profile’s own %1 URL is not used; MetaCubeX MRS files are used instead.")
+          .arg(String(warning.kind || "")))
+      } else if (warning.code === "roscom_fallback") {
+        lines.push(root.t("vpn.routingGeoFallback", "%1 categories are not in RoscomVPN and fall back to MetaCubeX: %2")
+          .arg(String(items.length)).arg(items.slice(0, 4).join(", ")))
+      }
+    }
+    return lines
   }
 
   function routingDetailLoading() {
@@ -1002,6 +1057,7 @@ Panel {
   }
 
   property string portError: ""
+  property string mtuError: ""
 
   function setTunStack(stack) {
     if (!vpn || vpn.busy) return
@@ -1012,9 +1068,10 @@ Panel {
     if (!vpn) return
     var value = parseInt(tunMtuDraft, 10)
     if (!isFinite(value) || value < 1280 || value > 9000) {
-      showProfileNotice(t("vpn.tunMtuInvalid", "MTU must be between 1280 and 9000"))
+      mtuError = t("vpn.tunMtuInvalid", "MTU must be between 1280 and 9000")
       return
     }
+    mtuError = ""
     vpn.setSetting("tun_mtu", value)
   }
 
@@ -1103,6 +1160,7 @@ Panel {
       portDraft = vpn ? String(vpn.port) : ""
       tunMtuDraft = vpn ? String(vpn.settingsState.tun_mtu || 1500) : "1500"
       portError = ""
+      mtuError = ""
       Qt.callLater(function() {
         var content = contentItem()
         if (content && content.settingsFlick) {
@@ -1122,6 +1180,7 @@ Panel {
       portDraft = vpn ? String(vpn.port) : ""
       tunMtuDraft = vpn ? String(vpn.settingsState.tun_mtu || 1500) : "1500"
       portError = ""
+      mtuError = ""
       Qt.callLater(function() {
         var content = contentItem()
         if (content && content.advancedFlick) {
@@ -1238,7 +1297,6 @@ Panel {
       // so the same message is not repeated under the modes.
       root.captureNotice = ""
       if (root.profilePending) root.profilePending = false
-      if (root.page === 2 && root.detailProfile && root.detailProfile.kind === "local") root.detailsDirty = true
     }
     function onLastSummaryChanged() {
       var summary = root.vpn.lastSummary
@@ -1313,7 +1371,7 @@ Panel {
     opacity: root.previewBusy || (root.vpn && root.vpn.busy) ? busyPulse : 1.0
 
     SequentialAnimation on busyPulse {
-      running: root.previewBusy || (root.vpn && root.vpn.busy)
+      running: (root.previewBusy || (root.vpn && root.vpn.busy)) && !Style.reduceMotion
       loops: Animation.Infinite
       NumberAnimation { to: 0.45; duration: Style.duration(520); easing.type: Easing.InOutSine }
       NumberAnimation { to: 1.0; duration: Style.duration(520); easing.type: Easing.InOutSine }
@@ -1425,7 +1483,7 @@ Panel {
         anchors.right: parent.right
         anchors.top: parent.top
         implicitHeight: root.page === 0
-          ? mainColumn.implicitHeight
+          ? mainFlick.height
           : root.page === 2 ? detailsFlick.height
           : root.page === 3 ? addFlick.height
           : root.page === 4 ? advancedFlick.height
@@ -1434,11 +1492,33 @@ Panel {
           : root.page === 7 ? routingEditorFlick.height
           : settingsFlick.height
 
-        Column {
-          id: mainColumn
+        Flickable {
+          id: mainFlick
           visible: root.page === 0
-          width: parent.width
-          spacing: Style.space(12)
+          width: parent.width + root.scrollReach
+          height: visible ? Math.min(mainColumn.implicitHeight, Style.space(640)) : 0
+          contentWidth: width
+          contentHeight: mainColumn.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+          flickableDirection: Flickable.VerticalFlick
+          interactive: contentHeight > height
+
+          ScrollBar.vertical: ScrollBar {
+            policy: ScrollBar.AsNeeded
+            width: Style.space(3)
+            padding: 0
+            contentItem: Rectangle {
+              radius: width / 2
+              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.4)
+            }
+            background: Rectangle { color: "transparent" }
+          }
+
+          Column {
+            id: mainColumn
+            width: mainFlick.width - root.scrollReach
+            spacing: Style.space(12)
 
           // ---------- Hero ----------
           PanelHero {
@@ -1924,6 +2004,7 @@ Panel {
             }
           }
           }
+        }
 
         // ---------- Settings ----------
         Flickable {
@@ -2881,6 +2962,38 @@ Panel {
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 Layout.alignment: Qt.AlignVCenter
+              }
+            }
+
+            Text {
+              visible: root.routingDetailGeoLine() !== "" && !root.routingDetailLoading()
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.routingDetailGeoLine()
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
+
+            Column {
+              visible: root.routingDetailGeoWarnings().length > 0 && !root.routingDetailLoading()
+              width: parent.width
+              spacing: Style.space(3)
+
+              Repeater {
+                model: root.routingDetailGeoWarnings()
+
+                delegate: Text {
+                  required property string modelData
+                  width: parent ? parent.width : 0
+                  textFormat: Text.PlainText
+                  text: modelData
+                  color: root.urgent
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
               }
             }
 
@@ -3969,7 +4082,7 @@ Panel {
                   validator: IntValidator { bottom: 1024; top: 65535 }
                   onTextChanged: root.portDraft = text
                   Keys.onEscapePressed: function(event) {
-                    root.page = 0
+                    root.page = 1
                     root.focusContent()
                     event.accepted = true
                   }
@@ -4087,6 +4200,17 @@ Panel {
                 Item { Layout.fillWidth: true; implicitHeight: 1 }
               }
 
+              Text {
+                visible: root.mtuError !== ""
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.mtuError
+                color: root.urgent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
               PanelSeparator { foreground: root.foreground }
 
               PanelSectionHeader {
@@ -4098,11 +4222,11 @@ Panel {
               Toggle {
                 width: parent.width
                 label: root.t("vpn.providerDns", "Provider DNS")
-                checked: !!root.vpn && root.vpn.settingsState.use_provider_dns === true
+                checked: !root.vpn || root.vpn.settingsState.use_provider_dns !== false
                 foreground: root.foreground
                 fontFamily: root.fontFamily
                 titleSize: Style.font.bodySmall
-                onClicked: if (root.vpn) root.vpn.setSetting("use_provider_dns", !(root.vpn.settingsState.use_provider_dns === true))
+                onClicked: if (root.vpn) root.vpn.setSetting("use_provider_dns", root.vpn.settingsState.use_provider_dns === false)
               }
 
               Text {
@@ -4118,11 +4242,11 @@ Panel {
               Toggle {
                 width: parent.width
                 label: root.t("vpn.strictRoute", "Strict TUN route")
-                checked: !!root.vpn && root.vpn.settingsState.tun_strict_route === true
+                checked: !root.vpn || root.vpn.settingsState.tun_strict_route !== false
                 foreground: root.foreground
                 fontFamily: root.fontFamily
                 titleSize: Style.font.bodySmall
-                onClicked: if (root.vpn) root.vpn.setSetting("tun_strict_route", !(root.vpn.settingsState.tun_strict_route === true))
+                onClicked: if (root.vpn) root.vpn.setSetting("tun_strict_route", root.vpn.settingsState.tun_strict_route === false)
               }
 
               Text {
@@ -4142,7 +4266,7 @@ Panel {
                 foreground: root.foreground
                 fontFamily: root.fontFamily
                 titleSize: Style.font.bodySmall
-                onClicked: if (root.vpn) root.vpn.setSetting("ipv6", !(root.vpn.settingsState.ipv6 === true))
+                onClicked: if (root.vpn) root.vpn.setSetting("ipv6", root.vpn.settingsState.ipv6 === false)
               }
 
               Text {

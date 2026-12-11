@@ -127,6 +127,21 @@ REALITY_LINK = (
 
 
 class ProfileConfigTests(unittest.TestCase):
+    def test_four_space_proxy_lists_are_read(self):
+        source = """\
+proxies:
+    - name: "Wide"
+      type: vless
+      server: wide.example
+      port: 443
+      uuid: 11111111-1111-1111-1111-111111111111
+      tls: true
+"""
+        self.assertEqual(config.proxy_names(source), ["Wide"])
+        self.assertEqual(config.proxy_summaries(source)["Wide"]["type"], "vless")
+        text = config.build(source, "s", "/tmp/sock")
+        self.assertIn('name: "Wide"', text)
+
     def test_build_from_proxies_renders_manual_node(self):
         parsed = nodes.parse_link(REALITY_LINK)
         block = nodes.proxies_block([{"proxy": parsed["proxy"]}])

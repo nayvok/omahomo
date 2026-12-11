@@ -26,16 +26,24 @@ def read_stdin_text(quiet=0.25):
     """
     if sys.stdin.isatty():
         return sys.stdin.readline().strip()
+    try:
+        fd = sys.stdin.fileno()
+    except (AttributeError, ValueError, OSError):
+        return sys.stdin.read()
     chunks = []
+    # Read bytes from the descriptor directly. Mixing select() with
+    # sys.stdin.readline() is unsafe: readline() fills TextIOWrapper's internal
+    # buffer, so the lines it already consumed are invisible to select() and the
+    # loop stops early (a multi-link paste arrived as only its first line).
     while True:
-        ready, _writable, _errors = select.select([sys.stdin], [], [], quiet)
+        ready, _writable, _errors = select.select([fd], [], [], quiet)
         if not ready:
             break
-        line = sys.stdin.readline()
-        if not line:
+        chunk = os.read(fd, 65536)
+        if not chunk:
             break
-        chunks.append(line)
-    return "".join(chunks)
+        chunks.append(chunk)
+    return b"".join(chunks).decode("utf-8", errors="replace")
 
 
 def main(argv=None):
@@ -208,7 +216,7 @@ def main(argv=None):
                 version = str(json.loads(manifest.read_text(encoding="utf-8")).get("version") or "")
             except Exception:
                 version = ""
-            result = {"ok": True, "version": version or "1.0.1", "mihomo": manager.mihomo_bin()}
+            result = {"ok": True, "version": version or "unknown", "mihomo": manager.mihomo_bin()}
         elif args.command == "logs":
             result = {"ok": True, "log": manager.log_tail(30)}
         elif args.command == "profile":

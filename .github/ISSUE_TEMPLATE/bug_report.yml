@@ -1,0 +1,56 @@
+name: Bug report
+description: Something in the panel, helper or TUN setup does not work.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do not paste subscription URLs, share links, passwords or full
+        provider YAML. Replace them with `example.com` values.
+  - type: input
+    id: version
+    attributes:
+      label: Omahomo version
+      placeholder: "1.7.0"
+    validations:
+      required: true
+  - type: input
+    id: omarchy
+    attributes:
+      label: Omarchy and mihomo versions
+      placeholder: "Omarchy 4.6.1, mihomo 1.19.34"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the panel
+        2. Click ...
+        3. See ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics and logs
+      description: "`bin/omahomo doctor` output and the relevant panel error banner."
+      render: text
+  - type: dropdown
+    id: capture
+    attributes:
+      label: Capture mode
+      options:
+        - SOCKS5/HTTP
+        - System proxy
+        - TUN
+        - More than one
+        - Not connected

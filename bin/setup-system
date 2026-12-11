@@ -29,7 +29,7 @@ mihomo is not installed.
 
 Install it first, then run this setup again:
 
-  omarchy pkg aur add mihomo-bin clash-geoip
+  omarchy pkg aur add mihomo-bin
 
 EOF
   exit 1

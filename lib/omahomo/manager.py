@@ -49,6 +49,36 @@ def unit_enabled():
     return (proc.stdout or "").strip() in ("enabled", "static", "indirect", "alias")
 
 
+def unit_facts():
+    """Read active state, unit-file state and MainPID in one systemctl call.
+
+    A status poll used to spawn three ``systemctl`` processes for these values
+    plus another for the PID. One ``show`` is enough and keeps the five-second
+    refresh inexpensive on multi-monitor setups.
+    """
+    result = {"active": False, "enabled": False, "pid": 0}
+    proc = run(
+        ["systemctl", "show", "-p", "ActiveState,UnitFileState,MainPID", unit_name()],
+        timeout=5,
+    )
+    if proc.returncode != 0:
+        return result
+    for line in (proc.stdout or "").splitlines():
+        key, _, value = line.partition("=")
+        value = value.strip()
+        if key == "ActiveState":
+            result["active"] = value == "active"
+        elif key == "UnitFileState":
+            result["enabled"] = value in ("enabled", "static", "indirect", "alias")
+        elif key == "MainPID":
+            try:
+                number = int(value)
+            except ValueError:
+                number = 0
+            result["pid"] = number if number > 0 else 0
+    return result
+
+
 def unit_pid():
     proc = run(["systemctl", "show", "-p", "MainPID", "--value", unit_name()], timeout=5)
     try:

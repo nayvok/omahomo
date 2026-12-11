@@ -91,7 +91,7 @@ def _fetch_once(url, timeout=30, etag="", last_modified="", via_proxy=None, user
     opener = urllib.request.build_opener(*handlers)
     try:
         with opener.open(
-            request, timeout=min(5.0, max(1.0, float(timeout)))
+            request, timeout=min(30.0, max(1.0, float(timeout)))
         ) as response:
             response_headers = {
                 key.lower(): value for key, value in response.headers.items()

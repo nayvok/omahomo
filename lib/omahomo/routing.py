@@ -45,6 +45,7 @@ MAX_LIST_ITEMS = 1500
 MAX_ITEM_LENGTH = 320
 MAX_PROVIDERS = 64
 MAX_RULES = 5000
+MAX_STORED_PROFILES = 200
 
 ROUTE_KEYS = ("block", "proxy", "direct")
 DEFAULT_ROUTE_ORDER = ("block", "proxy", "direct")
@@ -135,6 +136,12 @@ def _http_url(value):
     return text
 
 
+def _dns_url(value):
+    # mihomo accepts DoH/DoT-style nameservers, not plain http://.
+    url = _http_url(value)
+    return url if url.lower().startswith("https://") else ""
+
+
 def _dns_hosts(value):
     if not isinstance(value, dict):
         return {}
@@ -171,10 +178,10 @@ def normalize_profile(raw):
         "DomainStrategy": _clean_text(raw.get("DomainStrategy") or "AsIs", 32),
         "FakeDNS": _bool(raw.get("FakeDNS"), False),
         "RemoteDNSType": _clean_text(raw.get("RemoteDNSType") or "DoH", 8),
-        "RemoteDNSDomain": _http_url(raw.get("RemoteDNSDomain")),
+        "RemoteDNSDomain": _dns_url(raw.get("RemoteDNSDomain")),
         "RemoteDNSIP": _clean_text(raw.get("RemoteDNSIP") or raw.get("RemoteDns") or "", 64),
         "DomesticDNSType": _clean_text(raw.get("DomesticDNSType") or "DoU", 8),
-        "DomesticDNSDomain": _http_url(raw.get("DomesticDNSDomain")),
+        "DomesticDNSDomain": _dns_url(raw.get("DomesticDNSDomain")),
         "DomesticDNSIP": _clean_text(raw.get("DomesticDNSIP") or raw.get("DomesticDns") or "", 64),
         "DnsHosts": _dns_hosts(raw.get("DnsHosts")),
         "DirectSites": _clean_list(raw.get("DirectSites")),
@@ -195,20 +202,33 @@ def normalize_profile(raw):
     return profile
 
 
-def _provider(key, behavior, url, interval=86400):
+def _catalog_name(url):
+    text = str(url or "").lower()
+    if "roscomvpn" in text:
+        return "RoscomVPN"
+    if "metacube" in text:
+        return "MetaCubeX"
+    return "Custom"
+
+
+def _provider(key, behavior, url, interval=86400, proxy="PROXY"):
     return {
         "key": key,
         "behavior": behavior,
         "format": "mrs",
         "url": url,
         "interval": int(interval),
+        "proxy": proxy,
+        "source": _catalog_name(url),
     }
 
 
 def _private_providers():
+    # Private/local lists must not depend on the tunnel being reachable: they
+    # are the rules that keep LAN traffic off the proxy. Download them direct.
     return [
-        _provider("private-domains", "domain", META_SITE % "private", 2592000),
-        _provider("private-ips", "ipcidr", META_IP % "private", 2592000),
+        _provider("private-domains", "domain", META_SITE % "private", 2592000, proxy="DIRECT"),
+        _provider("private-ips", "ipcidr", META_IP % "private", 2592000, proxy="DIRECT"),
     ]
 
 
@@ -245,12 +265,14 @@ def builtin_ids():
 
 def _site_base(profile):
     url = str(profile.get("Geositeurl") or "")
-    return ROS_SITE, "roscomvpn" in url.lower()
+    roscom = "roscomvpn" in url.lower()
+    return (ROS_SITE if roscom else META_SITE), roscom
 
 
 def _ip_base(profile):
     url = str(profile.get("Geoipurl") or "")
-    return ROS_IP, "roscomvpn" in url.lower()
+    roscom = "roscomvpn" in url.lower()
+    return (ROS_IP if roscom else META_IP), roscom
 
 
 def _provider_key(prefix, name, used):
@@ -408,6 +430,153 @@ def plan_from_data(profile):
     }
 
 
+def _invalid_categories(profile):
+    """Return category tokens whose names cannot become a valid MRS file."""
+    invalid = []
+    for key in ("DirectSites", "ProxySites", "BlockSites"):
+        for token in profile.get(key) or []:
+            text = _clean_text(token)
+            lower = text.lower()
+            for prefix in ("geosite:", "geoip:"):
+                if not lower.startswith(prefix):
+                    continue
+                name = text.split(":", 1)[1].strip().lower()
+                if not re.fullmatch(r"[a-z0-9._-]{1,80}", name):
+                    invalid.append(text[:100])
+                break
+    for key in ("DirectIp", "ProxyIp", "BlockIp"):
+        for token in profile.get(key) or []:
+            text = _clean_text(token)
+            if text.lower().startswith("geoip:"):
+                name = text.split(":", 1)[1].strip().lower()
+                if not re.fullmatch(r"[a-z0-9._-]{1,80}", name):
+                    invalid.append(text[:100])
+    return sorted(set(invalid))
+
+
+def _catalog_fallbacks(profile):
+    """Category names that fall back from RoscomVPN to MetaCubeX."""
+    _sites_base, sites_ros = _site_base(profile)
+    _ips_base, ips_ros = _ip_base(profile)
+    fallback = []
+    if sites_ros:
+        for key in ("DirectSites", "ProxySites", "BlockSites"):
+            for token in profile.get(key) or []:
+                text = _clean_text(token)
+                if not text.lower().startswith("geosite:"):
+                    continue
+                name = text.split(":", 1)[1].strip().lower()
+                name = GEOSITE_ALIASES.get(name, name)
+                if name and name not in ROSCOM_SITE_NAMES and name not in ROS_SITE_ONLY:
+                    fallback.append("geosite:" + name)
+    if ips_ros:
+        for key in ("DirectIp", "ProxyIp", "BlockIp"):
+            for token in profile.get(key) or []:
+                text = _clean_text(token)
+                if not text.lower().startswith("geoip:"):
+                    continue
+                name = text.split(":", 1)[1].strip().lower()
+                if name and name not in ROS_IP_NAMES and name not in ROS_IP_ONLY:
+                    fallback.append("geoip:" + name)
+    return sorted(set(fallback))
+
+
+def _routing_warnings(profile):
+    warnings = []
+    invalid = _invalid_categories(profile)
+    if invalid:
+        warnings.append({"code": "invalid_categories", "items": invalid[:12]})
+    for key, label in (("Geositeurl", "geosite"), ("Geoipurl", "geoip")):
+        url = str(profile.get(key) or "")
+        if url and "roscomvpn" not in url.lower():
+            warnings.append({"code": "custom_url_ignored", "kind": label, "url": url[:300]})
+    fallback = _catalog_fallbacks(profile)
+    if fallback:
+        warnings.append({"code": "roscom_fallback", "items": fallback[:12]})
+    return warnings
+
+
+def geo_summary(plan, profile=None):
+    """Summarise which MRS catalogues a routing plan will download.
+
+    ``cached`` is informational: mihomo owns the download and may refresh a
+    file at any time. It lets the details page say whether the first connect
+    still has to fetch rule data instead of implying it is already local.
+    """
+    providers = [item for item in (plan or {}).get("providers") or [] if isinstance(item, dict)]
+    counts = {}
+    for item in providers:
+        source = str(item.get("source") or _catalog_name(item.get("url")))
+        counts[source] = counts.get(source, 0) + 1
+    sources = [name for name in ("MetaCubeX", "RoscomVPN", "Custom") if name in counts]
+    cached = 0
+    updated_at = 0
+    try:
+        from . import paths
+
+        ruleset = paths.runtime_dir() / "ruleset"
+        for item in providers:
+            key = str(item.get("key") or "")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key):
+                continue
+            try:
+                stat = (ruleset / (key + ".mrs")).stat()
+            except OSError:
+                continue
+            cached += 1
+            updated_at = max(updated_at, int(stat.st_mtime))
+    except Exception:
+        pass
+    return {
+        "sources": sources,
+        "sets": len(providers),
+        "cached": cached,
+        "updated_at": updated_at,
+        "warnings": _routing_warnings(profile or {}),
+    }
+
+
+def _local_host(host):
+    value = str(host or "").strip().rstrip(".").lower()
+    if not value:
+        return True
+    if value == "localhost" or value.endswith(".local"):
+        return True
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return any(
+        (
+            address.is_private,
+            address.is_loopback,
+            address.is_link_local,
+            address.is_reserved,
+            address.is_multicast,
+            address.is_unspecified,
+        )
+    )
+
+
+def _remote_url(value):
+    """Validate a routing URL without allowing provider-controlled SSRF.
+
+    Subscription metadata can point at any URL. Localhost, link-local and
+    private ranges are not a routing source; refusing them also keeps a
+    malicious provider from probing the user's LAN through the helper.
+    """
+    url = _http_url(value)
+    if not url:
+        raise RoutingError("routing url must be http(s)")
+    try:
+        host = urllib.parse.urlsplit(url).hostname
+    except ValueError as exc:
+        raise RoutingError("routing url is invalid") from exc
+    if _local_host(host):
+        raise RoutingError("routing url points to a local address")
+    return url
+
+
 def _raw_github(url):
     parsed = urllib.parse.urlsplit(url)
     if parsed.hostname not in ("github.com", "www.github.com"):
@@ -421,15 +590,19 @@ def _raw_github(url):
 
 
 def fetch_json(url):
-    url = _raw_github(_http_url(url))
-    if not url:
-        raise RoutingError("routing url must be http(s)")
+    url = _raw_github(_remote_url(url))
     try:
         from . import subscription
 
-        body, _headers, _final = subscription.fetch(url, timeout=25, attempts=1)
+        body, _headers, final = subscription.fetch(url, timeout=25, attempts=1)
     except Exception as exc:
         raise RoutingError("routing download failed: %s" % exc) from exc
+    try:
+        final_host = urllib.parse.urlsplit(str(final or "")).hostname
+    except ValueError:
+        final_host = None
+    if final_host and _local_host(final_host):
+        raise RoutingError("routing url redirected to a local address")
     return _parse_json(body)
 
 
@@ -856,6 +1029,8 @@ def _store_profile(st, data, source="", source_profile="", source_name="", url="
         }
     )
     if existing is None:
+        if len(_stored_profiles(st)) >= MAX_STORED_PROFILES:
+            raise RoutingError("too many routing profiles")
         _stored_profiles(st).append(record)
     changed = previous != data or existing is None
     if changed:

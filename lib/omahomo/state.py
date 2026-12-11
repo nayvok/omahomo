@@ -436,25 +436,45 @@ def update(mutator):
 
 
 def set_error(message):
-    def mutate(state):
-        state["meta"]["last_error"] = str(message or "")[:600]
-        state["meta"]["last_error_at"] = int(time.time())
+    """Record an error without waiting behind a long-running mutation.
 
-    with locked():
-        state = load()
-        mutate(state)
-        save(state)
+    The failing command usually no longer holds the lock, but autoconnect or a
+    slow refresh may. Reporting the error must not turn a failure into a
+    visible hang; the next writer will persist it.
+    """
+    def mutate(state):
+        meta = state.get("meta")
+        if not isinstance(meta, dict):
+            meta = {}
+            state["meta"] = meta
+        meta["last_error"] = str(message or "")[:600]
+        meta["last_error_at"] = int(time.time())
+
+    try:
+        with locked(blocking=False):
+            state = load()
+            mutate(state)
+            save(state)
+    except LockBusy:
+        pass
 
 
 def clear_error():
     def mutate(state):
-        state["meta"]["last_error"] = ""
-        state["meta"]["last_error_at"] = 0
+        meta = state.get("meta")
+        if not isinstance(meta, dict):
+            meta = {}
+            state["meta"] = meta
+        meta["last_error"] = ""
+        meta["last_error_at"] = 0
 
-    with locked():
-        state = load()
-        mutate(state)
-        save(state)
+    try:
+        with locked(blocking=False):
+            state = load()
+            mutate(state)
+            save(state)
+    except LockBusy:
+        pass
 
 
 def secret():
@@ -467,7 +487,34 @@ def secret():
     except OSError:
         pass
     value = secrets.token_hex(24)
-    atomic_write(path, value + "\n", 0o600)
+    # Two bar instances may create the secret at the same time. Create it
+    # atomically and let the loser read the winner's value, so the config and
+    # the controller always agree on one secret.
+    try:
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        try:
+            existing = read_text(path, 128).strip()
+        except OSError:
+            existing = ""
+        if existing:
+            return existing
+        atomic_write(path, value + "\n", 0o600)
+        return value
+    except OSError:
+        atomic_write(path, value + "\n", 0o600)
+        return value
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(value + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+    except Exception:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise
     return value
 
 

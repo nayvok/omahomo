@@ -25,6 +25,31 @@ def _get(schema, key, fallback=""):
     return (proc.stdout or "").strip()
 
 
+def _all_settings():
+    """Read the whole proxy schema with one gsettings call.
+
+    ``status`` runs every five seconds; eight separate ``gsettings get``
+    invocations were the most expensive part of a poll. ``list-recursively``
+    prints the parent schema and its children, so one process is enough. A
+    missing key falls back to the old per-key read below.
+    """
+    proc = run([GSETTINGS, "list-recursively", "org.gnome.system.proxy"], timeout=5)
+    if proc.returncode != 0:
+        return None
+    result = {}
+    for line in (proc.stdout or "").splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0].startswith("org.gnome.system.proxy"):
+            result[(parts[0], parts[1])] = parts[2].strip()
+    return result or None
+
+
+def _read(table, schema, key, fallback=""):
+    if table is None:
+        return _get(schema, key, fallback)
+    return table.get((schema, key), fallback)
+
+
 def _set(schema, key, value):
     proc = run([GSETTINGS, "set", schema, key, value], timeout=5)
     return proc.returncode == 0
@@ -45,16 +70,17 @@ def _env():
 
 
 def snapshot():
+    table = _all_settings()
     return {
-        "mode": _get("org.gnome.system.proxy", "mode", "'none'"),
-        "http_host": _get("org.gnome.system.proxy.http", "host", "''"),
-        "http_port": _get("org.gnome.system.proxy.http", "port", "8080"),
-        "https_host": _get("org.gnome.system.proxy.https", "host", "''"),
-        "https_port": _get("org.gnome.system.proxy.https", "port", "8080"),
-        "socks_host": _get("org.gnome.system.proxy.socks", "host", "''"),
-        "socks_port": _get("org.gnome.system.proxy.socks", "port", "8080"),
-        "ignore_hosts": _get("org.gnome.system.proxy", "ignore-hosts", "[]"),
-        "use_same_proxy": _get("org.gnome.system.proxy", "use-same-proxy", "true"),
+        "mode": _read(table, "org.gnome.system.proxy", "mode", "'none'"),
+        "http_host": _read(table, "org.gnome.system.proxy.http", "host", "''"),
+        "http_port": _read(table, "org.gnome.system.proxy.http", "port", "8080"),
+        "https_host": _read(table, "org.gnome.system.proxy.https", "host", "''"),
+        "https_port": _read(table, "org.gnome.system.proxy.https", "port", "8080"),
+        "socks_host": _read(table, "org.gnome.system.proxy.socks", "host", "''"),
+        "socks_port": _read(table, "org.gnome.system.proxy.socks", "port", "8080"),
+        "ignore_hosts": _read(table, "org.gnome.system.proxy", "ignore-hosts", "[]"),
+        "use_same_proxy": _read(table, "org.gnome.system.proxy", "use-same-proxy", "true"),
         "env": _env(),
     }
 
@@ -138,10 +164,11 @@ def disable(snap):
 
 
 def state(port):
-    mode = _get("org.gnome.system.proxy", "mode", "'none'").strip("'")
-    host = _get("org.gnome.system.proxy.http", "host", "''").strip("'")
+    table = _all_settings()
+    mode = _read(table, "org.gnome.system.proxy", "mode", "'none'").strip("'")
+    host = _read(table, "org.gnome.system.proxy.http", "host", "''").strip("'")
     try:
-        current_port = int(_get("org.gnome.system.proxy.http", "port", "0") or 0)
+        current_port = int(_read(table, "org.gnome.system.proxy.http", "port", "0") or 0)
     except ValueError:
         current_port = 0
     return {

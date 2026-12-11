@@ -542,6 +542,13 @@ def _restore_config(text):
                     pass
         else:
             atomic_write(paths.config_file(), text, 0o600)
+            # The failed candidate is still in the check copy. Remove it so
+            # diagnostics does not report the rolled-back runtime config using
+            # the rejected candidate.
+            try:
+                os.unlink(paths.check_file())
+            except OSError:
+                pass
     except Exception:
         pass
 
@@ -678,9 +685,10 @@ def _status(st=None):
         if active_profile and active_profile.get("config_mode") == "native"
         else "managed"
     )
-    caps = manager.cap_effective() if api_up else False
-    unit_active = manager.unit_active()
-    unit_enabled = manager.unit_enabled()
+    unit_facts = manager.unit_facts()
+    unit_active = bool(unit_facts.get("active"))
+    unit_enabled = bool(unit_facts.get("enabled"))
+    caps = manager.cap_effective(unit_facts.get("pid")) if api_up else False
     return {
         "ok": True,
         "generated_at": int(time.time()),
@@ -933,9 +941,15 @@ def test_all():
         names = manager.node_names(main)
         for name in names[:80]:
             try:
-                delays.update(manager.api().node_delay(name))
+                value = manager.api().node_delay(name)
             except Exception:
                 continue
+            try:
+                delay = int(value.get("delay") or 0)
+            except (AttributeError, TypeError, ValueError):
+                continue
+            if delay > 0:
+                delays[name] = delay
     result = _status()
     result["delays"] = {k: int(v) for k, v in delays.items() if str(v).isdigit()}
     return result
@@ -1044,12 +1058,13 @@ def _prepare_subscription(body):
     if fmt == "links":
         parsed, errors = nodes.parse_links(body)
         if not parsed:
-            raise CommandFailure("subscription links have no usable servers")
-        if errors:
-            raise CommandFailure("subscription links could not be parsed: %s" % errors[0])
-        return nodes.proxies_block(parsed), "links", len(parsed)
+            detail = (": %s" % errors[0]) if errors else ""
+            raise CommandFailure("subscription links have no usable servers" + detail)
+        # Provider lists regularly mix transports. Keeping the supported nodes
+        # is better than rejecting the whole response and losing XHTTP nodes.
+        return nodes.proxies_block(parsed), "links", len(parsed), errors[:8]
     if fmt == "clash":
-        return body, "clash", len(config.proxy_names(body))
+        return body, "clash", len(config.proxy_names(body)), []
     raise CommandFailure("unsupported subscription format: %s" % fmt)
 
 
@@ -1064,11 +1079,12 @@ def _subscription_request(st, url, use_proxy, user_agent, etag="", last_modified
     )
     if body is None:
         return None
-    source, fmt, count = _prepare_subscription(body)
+    source, fmt, count, parse_errors = _prepare_subscription(body)
     meta = subscription.metadata(headers, body)
     meta["format"] = fmt
     meta["node_count"] = count
     meta["fetch_mode"] = fmt
+    meta["parse_errors"] = parse_errors
     return {
         "body": body,
         "source": source,
@@ -1077,6 +1093,7 @@ def _subscription_request(st, url, use_proxy, user_agent, etag="", last_modified
         "meta": meta,
         "format": fmt,
         "count": count,
+        "parse_errors": parse_errors,
     }
 
 
@@ -1149,7 +1166,9 @@ def profile_add_subscription(
         if interval_hours is not None:
             profiles.set_options(st, profile["id"], {"interval_hours": interval_hours})
         _import_subscription_routing(st, headers, body, profile)
-        should_activate = bool(activate)
+        # ``None`` means the caller did not decide; adding a profile is meant
+        # to make it usable immediately unless the caller explicitly opts out.
+        should_activate = True if activate is None else bool(activate)
         if should_activate:
             previous_state, previous_config = _activate(st, profile)
             _clear(st)
@@ -1170,7 +1189,7 @@ def profile_add_subscription(
         "kind": "subscription",
         "id": profile["id"],
         "added": 1,
-        "errors": [],
+        "errors": list((meta or {}).get("parse_errors") or []),
         "name": profile.get("name") or "",
         "activated": bool(st.get("active_profile") == profile["id"]),
     }
@@ -1604,6 +1623,11 @@ def profile_remove_node(profile_id, node):
 
 def _routing_apply(st, before_state, before_config):
     try:
+        # A successful policy change also retires an error from an earlier
+        # failed routing action; otherwise the banner keeps describing a state
+        # the user has already left.
+        _clear(st)
+        _meta(st)["routing_error"] = ""
         state.save(st)
         # Render even while disconnected: the service starts from this file on
         # the next connect, so a policy change must not wait for a live core.
@@ -1748,6 +1772,7 @@ def routing_show(profile_id):
         "builtin": builtin,
         "editable": bool(profile.get("editable")),
         "data": data,
+        "geo": routing.geo_summary(plan, data),
         "plan": {
             "name": plan.get("name") or profile.get("name") or "Routing",
             "rules": rules,

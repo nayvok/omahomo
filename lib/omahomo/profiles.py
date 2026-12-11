@@ -17,6 +17,8 @@ from .util import atomic_write, read_text
 
 MANUAL_ID = "manual"
 MANUAL_NAME = "Мои серверы"
+MAX_PROFILES = 500
+MAX_MANUAL_NODES = 1000
 
 PROFILE_ID = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
@@ -453,6 +455,8 @@ def add_yaml(st, body, name=""):
     text, names = _validated_yaml(body)
     profile = find(st, id_for_yaml(text))
     if profile is None:
+        if len(_profile_list(st)) >= MAX_PROFILES:
+            raise ProfileError("too many profiles")
         profile = {
             "id": id_for_yaml(text),
             "kind": "local",
@@ -513,6 +517,7 @@ def rename(st, profile_id, name):
     if not clean:
         raise ProfileError("empty profile name")
     profile["name"] = clean
+    profile["name_custom"] = True
     return profile
 
 
@@ -590,7 +595,6 @@ def upsert_subscription(st, url, body, headers, meta):
     provider = meta.get("provider") or "VPN"
     body_names = config.proxy_names(body)
     update = {
-        "name": provider,
         "provider": provider,
         "format": meta.get("format") or "clash",
         "fetch_mode": meta.get("fetch_mode") or meta.get("format") or "clash",
@@ -600,6 +604,10 @@ def upsert_subscription(st, url, body, headers, meta):
         "last_checked": meta.get("fetched_at") or int(time.time()),
         "sha256": meta.get("sha256") or "",
     }
+    # A user-chosen name survives refreshes; the provider title only seeds a
+    # profile that has never been renamed.
+    if not profile.get("name_custom"):
+        update["name"] = provider
     if not profile.get("interval_custom"):
         update["interval_hours"] = meta.get("interval_hours") or 6
     if meta.get("homepage"):
@@ -669,8 +677,8 @@ def add_links(st, text):
         if line in links:
             duplicates += 1
             continue
-        if added >= 500:
-            errors.append("too many links")
+        if len(entries) >= MAX_MANUAL_NODES:
+            errors.append("too many servers")
             break
         try:
             parsed = nodes.parse_link(line)
