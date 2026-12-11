@@ -116,7 +116,8 @@ stores it. A file with only `proxies:` starts managed. A full profile
 (`proxies` + groups/rules/DNS) keeps its own groups and rules by default, so
 the Routing page warns that its YAML overrides routing profiles; selecting a
 routing profile there switches it back to managed. Local profiles can be
-edited later; subscription YAML is read-only because a refresh replaces it.
+edited later; a subscription's YAML stays an implementation detail, so its
+details page shows traffic and expiry instead of a read-only copy.
 
 **My servers** collects standalone share links. mihomo can speak these
 protocols but does not import share links itself, so Omahomo parses each link
@@ -180,11 +181,19 @@ the port or TUN options restarts the core and briefly drops the connection.
 
 Adding a profile is one page with one paste field and one **Add** button. The
 field detects a subscription URL, server links or YAML and shows what it found
-before you submit. Subscription auto-update, the per-profile interval, the
-provider page and the YAML viewer live in the profile's details. Routing is not
-mixed into provider settings: it has its own row and its own page.
+before you submit. Subscription auto-update, the per-profile interval, traffic,
+expiry and the provider page live in the profile's details; local YAML profiles
+have their editor there. Routing is not mixed into provider settings: it has
+its own row and its own page.
 
 ![Settings: the profile, Add profile, the Routing row and the connection options](screenshots/settings.png)
+
+Profile details hold the per-profile controls: name, subscription traffic and
+expiry, auto-update and its interval, refresh, the provider page, and delete.
+A managed subscription does not expose its YAML there; only local YAML profiles
+have the editor.
+
+![Profile details: subscription traffic, expiry, auto-update and interval](screenshots/profile.png)
 
 ## At system login
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.4.1
+
+- Profile details no longer try to show subscription YAML. A managed
+  subscription has no editable source, and reading it could surface a bogus
+  "Could not read the profile YAML" error. Subscription details now show
+  traffic and expiry; the YAML editor is only on local profiles.
+- Reopening profile details while a source read is still running no longer
+  shows that error: the running read finishes, stale results are ignored, and
+  the current profile is read next.
+- The profile error banner now shows profile errors only, not an unrelated
+  VPN-wide failure.
+
 ## 1.4.0
 
 - Settings reduced to the everyday controls: profile list, **Add profile**,

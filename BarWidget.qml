@@ -50,6 +50,9 @@ Panel {
   property string detailsYaml: ""
   property string detailsIntervalDraft: "6"
   property string detailsNotice: ""
+  property string detailsSourceError: ""
+  property string detailsSourceRequest: ""
+  property bool detailsSourceQueued: false
   property bool detailsDirty: false
   property bool detailsYamlOpen: false
   property bool detailsDeletePrompt: false
@@ -141,20 +144,38 @@ Panel {
     detailsProfileId = String(id || "")
     detailsName = root.profileDisplayName(profile)
     detailsIntervalDraft = String(profile.interval_hours || 6)
-    detailsYaml = ""
     detailsNotice = ""
+    detailsDeletePrompt = false
+    root.resetDetailsSource()
+    page = 2
+    // Only a local YAML profile has an editor. A managed subscription keeps
+    // its source as an implementation detail; its details page shows traffic
+    // and expiry instead.
+    if (profile.kind === "local") Qt.callLater(function() { root.reloadProfileSource() })
+  }
+
+  function resetDetailsSource() {
+    detailsYaml = ""
+    detailsSourceError = ""
+    detailsSourceRequest = ""
+    detailsSourceQueued = false
     detailsDirty = false
     detailsYamlOpen = false
-    detailsDeletePrompt = false
-    page = 2
-    Qt.callLater(function() { root.reloadProfileSource() })
   }
 
   function reloadProfileSource() {
     if (detailsProfileId === "" || !vpn) return
     var content = contentItem()
     if (!content || !content.sourceProcess) return
-    if (content.sourceProcess.running) content.sourceProcess.running = false
+    // Reopening the page while a read is still running must not kill it:
+    // killing produced an empty result, which surfaced as a bogus YAML error.
+    if (content.sourceProcess.running) {
+      detailsSourceQueued = true
+      return
+    }
+    detailsSourceQueued = false
+    detailsSourceError = ""
+    detailsSourceRequest = detailsProfileId
     content.sourceProcess.command = [vpn.helper, "profile", "source", detailsProfileId]
     content.sourceProcess.running = true
   }
@@ -191,6 +212,39 @@ Panel {
   function openHomepage() {
     if (!detailProfile || !detailProfile.homepage) return
     Qt.openUrlExternally(String(detailProfile.homepage))
+  }
+
+  function detailSizeText(bytes) {
+    var value = Number(bytes || 0)
+    if (!isFinite(value) || value < 0) return ""
+    var amount = value / (1024 * 1024 * 1024)
+    var unit = root.t("vpn.unitGb", "GB")
+    if (amount >= 1024) {
+      amount = amount / 1024
+      unit = root.t("vpn.unitTb", "TB")
+    }
+    var rounded = Math.round(amount * 10) / 10
+    return Commons.I18n.formatNumber(rounded, rounded % 1 === 0 ? 0 : 1) + " " + unit
+  }
+
+  function detailTraffic() {
+    if (!detailProfile || detailProfile.kind !== "subscription") return ""
+    var info = detailProfile.userinfo || {}
+    var total = Number(info.total || 0)
+    if (!isFinite(total) || total <= 0) return ""
+    var used = Number(info.download || 0) + Number(info.upload || 0)
+    if (!isFinite(used) || used < 0) used = 0
+    return root.t("vpn.trafficOf", "%1 of %2")
+      .arg(root.detailSizeText(used))
+      .arg(root.detailSizeText(total))
+  }
+
+  function detailExpiry() {
+    if (!detailProfile || detailProfile.kind !== "subscription") return ""
+    var info = detailProfile.userinfo || {}
+    var expire = Number(info.expire || 0)
+    if (!isFinite(expire) || expire <= 0) return ""
+    return Qt.formatDate(new Date(expire * 1000), "dd.MM.yyyy")
   }
 
   readonly property string heroTitle: {
@@ -364,6 +418,7 @@ Panel {
     } else if (page === 2) {
       page = 1
       detailsProfileId = ""
+      root.resetDetailsSource()
       focusContent()
     } else if (page === 1) {
       page = 0
@@ -523,6 +578,7 @@ Panel {
     detailsDeletePrompt = false
     page = 1
     detailsProfileId = ""
+    root.resetDetailsSource()
     vpn.removeProfile(id)
   }
 
@@ -666,9 +722,7 @@ Panel {
       addDraft = ""
       addFromMain = false
       detailsProfileId = ""
-      detailsYaml = ""
-      detailsDirty = false
-      detailsYamlOpen = false
+      root.resetDetailsSource()
       detailsDeletePrompt = false
       routingDraft = ""
       routingPending = false
@@ -744,11 +798,13 @@ Panel {
     function onDesiredChanged() { root.maybeReconcileOnOpen() }
     function onProfileChanged() {
       if (root.page === 2 && root.detailsProfileId !== "") {
-        if (root.profileById(root.detailsProfileId)) {
-          if (!root.detailsDirty) root.reloadProfileSource()
+        var current = root.profileById(root.detailsProfileId)
+        if (current) {
+          if (!root.detailsDirty && current.kind === "local") root.reloadProfileSource()
         } else {
           root.page = 1
           root.detailsProfileId = ""
+          root.resetDetailsSource()
         }
       }
       if (root.profilePending) {
@@ -914,13 +970,29 @@ Panel {
         onExited: function(exitCode) {
           var data = null
           try { data = JSON.parse(String(sourceOut.text || "")) } catch (error) { data = null }
-          if (data && data.ok === true && typeof data.source === "string") {
-            root.detailsYaml = data.source
-            root.detailsDirty = false
+          var current = root.detailsProfileId
+          var requested = root.detailsSourceRequest
+          var resultId = data && data.profile ? String(data.profile.id || "") : ""
+          var ok = data && data.ok === true && typeof data.source === "string"
+          // A result for a profile the page no longer shows is stale: ignore
+          // it and read the current profile once the process is free.
+          if (current !== "" && requested === current) {
+            if (ok && resultId === current) {
+              root.detailsYaml = data.source
+              root.detailsDirty = false
+              root.detailsSourceError = ""
+            } else if (!ok && (resultId === "" || resultId === current)) {
+              root.detailsSourceError = data && data.error
+                ? root.vpn.localizedError(String(data.error))
+                : root.t("vpn.sourceFailed", "Could not read the profile YAML")
+            }
+          }
+          root.detailsSourceRequest = ""
+          if (root.detailsSourceQueued && current !== "") {
+            root.detailsSourceQueued = false
+            Qt.callLater(function() { root.reloadProfileSource() })
           } else {
-            root.detailsNotice = data && data.error
-              ? root.vpn.localizedError(String(data.error))
-              : root.t("vpn.sourceFailed", "Could not read the profile YAML")
+            root.detailsSourceQueued = false
           }
         }
       }
@@ -2751,12 +2823,14 @@ Panel {
             Column {
               width: parent.width
               spacing: Style.space(6)
-              visible: (!!root.vpn && root.vpn.lastError !== "") || root.detailsNotice !== ""
+              // Profile-page errors only: a VPN-wide error belongs on the
+              // main page, not on top of an unrelated profile.
+              visible: root.detailsNotice !== "" || root.detailsSourceError !== ""
 
               Text {
                 width: parent.width
                 textFormat: Text.PlainText
-                text: root.detailsNotice !== "" ? root.detailsNotice : (root.vpn ? root.vpn.errorText : "")
+                text: root.detailsNotice !== "" ? root.detailsNotice : root.detailsSourceError
                 color: root.urgent
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
@@ -2774,7 +2848,7 @@ Panel {
                 bordered: true
                 onClicked: {
                   root.detailsNotice = ""
-                  if (root.vpn) root.vpn.dismissError()
+                  root.detailsSourceError = ""
                 }
               }
             }
@@ -2819,6 +2893,72 @@ Panel {
                   enabled: !!root.detailProfile && !root.vpn.busy
                   opacity: enabled ? 1 : 0.55
                   onClicked: root.saveDetailsName()
+                }
+              }
+            }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+              visible: root.detailTraffic() !== "" || root.detailExpiry() !== ""
+
+              PanelSectionHeader {
+                text: root.t("vpn.subscription", "Subscription").toUpperCase()
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
+
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(8)
+                visible: root.detailTraffic() !== ""
+
+                Text {
+                  textFormat: Text.PlainText
+                  text: root.t("vpn.traffic", "Traffic")
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  Layout.alignment: Qt.AlignVCenter
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  textFormat: Text.PlainText
+                  text: root.detailTraffic()
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  horizontalAlignment: Text.AlignRight
+                  elide: Text.ElideLeft
+                  Layout.alignment: Qt.AlignVCenter
+                }
+              }
+
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(8)
+                visible: root.detailExpiry() !== ""
+
+                Text {
+                  textFormat: Text.PlainText
+                  text: root.t("vpn.expires", "Expires")
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  Layout.alignment: Qt.AlignVCenter
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  textFormat: Text.PlainText
+                  text: root.detailExpiry()
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  horizontalAlignment: Text.AlignRight
+                  elide: Text.ElideLeft
+                  Layout.alignment: Qt.AlignVCenter
                 }
               }
             }
@@ -2916,7 +3056,10 @@ Panel {
               }
             }
 
-            PanelSeparator { foreground: root.foreground }
+            PanelSeparator {
+              foreground: root.foreground
+              visible: !!root.detailProfile && root.detailProfile.kind === "subscription"
+            }
 
             Column {
               visible: !!root.detailProfile && root.detailProfile.kind === "manual"
@@ -2970,11 +3113,16 @@ Panel {
               }
             }
 
-            PanelSeparator { foreground: root.foreground }
+            PanelSeparator {
+              foreground: root.foreground
+              visible: !!root.detailProfile
+                && (root.detailProfile.kind === "manual" || root.detailProfile.kind === "local")
+            }
 
             Column {
               width: parent.width
               spacing: Style.space(6)
+              visible: !!root.detailProfile && root.detailProfile.kind === "local"
 
               Button {
                 width: parent.width
@@ -2998,9 +3146,7 @@ Panel {
                 Text {
                   width: parent.width
                   textFormat: Text.PlainText
-                  text: root.detailProfile && root.detailProfile.kind === "local"
-                    ? root.t("vpn.yamlEditHint", "Saving replaces this profile's YAML. Ports, TUN and the controller stay managed by Omahomo.")
-                    : root.t("vpn.yamlReadHint", "Read-only. A subscription refresh replaces this YAML.")
+                  text: root.t("vpn.yamlEditHint", "Saving replaces this profile's YAML. Ports, TUN and the controller stay managed by Omahomo.")
                   color: root.dim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
@@ -3027,7 +3173,7 @@ Panel {
                       id: detailsYamlField
                       width: parent.width
                       text: root.detailsYaml
-                      readOnly: !root.detailProfile || root.detailProfile.kind !== "local"
+                      readOnly: false
                       color: root.foreground
                       selectionColor: Style.selectionFillFor(root.foreground, root.accent)
                       selectedTextColor: root.foreground
@@ -3079,7 +3225,11 @@ Panel {
               }
             }
 
-            PanelSeparator { foreground: root.foreground }
+            PanelSeparator {
+              foreground: root.foreground
+              visible: !!root.detailProfile
+                && (root.detailProfile.kind === "manual" || root.detailProfile.kind === "local")
+            }
 
             Column {
               width: parent.width
