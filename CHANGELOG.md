@@ -9,9 +9,13 @@ All notable changes to Omahomo are documented here. The format is based on
 - Contributor documentation: `AGENTS.md`, a Contributor Covenant code of
   conduct, a support guide, a pull request template, a documentation issue
   form, issue-template links and repository ownership.
-- Repository defaults: EditorConfig, Git line-ending rules, Dependabot for
-  GitHub Actions, and CI checks for shell syntax, JSON validity, duplicate
-  workflow runs and job timeouts.
+- Repository defaults: EditorConfig, Git line-ending rules, and CI checks for
+  shell syntax, JSON validity, duplicate workflow runs and job timeouts.
+- CI actions updated to their current Node 24 releases.
+- Every panel page now shares the main page's keyboard cursor: `j`/`k` and
+  arrows move, `h`/`l` move inside the TUN stack and subscription-routing
+  pills, `Enter` opens a field or action, and `Esc` leaves a field or goes
+  back. Settings opens on the current profile, not the refresh icon.
 - README's contributor section now points to `CONTRIBUTING.md` instead of
   duplicating machine-specific paths.
 

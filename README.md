@@ -177,19 +177,24 @@ came up on `AUTO`.
 
 ## Keyboard and IPC
 
-The main page is keyboard-friendly.
+The whole panel is keyboard-friendly. The main page and every settings page
+use the same cursor.
 
 | Key | Action |
 | --- | --- |
-| `j` / `k`, arrows | Move through header → capture chips → server → list |
-| `h` / `l` | Move within the header or between capture chips |
-| `Enter` | Toggle a chip, the power switch or the gear; select a server |
-| `/` | Focus server search |
-| `r` / `t` | Refresh status / test every server |
-| `c` / `d` | Copy the exit IP / disconnect |
-| `s` / `a` | Settings / add profile |
+| `j` / `k`, arrows | Move through rows on the main page and every settings page |
+| `h` / `l` | Move within the header, capture chips, TUN stack or subscription-routing pills |
+| `Enter` | Toggle, open, select, or start editing the highlighted field |
+| `/` | Focus server search (main page) |
+| `r` / `t` | Refresh status / test every server (main page) |
+| `c` / `d` | Copy the exit IP / disconnect (main page) |
+| `s` / `a` | Settings / add profile (main page) |
 | `PageUp` / `PageDown` | Scroll the current page |
-| `Esc` | Close the list, leave settings, or close the panel |
+| `Esc` | Leave a field first, then go back or close the panel |
+
+On Settings, profile details, Routing, Advanced and the routing editor, `Enter`
+on a text field starts editing it; `Esc` returns to the row without leaving the
+page.
 
 Right-click the bar icon connects or disconnects; middle-click tests latency.
 

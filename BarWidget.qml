@@ -43,11 +43,13 @@ Panel {
   implicitHeight: button.implicitHeight
 
   // 0 = main, 1 = settings, 2 = profile details, 3 = add profile,
-  // 4 = advanced settings, 5 = routing, 6 = routing profile details.
-  // The panel is keyboard driven on the main page; the other pages focus
-  // their fields directly.
+  // 4 = advanced settings, 5 = routing, 6 = routing profile details,
+  // 7 = routing profile editor.
+  // The main page uses its own focusSection model; every other page uses one
+  // flat list of stable cursor keys.
   property int page: 0
   property bool cursorActive: false
+  property string pageCursorKey: ""
   // 0 header, 1 modes, 2 server row, 3 server list
   property int focusSection: 0
   property int headerIndex: 0
@@ -413,8 +415,11 @@ Panel {
   }
 
   function activateCursor() {
+    if (page !== 0) {
+      root.activatePageCursor()
+      return
+    }
     if (!vpn) return
-    if (page === 1) return
     if (vpn.busy) {
       root.showCaptureNotice(t("vpn.busy", "Please wait…"))
       return
@@ -440,7 +445,10 @@ Panel {
   }
 
   function moveCursor(dx, dy) {
-    if (page === 1) return
+    if (page !== 0) {
+      root.movePageCursor(dx, dy)
+      return
+    }
     if (!vpn) return
     if (!cursorActive) {
       cursorActive = true
@@ -501,6 +509,379 @@ Panel {
       closeServerList()
     } else {
       root.close()
+    }
+  }
+
+  // ---------- Keyboard cursor on the settings pages ----------
+  // Each key is stable across rebuilds, so a profile refresh or a routing
+  // detail arriving late cannot move the cursor to another row.
+  function pageCursorTargets() {
+    var keys = []
+    if (page === 1) {
+      keys.push("settings-back")
+      if (root.vpn && root.vpn.lastError !== "") keys.push("settings-dismiss")
+      var profiles = root.vpn && Array.isArray(root.vpn.profiles) ? root.vpn.profiles : []
+      if (profiles.length > 0) keys.push("settings-refresh")
+      for (var i = 0; i < profiles.length; i++) {
+        keys.push("settings-profile:" + String(profiles[i].id || ""))
+      }
+      keys.push("settings-add")
+      if (profiles.length > 0) keys.push("settings-routing")
+      keys.push("settings-auto")
+      keys.push("settings-advanced")
+    } else if (page === 2) {
+      keys.push("details-back")
+      if (root.detailsNotice !== "" || root.detailsSourceError !== "") keys.push("details-dismiss")
+      keys.push("details-name")
+      keys.push("details-name-apply")
+      var detail = root.detailProfile
+      if (detail && detail.kind === "subscription") {
+        keys.push("details-auto")
+        if (detail.auto_update === true) {
+          keys.push("details-interval")
+          keys.push("details-interval-apply")
+        }
+        keys.push("details-refresh")
+        if (String(detail.homepage || "") !== "") keys.push("details-home")
+      }
+      if (detail && detail.kind === "local") {
+        keys.push("details-yaml-toggle")
+        if (root.detailsYamlOpen) {
+          keys.push("details-yaml")
+          keys.push("details-yaml-save")
+          keys.push("details-yaml-reload")
+        }
+      }
+      if (detail) keys.push("details-delete")
+      if (root.detailsDeletePrompt) {
+        keys.push("details-delete-remove")
+        keys.push("details-delete-keep")
+      }
+    } else if (page === 4) {
+      keys.push("advanced-back")
+      keys.push("advanced-port")
+      keys.push("advanced-port-apply")
+      keys.push("advanced-tun:gvisor")
+      keys.push("advanced-tun:mixed")
+      keys.push("advanced-tun:system")
+      keys.push("advanced-mtu")
+      keys.push("advanced-mtu-apply")
+      keys.push("advanced-dns")
+      keys.push("advanced-strict")
+      keys.push("advanced-ipv6")
+      keys.push("advanced-doctor")
+      if (root.vpn && root.vpn.doctorResult) keys.push("advanced-copy")
+    } else if (page === 5) {
+      keys.push("routing-back")
+      if (root.hasRoutingSuggestion) {
+        keys.push("routing-suggestion-apply")
+        keys.push("routing-suggestion-keep")
+      }
+      var options = root.routingOptions()
+      for (var j = 0; j < options.length; j++) {
+        keys.push("routing-profile:" + String(options[j].id || ""))
+      }
+      keys.push("routing-link")
+      keys.push("routing-add")
+      keys.push("routing-create")
+      keys.push("routing-switch:ask")
+      keys.push("routing-switch:auto")
+      keys.push("routing-switch:off")
+    } else if (page === 6) {
+      keys.push("routing-detail-back")
+      if (!root.routingDetailLoading() && !root.routingDetailBuiltin() && root.routingDetailError() === "") {
+        keys.push("routing-detail-group:direct")
+        keys.push("routing-detail-group:proxy")
+        keys.push("routing-detail-group:block")
+      }
+      if (root.routingDetailEditable() && !root.routingDetailLoading()) keys.push("routing-detail-edit")
+      if (root.routingDetailUrl() !== "" && !root.routingDetailLoading()) keys.push("routing-detail-refresh")
+      if (!root.routingDetailBuiltin() && !root.routingDetailLoading() && root.routingDetailError() === "") {
+        keys.push("routing-detail-delete")
+      }
+      if (root.routingDetailDeletePrompt) {
+        keys.push("routing-detail-remove")
+        keys.push("routing-detail-keep")
+      }
+    } else if (page === 7) {
+      keys.push("editor-cancel")
+      keys.push("editor-save")
+      keys.push("editor-name")
+      keys.push("editor-global")
+      keys.push("editor-group:direct")
+      if (root.routingEditDirectOpen) {
+        keys.push("editor-direct-sites")
+        keys.push("editor-direct-ips")
+      }
+      keys.push("editor-group:proxy")
+      if (root.routingEditProxyOpen) {
+        keys.push("editor-proxy-sites")
+        keys.push("editor-proxy-ips")
+      }
+      keys.push("editor-group:block")
+      if (root.routingEditBlockOpen) {
+        keys.push("editor-block-sites")
+        keys.push("editor-block-ips")
+      }
+    }
+    return keys
+  }
+
+  function initialPageCursorKey() {
+    var keys = root.pageCursorTargets()
+    // Settings opens on the current profile, not on the refresh icon in the
+    // section header; the icon is one step up on the cursor path.
+    if (page === 1) {
+      for (var p = 0; p < keys.length; p++) {
+        if (keys[p].indexOf("settings-profile:") === 0) return keys[p]
+      }
+    }
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i].indexOf("-back") < 0 && keys[i] !== "editor-cancel") return keys[i]
+    }
+    return keys.length > 0 ? keys[0] : ""
+  }
+
+  function currentPageFlick() {
+    var content = contentItem()
+    if (!content) return null
+    if (page === 1) return content.settingsFlick
+    if (page === 2) return content.detailsFlick
+    if (page === 3) return content.addFlick
+    if (page === 4) return content.advancedFlick
+    if (page === 5) return content.routingFlick
+    if (page === 6) return content.routingDetailsFlick
+    if (page === 7) return content.routingEditorFlick
+    return content.mainFlick
+  }
+
+  function ensurePageCursorVisible(item) {
+    if (!item) return
+    var flick = root.currentPageFlick()
+    if (!flick || flick.height <= 0 || flick.contentHeight <= flick.height) return
+    var point = item.mapToItem(flick.contentItem, 0, 0)
+    var margin = Style.space(12)
+    var top = point.y
+    var bottom = top + item.height
+    var maxY = Math.max(0, flick.contentHeight - flick.height)
+    if (top < flick.contentY + margin) {
+      flick.contentY = Math.max(0, top - margin)
+    } else if (bottom > flick.contentY + flick.height - margin) {
+      flick.contentY = Math.min(maxY, bottom + margin - flick.height)
+    }
+  }
+
+  function setPageCursorKey(key) {
+    if (page === 0 || page === 3 || key === "") return
+    pageCursorKey = String(key)
+    cursorActive = true
+  }
+
+  function focusPageField(key, field) {
+    if (!field) return
+    pageCursorKey = String(key)
+    cursorActive = false
+    field.forceActiveFocus()
+  }
+
+  function leavePageField(key, item) {
+    pageCursorKey = String(key)
+    cursorActive = true
+    root.focusContent()
+    if (item) Qt.callLater(function() { root.ensurePageCursorVisible(item) })
+  }
+
+  function movePageCursor(dx, dy) {
+    var keys = root.pageCursorTargets()
+    if (keys.length === 0) return
+    if (!cursorActive || pageCursorKey === "") {
+      cursorActive = true
+      pageCursorKey = root.initialPageCursorKey()
+      return
+    }
+    if (dx !== 0) {
+      root.movePageHorizontal(dx)
+      return
+    }
+    var index = keys.indexOf(pageCursorKey)
+    if (index < 0) index = 0
+    if (dy > 0) index = Math.min(keys.length - 1, index + 1)
+    else if (dy < 0) index = Math.max(0, index - 1)
+    pageCursorKey = keys[index]
+  }
+
+  function movePageHorizontal(dx) {
+    var key = pageCursorKey
+    var prefix = ""
+    var values = []
+    if (key.indexOf("advanced-tun:") === 0) {
+      prefix = "advanced-tun:"
+      values = ["gvisor", "mixed", "system"]
+    } else if (key.indexOf("routing-switch:") === 0) {
+      prefix = "routing-switch:"
+      values = ["ask", "auto", "off"]
+    } else if (key.indexOf("routing-profile:") === 0) {
+      if (dx > 0) root.openRoutingDetails(key.slice("routing-profile:".length))
+      return
+    }
+    if (prefix === "") return
+    var index = values.indexOf(key.slice(prefix.length))
+    if (index < 0) return
+    index = Math.max(0, Math.min(values.length - 1, index + dx))
+    pageCursorKey = prefix + values[index]
+  }
+
+  function activatePageCursor() {
+    if (!cursorActive || pageCursorKey === "") {
+      cursorActive = true
+      pageCursorKey = root.initialPageCursorKey()
+      return
+    }
+    var key = pageCursorKey
+    var content = contentItem()
+    if (key === "settings-back") {
+      page = 0
+    } else if (key === "settings-dismiss") {
+      if (root.vpn) root.vpn.dismissError()
+    } else if (key === "settings-refresh") {
+      if (root.vpn && !root.vpn.busy) {
+        root.profileNotice = ""
+        root.vpn.refreshAllProfiles()
+      }
+    } else if (key.indexOf("settings-profile:") === 0) {
+      var profileId = key.slice("settings-profile:".length)
+      var profile = root.profileById(profileId)
+      if (!profile || !root.vpn) return
+      if (root.vpn.busy) {
+        root.showProfileNotice(root.t("vpn.busy", "Please wait…"))
+        return
+      }
+      if (String(root.vpn.profileId || "") === profileId) root.openProfileDetails(profileId)
+      else root.vpn.setActiveProfile(profileId)
+    } else if (key === "settings-add") {
+      root.openAddPage(false)
+    } else if (key === "settings-routing") {
+      page = 5
+    } else if (key === "settings-auto") {
+      if (root.vpn && !root.vpn.busy) {
+        root.vpn.setSetting("connect_on_login", !(root.vpn.settingsState.connect_on_login === true))
+      }
+    } else if (key === "settings-advanced") {
+      page = 4
+    } else if (key === "details-back") {
+      page = 1
+      root.detailsProfileId = ""
+      root.resetDetailsSource()
+      root.focusContent()
+    } else if (key === "details-dismiss") {
+      root.detailsNotice = ""
+      root.detailsSourceError = ""
+    } else if (key === "details-name") {
+      root.focusPageField(key, content ? content.detailsNameField : null)
+    } else if (key === "details-name-apply") {
+      root.saveDetailsName()
+    } else if (key === "details-auto") {
+      root.setDetailsAutoUpdate(!(root.detailProfile && root.detailProfile.auto_update === true))
+    } else if (key === "details-interval") {
+      root.focusPageField(key, content ? content.detailsIntervalField : null)
+    } else if (key === "details-interval-apply") {
+      root.applyDetailsInterval()
+    } else if (key === "details-refresh") {
+      if (root.vpn) root.vpn.refreshProfile(root.detailsProfileId)
+    } else if (key === "details-home") {
+      root.openHomepage()
+    } else if (key === "details-yaml-toggle") {
+      root.detailsYamlOpen = !root.detailsYamlOpen
+    } else if (key === "details-yaml") {
+      root.focusPageField(key, content ? content.detailsYamlField : null)
+    } else if (key === "details-yaml-save") {
+      root.saveDetailsYaml()
+    } else if (key === "details-yaml-reload") {
+      root.reloadProfileSource()
+    } else if (key === "details-delete") {
+      root.detailsDeletePrompt = !root.detailsDeletePrompt
+    } else if (key === "details-delete-remove") {
+      root.deleteDetailsProfile()
+    } else if (key === "details-delete-keep") {
+      root.detailsDeletePrompt = false
+    } else if (key === "advanced-back") {
+      page = 1
+    } else if (key === "advanced-port") {
+      root.focusPageField(key, content ? content.portField : null)
+    } else if (key === "advanced-port-apply") {
+      root.applyPort()
+    } else if (key.indexOf("advanced-tun:") === 0) {
+      root.setTunStack(key.slice("advanced-tun:".length))
+    } else if (key === "advanced-mtu") {
+      root.focusPageField(key, content ? content.tunMtuField : null)
+    } else if (key === "advanced-mtu-apply") {
+      root.applyTunMtu()
+    } else if (key === "advanced-dns") {
+      if (root.vpn && !root.vpn.busy) {
+        root.vpn.setSetting("use_provider_dns", root.vpn.settingsState.use_provider_dns === false)
+      }
+    } else if (key === "advanced-strict") {
+      if (root.vpn && !root.vpn.busy) {
+        root.vpn.setSetting("tun_strict_route", root.vpn.settingsState.tun_strict_route === false)
+      }
+    } else if (key === "advanced-ipv6") {
+      if (root.vpn && !root.vpn.busy) root.vpn.setSetting("ipv6", root.vpn.settingsState.ipv6 === false)
+    } else if (key === "advanced-doctor") {
+      if (root.vpn && !root.vpn.busy) root.vpn.runDoctor()
+    } else if (key === "advanced-copy") {
+      if (root.vpn) root.vpn.copyText(root.reportText())
+    } else if (key === "routing-back") {
+      page = 1
+    } else if (key === "routing-suggestion-apply") {
+      root.applyRouting(root.routingSuggestion.id)
+    } else if (key === "routing-suggestion-keep") {
+      root.dismissRoutingSuggestion()
+    } else if (key.indexOf("routing-profile:") === 0) {
+      root.applyRouting(key.slice("routing-profile:".length))
+    } else if (key === "routing-link") {
+      root.focusPageField(key, content ? content.routingField : null)
+    } else if (key === "routing-add") {
+      root.addRoutingDraft()
+    } else if (key === "routing-create") {
+      root.openRoutingEditor("")
+    } else if (key.indexOf("routing-switch:") === 0) {
+      if (root.vpn) root.vpn.setRoutingSwitch(key.slice("routing-switch:".length))
+    } else if (key === "routing-detail-back") {
+      root.closeRoutingDetails()
+    } else if (key.indexOf("routing-detail-group:") === 0) {
+      root.toggleRoutingDetailGroup(key.slice("routing-detail-group:".length))
+    } else if (key === "routing-detail-edit") {
+      root.openRoutingEditor(root.routingDetailId)
+    } else if (key === "routing-detail-refresh") {
+      if (root.vpn) root.vpn.refreshRouting(root.routingDetailId)
+    } else if (key === "routing-detail-delete") {
+      root.routingDetailDeletePrompt = !root.routingDetailDeletePrompt
+    } else if (key === "routing-detail-remove") {
+      root.deleteRoutingDetail()
+    } else if (key === "routing-detail-keep") {
+      root.routingDetailDeletePrompt = false
+    } else if (key === "editor-cancel") {
+      root.closeRoutingEditor()
+    } else if (key === "editor-save") {
+      root.saveRoutingEditor()
+    } else if (key === "editor-name") {
+      root.focusPageField(key, content ? content.routingEditNameField : null)
+    } else if (key === "editor-global") {
+      root.routingEditGlobalProxy = !root.routingEditGlobalProxy
+    } else if (key.indexOf("editor-group:") === 0) {
+      root.toggleRoutingEditGroup(key.slice("editor-group:".length))
+    } else if (key === "editor-direct-sites") {
+      root.focusPageField(key, content ? content.routingEditDirectSitesField : null)
+    } else if (key === "editor-direct-ips") {
+      root.focusPageField(key, content ? content.routingEditDirectIpsField : null)
+    } else if (key === "editor-proxy-sites") {
+      root.focusPageField(key, content ? content.routingEditProxySitesField : null)
+    } else if (key === "editor-proxy-ips") {
+      root.focusPageField(key, content ? content.routingEditProxyIpsField : null)
+    } else if (key === "editor-block-sites") {
+      root.focusPageField(key, content ? content.routingEditBlockSitesField : null)
+    } else if (key === "editor-block-ips") {
+      root.focusPageField(key, content ? content.routingEditBlockIpsField : null)
     }
   }
 
@@ -1154,6 +1535,12 @@ Panel {
 
 
   onPageChanged: {
+    pageCursorKey = ""
+    cursorActive = false
+    if (page === 1 || page === 2 || page === 4 || page === 5 || page === 6) {
+      pageCursorKey = root.initialPageCursorKey()
+      cursorActive = pageCursorKey !== ""
+    }
     if (page !== 5 && page !== 6) routingDetailPendingId = ""
     if (page === 1) {
       routingDraft = ""
@@ -1404,6 +1791,7 @@ Panel {
       id: keyCatcher
       anchors.fill: parent
       implicitHeight: body.implicitHeight
+      property alias mainFlick: mainFlick
       property alias serverList: serverList
       property alias settingsFlick: settingsFlick
       property alias advancedFlick: advancedFlick
@@ -2063,6 +2451,9 @@ Panel {
                 fontSize: Style.font.bodySmall
                 bordered: true
                 verticalPadding: Style.space(6)
+                hasCursor: root.cursorActive && root.pageCursorKey === "settings-back"
+                onHovered: function(on) { if (on) root.setPageCursorKey("settings-back") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(settingsBack)
                 onClicked: {
                   root.page = 0
                   root.focusContent()
@@ -2100,6 +2491,7 @@ Panel {
               }
 
               Button {
+                id: settingsDismiss
                 visible: !!root.vpn && root.vpn.lastError !== ""
                 text: root.t("vpn.dismiss", "Dismiss")
                 foreground: root.foreground
@@ -2107,6 +2499,9 @@ Panel {
                 fontSize: Style.font.caption
                 verticalPadding: Style.space(5)
                 bordered: true
+                hasCursor: root.cursorActive && root.pageCursorKey === "settings-dismiss"
+                onHovered: function(on) { if (on) root.setPageCursorKey("settings-dismiss") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(settingsDismiss)
                 onClicked: if (root.vpn) root.vpn.dismissError()
               }
             }
@@ -2133,13 +2528,17 @@ Panel {
                 Item { Layout.fillWidth: true; implicitHeight: 1 }
 
                 PanelActionButton {
+                  id: settingsRefresh
                   iconText: "󰑐"
                   tooltipText: root.t("vpn.refreshAll", "Refresh all")
                   foreground: root.foreground
                   fontFamily: root.fontFamily
                   enabled: !!root.vpn && root.vpn.profiles.length > 0 && !root.vpn.busy
                   opacity: enabled ? 1 : 0.55
+                  hasCursor: root.cursorActive && root.pageCursorKey === "settings-refresh"
                   Layout.alignment: Qt.AlignVCenter
+                  onHovered: function(on) { if (on) root.setPageCursorKey("settings-refresh") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(settingsRefresh)
                   onClicked: {
                     root.profileNotice = ""
                     if (root.vpn) root.vpn.refreshAllProfiles()
@@ -2171,17 +2570,23 @@ Panel {
                     width: parent ? parent.width : 0
                     implicitHeight: Math.max(Style.space(44), profileContent.implicitHeight + Style.space(12))
                     readonly property bool isActive: !!root.vpn && root.vpn.profileId === modelData.id
-                    hasCursor: root.hoveredProfile === modelData.id
+                    readonly property string cursorKey: "settings-profile:" + String(modelData.id || "")
+                    hasCursor: root.cursorActive && root.pageCursorKey === cursorKey
                     current: isActive
                     foreground: root.foreground
+                    onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(profileRow)
 
                     MouseArea {
                       anchors.fill: parent
                       hoverEnabled: true
                       cursorShape: Qt.PointingHandCursor
                       onContainsMouseChanged: {
-                        if (containsMouse) root.hoveredProfile = modelData.id
-                        else if (root.hoveredProfile === modelData.id) root.hoveredProfile = ""
+                        if (containsMouse) {
+                          root.hoveredProfile = modelData.id
+                          root.setPageCursorKey(profileRow.cursorKey)
+                        } else if (root.hoveredProfile === modelData.id) {
+                          root.hoveredProfile = ""
+                        }
                       }
                       onClicked: {
                         if (!root.vpn) return
@@ -2255,6 +2660,7 @@ Panel {
               }
 
               Button {
+                id: settingsAdd
                 width: parent.width
                 text: root.vpn && root.vpn.adding
                   ? root.t("vpn.adding", "Adding…")
@@ -2263,6 +2669,9 @@ Panel {
                 foreground: root.foreground
                 fontFamily: root.fontFamily
                 fontSize: Style.font.bodySmall
+                hasCursor: root.cursorActive && root.pageCursorKey === "settings-add"
+                onHovered: function(on) { if (on) root.setPageCursorKey("settings-add") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(settingsAdd)
                 bordered: true
                 verticalPadding: Style.space(8)
                 enabled: !(root.vpn && root.vpn.busy)
@@ -2300,12 +2709,15 @@ Panel {
                 implicitHeight: Math.max(Style.space(44), routingSettingsContent.implicitHeight + Style.space(12))
                 foreground: root.foreground
                 opacity: root.vpn && root.vpn.profiles.length > 0 ? 1 : 0.55
+                hasCursor: root.cursorActive && root.pageCursorKey === "settings-routing"
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingSettingsRow)
 
                 MouseArea {
                   anchors.fill: parent
                   enabled: !!root.vpn && root.vpn.profiles.length > 0 && !root.vpn.busy
                   hoverEnabled: true
                   cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                  onContainsMouseChanged: if (containsMouse) root.setPageCursorKey("settings-routing")
                   onClicked: {
                     root.page = 5
                     root.focusContent()
@@ -2357,6 +2769,7 @@ Panel {
               }
 
               Toggle {
+                id: settingsAuto
                 width: parent.width
                 label: root.t("vpn.connectAutomatically", "Connect automatically")
                 checked: !!root.vpn && root.vpn.settingsState.connect_on_login === true
@@ -2364,6 +2777,9 @@ Panel {
                 fontFamily: root.fontFamily
                 titleSize: Style.font.bodySmall
                 opacity: root.vpn && root.vpn.busy ? 0.6 : 1
+                hasCursor: root.cursorActive && root.pageCursorKey === "settings-auto"
+                onHovered: function(on) { if (on) root.setPageCursorKey("settings-auto") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(settingsAuto)
                 onClicked: {
                   if (!root.vpn || root.vpn.busy) return
                   root.vpn.setSetting("connect_on_login", !(root.vpn.settingsState.connect_on_login === true))
@@ -2378,11 +2794,14 @@ Panel {
               width: parent.width
               implicitHeight: Math.max(Style.space(44), advancedContent.implicitHeight + Style.space(12))
               foreground: root.foreground
+              hasCursor: root.cursorActive && root.pageCursorKey === "settings-advanced"
+              onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(advancedRow)
 
               MouseArea {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
+                onContainsMouseChanged: if (containsMouse) root.setPageCursorKey("settings-advanced")
                 onClicked: {
                   root.page = 4
                   root.focusContent()
@@ -2498,6 +2917,9 @@ Panel {
                 fontSize: Style.font.bodySmall
                 bordered: true
                 verticalPadding: Style.space(6)
+                hasCursor: root.cursorActive && root.pageCursorKey === "routing-back"
+                onHovered: function(on) { if (on) root.setPageCursorKey("routing-back") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingBack)
                 onClicked: {
                   root.page = 1
                   root.focusContent()
@@ -2580,6 +3002,7 @@ Panel {
                 spacing: Style.space(6)
 
                 Button {
+                  id: routingSuggestionApply
                   Layout.fillWidth: true
                   text: root.t("vpn.routingSwitchTo", "Switch to it")
                   foreground: root.accent
@@ -2589,10 +3012,14 @@ Panel {
                   verticalPadding: Style.space(6)
                   bordered: true
                   enabled: !!root.vpn && !root.vpn.busy
+                  hasCursor: root.cursorActive && root.pageCursorKey === "routing-suggestion-apply"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("routing-suggestion-apply") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingSuggestionApply)
                   onClicked: root.applyRouting(root.routingSuggestion.id)
                 }
 
                 Button {
+                  id: routingSuggestionKeep
                   Layout.fillWidth: true
                   text: root.t("vpn.routingKeep", "Keep current")
                   foreground: root.foreground
@@ -2601,6 +3028,9 @@ Panel {
                   verticalPadding: Style.space(6)
                   bordered: true
                   enabled: !!root.vpn && !root.vpn.busy
+                  hasCursor: root.cursorActive && root.pageCursorKey === "routing-suggestion-keep"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("routing-suggestion-keep") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingSuggestionKeep)
                   onClicked: root.dismissRoutingSuggestion()
                 }
               }
@@ -2626,14 +3056,18 @@ Panel {
                   required property var modelData
                   width: parent ? parent.width : 0
                   implicitHeight: Math.max(Style.space(48), routingOptionContent.implicitHeight + Style.space(14))
+                  readonly property string cursorKey: "routing-profile:" + String(modelData.id || "")
+                  hasCursor: root.cursorActive && root.pageCursorKey === cursorKey
                   current: root.routingOptionSelected(modelData.id)
                   foreground: root.foreground
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingOption)
 
                   MouseArea {
                     anchors.fill: parent
                     enabled: !!root.vpn && !root.vpn.busy
                     hoverEnabled: true
                     cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onContainsMouseChanged: if (containsMouse) root.setPageCursorKey(routingOption.cursorKey)
                     onClicked: root.applyRouting(routingOption.modelData.id)
                   }
 
@@ -2732,10 +3166,10 @@ Panel {
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
                 verticalPadding: Style.space(7)
+                hasCursor: root.cursorActive && root.pageCursorKey === "routing-link"
                 onTextChanged: root.routingDraft = text
                 Keys.onEscapePressed: function(event) {
-                  root.page = 1
-                  root.focusContent()
+                  root.leavePageField("routing-link", routingField)
                   event.accepted = true
                 }
                 Keys.onReturnPressed: function(event) {
@@ -2745,6 +3179,7 @@ Panel {
               }
 
               Button {
+                id: routingAdd
                 text: root.t("vpn.add", "Add")
                 foreground: root.foreground
                 fontFamily: root.fontFamily
@@ -2755,6 +3190,9 @@ Panel {
                 Layout.alignment: Qt.AlignVCenter
                 enabled: root.routingDraft.trim() !== "" && !(root.vpn && root.vpn.busy)
                 opacity: enabled ? 1 : 0.55
+                hasCursor: root.cursorActive && root.pageCursorKey === "routing-add"
+                onHovered: function(on) { if (on) root.setPageCursorKey("routing-add") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingAdd)
                 onClicked: root.addRoutingDraft()
               }
             }
@@ -2770,6 +3208,7 @@ Panel {
             }
 
             Button {
+              id: routingCreate
               width: parent.width
               text: root.t("vpn.routingCreate", "Create a profile")
               iconText: "󰐕"
@@ -2780,6 +3219,9 @@ Panel {
               bordered: true
               enabled: !!root.vpn && !root.vpn.busy
               opacity: enabled ? 1 : 0.55
+              hasCursor: root.cursorActive && root.pageCursorKey === "routing-create"
+              onHovered: function(on) { if (on) root.setPageCursorKey("routing-create") }
+              onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingCreate)
               onClicked: root.openRoutingEditor("")
             }
 
@@ -2824,7 +3266,9 @@ Panel {
                 ]
 
                 delegate: Button {
+                  id: routingSwitchPill
                   required property var modelData
+                  readonly property string cursorKey: "routing-switch:" + String(modelData.key || "")
                   Layout.fillWidth: true
                   text: modelData.label
                   foreground: root.foreground
@@ -2835,6 +3279,9 @@ Panel {
                   bordered: true
                   selected: !!root.vpn && String(root.vpn.routingSwitch || "auto") === modelData.key
                   enabled: !!root.vpn && !root.vpn.busy
+                  hasCursor: root.cursorActive && root.pageCursorKey === cursorKey
+                  onHovered: function(on) { if (on) root.setPageCursorKey(cursorKey) }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingSwitchPill)
                   onClicked: if (root.vpn) root.vpn.setRoutingSwitch(modelData.key)
                 }
               }
@@ -2899,6 +3346,9 @@ Panel {
                 fontSize: Style.font.bodySmall
                 bordered: true
                 verticalPadding: Style.space(6)
+                hasCursor: root.cursorActive && root.pageCursorKey === "routing-detail-back"
+                onHovered: function(on) { if (on) root.setPageCursorKey("routing-detail-back") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailsBack)
                 onClicked: root.closeRoutingDetails()
               }
 
@@ -3110,14 +3560,19 @@ Panel {
                   readonly property var group: root.routingDetailGroup(modelData.key)
 
                   CursorSurface {
+                    id: routingDetailGroupRow
+                    readonly property string cursorKey: "routing-detail-group:" + String(modelData.key || "")
                     width: parent.width
                     implicitHeight: Math.max(Style.space(44), groupHeader.implicitHeight + Style.space(12))
                     foreground: root.foreground
+                    hasCursor: root.cursorActive && root.pageCursorKey === cursorKey
+                    onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailGroupRow)
 
                     MouseArea {
                       anchors.fill: parent
                       hoverEnabled: true
                       cursorShape: Qt.PointingHandCursor
+                      onContainsMouseChanged: if (containsMouse) root.setPageCursorKey(parent.cursorKey)
                       onClicked: root.toggleRoutingDetailGroup(modelData.key)
                     }
 
@@ -3247,6 +3702,7 @@ Panel {
             }
 
             Button {
+              id: routingDetailEdit
               visible: root.routingDetailEditable() && !root.routingDetailLoading()
               width: parent.width
               text: root.t("vpn.routingEdit", "Edit profile")
@@ -3258,10 +3714,14 @@ Panel {
               verticalPadding: Style.space(7)
               bordered: true
               enabled: !!root.vpn && !root.vpn.busy
+              hasCursor: root.cursorActive && root.pageCursorKey === "routing-detail-edit"
+              onHovered: function(on) { if (on) root.setPageCursorKey("routing-detail-edit") }
+              onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailEdit)
               onClicked: root.openRoutingEditor(root.routingDetailId)
             }
 
             Button {
+              id: routingDetailRefresh
               visible: root.routingDetailUrl() !== "" && !root.routingDetailLoading()
               width: parent.width
               text: root.t("vpn.routingRefresh", "Refresh profile")
@@ -3272,10 +3732,14 @@ Panel {
               verticalPadding: Style.space(7)
               bordered: true
               enabled: !!root.vpn && !root.vpn.busy
+              hasCursor: root.cursorActive && root.pageCursorKey === "routing-detail-refresh"
+              onHovered: function(on) { if (on) root.setPageCursorKey("routing-detail-refresh") }
+              onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailRefresh)
               onClicked: if (root.vpn) root.vpn.refreshRouting(root.routingDetailId)
             }
 
             Button {
+              id: routingDetailDelete
               visible: !root.routingDetailBuiltin() && !root.routingDetailLoading()
                 && root.routingDetailError() === ""
               width: parent.width
@@ -3288,6 +3752,9 @@ Panel {
               verticalPadding: Style.space(7)
               bordered: true
               enabled: !!root.vpn && !root.vpn.busy
+              hasCursor: root.cursorActive && root.pageCursorKey === "routing-detail-delete"
+              onHovered: function(on) { if (on) root.setPageCursorKey("routing-detail-delete") }
+              onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailDelete)
               onClicked: root.routingDetailDeletePrompt = !root.routingDetailDeletePrompt
             }
 
@@ -3308,6 +3775,7 @@ Panel {
               }
 
               Button {
+                id: routingDetailRemove
                 text: root.t("vpn.remove", "Remove")
                 foreground: root.urgent
                 accent: root.urgent
@@ -3316,10 +3784,14 @@ Panel {
                 verticalPadding: Style.space(5)
                 bordered: true
                 Layout.alignment: Qt.AlignVCenter
+                hasCursor: root.cursorActive && root.pageCursorKey === "routing-detail-remove"
+                onHovered: function(on) { if (on) root.setPageCursorKey("routing-detail-remove") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailRemove)
                 onClicked: root.deleteRoutingDetail()
               }
 
               Button {
+                id: routingDetailKeep
                 text: root.t("vpn.keep", "Keep")
                 foreground: root.foreground
                 fontFamily: root.fontFamily
@@ -3327,6 +3799,9 @@ Panel {
                 verticalPadding: Style.space(5)
                 bordered: true
                 Layout.alignment: Qt.AlignVCenter
+                hasCursor: root.cursorActive && root.pageCursorKey === "routing-detail-keep"
+                onHovered: function(on) { if (on) root.setPageCursorKey("routing-detail-keep") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailKeep)
                 onClicked: root.routingDetailDeletePrompt = false
               }
             }
@@ -3382,6 +3857,7 @@ Panel {
               spacing: Style.space(6)
 
               Button {
+                id: editorCancel
                 text: root.t("vpn.cancel", "Cancel")
                 iconText: "󰅖"
                 foreground: root.foreground
@@ -3390,12 +3866,16 @@ Panel {
                 verticalPadding: Style.space(6)
                 bordered: true
                 enabled: !root.routingEditPending
+                hasCursor: root.cursorActive && root.pageCursorKey === "editor-cancel"
+                onHovered: function(on) { if (on) root.setPageCursorKey("editor-cancel") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(editorCancel)
                 onClicked: root.closeRoutingEditor()
               }
 
               Item { Layout.fillWidth: true; implicitHeight: 1 }
 
               Button {
+                id: editorSave
                 text: root.routingEditPending
                   ? root.t("vpn.saving", "Saving…")
                   : root.t("vpn.save", "Save")
@@ -3406,6 +3886,9 @@ Panel {
                 verticalPadding: Style.space(6)
                 bordered: true
                 enabled: !!root.vpn && !root.vpn.busy && !root.routingEditPending
+                hasCursor: root.cursorActive && root.pageCursorKey === "editor-save"
+                onHovered: function(on) { if (on) root.setPageCursorKey("editor-save") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(editorSave)
                 onClicked: root.saveRoutingEditor()
               }
             }
@@ -3452,17 +3935,26 @@ Panel {
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
               verticalPadding: Style.space(7)
+              hasCursor: root.cursorActive && root.pageCursorKey === "editor-name"
               onTextChanged: root.routingEditName = text
+              Keys.onEscapePressed: function(event) {
+                root.leavePageField("editor-name", routingEditNameField)
+                event.accepted = true
+              }
               Keys.onReturnPressed: root.saveRoutingEditor()
             }
 
             Toggle {
+              id: editorGlobal
               width: parent.width
               label: root.t("vpn.routingGlobalProxy", "Everything else through VPN")
               checked: root.routingEditGlobalProxy
               foreground: root.foreground
               fontFamily: root.fontFamily
               titleSize: Style.font.bodySmall
+              hasCursor: root.cursorActive && root.pageCursorKey === "editor-global"
+              onHovered: function(on) { if (on) root.setPageCursorKey("editor-global") }
+              onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(editorGlobal)
               onClicked: root.routingEditGlobalProxy = !root.routingEditGlobalProxy
             }
 
@@ -3502,14 +3994,19 @@ Panel {
               spacing: Style.space(4)
 
               CursorSurface {
+                id: editorDirectGroup
+                readonly property string cursorKey: "editor-group:direct"
                 width: parent.width
                 implicitHeight: Math.max(Style.space(44), directHeader.implicitHeight + Style.space(12))
                 foreground: root.foreground
+                hasCursor: root.cursorActive && root.pageCursorKey === cursorKey
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(editorDirectGroup)
 
                 MouseArea {
                   anchors.fill: parent
                   hoverEnabled: true
                   cursorShape: Qt.PointingHandCursor
+                  onContainsMouseChanged: if (containsMouse) root.setPageCursorKey(parent.cursorKey)
                   onClicked: root.toggleRoutingEditGroup("direct")
                 }
 
@@ -3578,7 +4075,8 @@ Panel {
                   width: parent.width
                   height: Style.space(104)
                   color: "transparent"
-                  borderSpec: Border.controlSpec(routingEditDirectSitesField.activeFocus ? "focus" : "normal", root.foreground, root.accent)
+                  borderSpec: Border.controlSpec(routingEditDirectSitesField.activeFocus ? "focus"
+                    : (root.cursorActive && root.pageCursorKey === "editor-direct-sites" ? "hover-cursor" : "normal"), root.foreground, root.accent)
                   radius: Style.cornerRadius
 
                   Flickable {
@@ -3603,6 +4101,10 @@ Panel {
                       wrapMode: TextArea.Wrap
                       selectByMouse: true
                       background: null
+                      Keys.onEscapePressed: function(event) {
+                        root.leavePageField("editor-direct-sites", routingEditDirectSitesField)
+                        event.accepted = true
+                      }
                       onTextChanged: root.routingEditDirectSites = text
                     }
                   }
@@ -3620,7 +4122,8 @@ Panel {
                   width: parent.width
                   height: Style.space(78)
                   color: "transparent"
-                  borderSpec: Border.controlSpec(routingEditDirectIpsField.activeFocus ? "focus" : "normal", root.foreground, root.accent)
+                  borderSpec: Border.controlSpec(routingEditDirectIpsField.activeFocus ? "focus"
+                    : (root.cursorActive && root.pageCursorKey === "editor-direct-ips" ? "hover-cursor" : "normal"), root.foreground, root.accent)
                   radius: Style.cornerRadius
 
                   Flickable {
@@ -3645,6 +4148,10 @@ Panel {
                       wrapMode: TextArea.Wrap
                       selectByMouse: true
                       background: null
+                      Keys.onEscapePressed: function(event) {
+                        root.leavePageField("editor-direct-ips", routingEditDirectIpsField)
+                        event.accepted = true
+                      }
                       onTextChanged: root.routingEditDirectIps = text
                     }
                   }
@@ -3658,14 +4165,19 @@ Panel {
               spacing: Style.space(4)
 
               CursorSurface {
+                id: editorProxyGroup
+                readonly property string cursorKey: "editor-group:proxy"
                 width: parent.width
                 implicitHeight: Math.max(Style.space(44), proxyHeader.implicitHeight + Style.space(12))
                 foreground: root.foreground
+                hasCursor: root.cursorActive && root.pageCursorKey === cursorKey
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(editorProxyGroup)
 
                 MouseArea {
                   anchors.fill: parent
                   hoverEnabled: true
                   cursorShape: Qt.PointingHandCursor
+                  onContainsMouseChanged: if (containsMouse) root.setPageCursorKey(parent.cursorKey)
                   onClicked: root.toggleRoutingEditGroup("proxy")
                 }
 
@@ -3734,7 +4246,8 @@ Panel {
                   width: parent.width
                   height: Style.space(104)
                   color: "transparent"
-                  borderSpec: Border.controlSpec(routingEditProxySitesField.activeFocus ? "focus" : "normal", root.foreground, root.accent)
+                  borderSpec: Border.controlSpec(routingEditProxySitesField.activeFocus ? "focus"
+                    : (root.cursorActive && root.pageCursorKey === "editor-proxy-sites" ? "hover-cursor" : "normal"), root.foreground, root.accent)
                   radius: Style.cornerRadius
 
                   Flickable {
@@ -3759,6 +4272,10 @@ Panel {
                       wrapMode: TextArea.Wrap
                       selectByMouse: true
                       background: null
+                      Keys.onEscapePressed: function(event) {
+                        root.leavePageField("editor-proxy-sites", routingEditProxySitesField)
+                        event.accepted = true
+                      }
                       onTextChanged: root.routingEditProxySites = text
                     }
                   }
@@ -3776,7 +4293,8 @@ Panel {
                   width: parent.width
                   height: Style.space(78)
                   color: "transparent"
-                  borderSpec: Border.controlSpec(routingEditProxyIpsField.activeFocus ? "focus" : "normal", root.foreground, root.accent)
+                  borderSpec: Border.controlSpec(routingEditProxyIpsField.activeFocus ? "focus"
+                    : (root.cursorActive && root.pageCursorKey === "editor-proxy-ips" ? "hover-cursor" : "normal"), root.foreground, root.accent)
                   radius: Style.cornerRadius
 
                   Flickable {
@@ -3801,6 +4319,10 @@ Panel {
                       wrapMode: TextArea.Wrap
                       selectByMouse: true
                       background: null
+                      Keys.onEscapePressed: function(event) {
+                        root.leavePageField("editor-proxy-ips", routingEditProxyIpsField)
+                        event.accepted = true
+                      }
                       onTextChanged: root.routingEditProxyIps = text
                     }
                   }
@@ -3814,14 +4336,19 @@ Panel {
               spacing: Style.space(4)
 
               CursorSurface {
+                id: editorBlockGroup
+                readonly property string cursorKey: "editor-group:block"
                 width: parent.width
                 implicitHeight: Math.max(Style.space(44), blockHeader.implicitHeight + Style.space(12))
                 foreground: root.foreground
+                hasCursor: root.cursorActive && root.pageCursorKey === cursorKey
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(editorBlockGroup)
 
                 MouseArea {
                   anchors.fill: parent
                   hoverEnabled: true
                   cursorShape: Qt.PointingHandCursor
+                  onContainsMouseChanged: if (containsMouse) root.setPageCursorKey(parent.cursorKey)
                   onClicked: root.toggleRoutingEditGroup("block")
                 }
 
@@ -3890,7 +4417,8 @@ Panel {
                   width: parent.width
                   height: Style.space(104)
                   color: "transparent"
-                  borderSpec: Border.controlSpec(routingEditBlockSitesField.activeFocus ? "focus" : "normal", root.foreground, root.accent)
+                  borderSpec: Border.controlSpec(routingEditBlockSitesField.activeFocus ? "focus"
+                    : (root.cursorActive && root.pageCursorKey === "editor-block-sites" ? "hover-cursor" : "normal"), root.foreground, root.accent)
                   radius: Style.cornerRadius
 
                   Flickable {
@@ -3915,6 +4443,10 @@ Panel {
                       wrapMode: TextArea.Wrap
                       selectByMouse: true
                       background: null
+                      Keys.onEscapePressed: function(event) {
+                        root.leavePageField("editor-block-sites", routingEditBlockSitesField)
+                        event.accepted = true
+                      }
                       onTextChanged: root.routingEditBlockSites = text
                     }
                   }
@@ -3932,7 +4464,8 @@ Panel {
                   width: parent.width
                   height: Style.space(78)
                   color: "transparent"
-                  borderSpec: Border.controlSpec(routingEditBlockIpsField.activeFocus ? "focus" : "normal", root.foreground, root.accent)
+                  borderSpec: Border.controlSpec(routingEditBlockIpsField.activeFocus ? "focus"
+                    : (root.cursorActive && root.pageCursorKey === "editor-block-ips" ? "hover-cursor" : "normal"), root.foreground, root.accent)
                   radius: Style.cornerRadius
 
                   Flickable {
@@ -3957,6 +4490,10 @@ Panel {
                       wrapMode: TextArea.Wrap
                       selectByMouse: true
                       background: null
+                      Keys.onEscapePressed: function(event) {
+                        root.leavePageField("editor-block-ips", routingEditBlockIpsField)
+                        event.accepted = true
+                      }
                       onTextChanged: root.routingEditBlockIps = text
                     }
                   }
@@ -4023,6 +4560,9 @@ Panel {
                 fontSize: Style.font.bodySmall
                 bordered: true
                 verticalPadding: Style.space(6)
+                hasCursor: root.cursorActive && root.pageCursorKey === "advanced-back"
+                onHovered: function(on) { if (on) root.setPageCursorKey("advanced-back") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(advancedBack)
                 onClicked: {
                   root.page = 1
                   root.focusContent()
@@ -4080,10 +4620,10 @@ Panel {
                   horizontalAlignment: TextInput.AlignHCenter
                   verticalPadding: Style.space(7)
                   validator: IntValidator { bottom: 1024; top: 65535 }
+                  hasCursor: root.cursorActive && root.pageCursorKey === "advanced-port"
                   onTextChanged: root.portDraft = text
                   Keys.onEscapePressed: function(event) {
-                    root.page = 1
-                    root.focusContent()
+                    root.leavePageField("advanced-port", portField)
                     event.accepted = true
                   }
                   Keys.onReturnPressed: function(event) {
@@ -4093,6 +4633,7 @@ Panel {
                 }
 
                 Button {
+                  id: advancedPortApply
                   text: root.t("vpn.apply", "Apply")
                   foreground: root.foreground
                   fontFamily: root.fontFamily
@@ -4103,6 +4644,9 @@ Panel {
                   Layout.alignment: Qt.AlignVCenter
                   enabled: !(root.vpn && root.vpn.busy)
                   opacity: enabled ? 1 : 0.55
+                  hasCursor: root.cursorActive && root.pageCursorKey === "advanced-port-apply"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("advanced-port-apply") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(advancedPortApply)
                   onClicked: root.applyPort()
                 }
 
@@ -4140,7 +4684,9 @@ Panel {
                   ]
 
                   delegate: Button {
+                    id: tunStackButton
                     required property var modelData
+                    readonly property string cursorKey: "advanced-tun:" + String(modelData.key || "")
                     Layout.fillWidth: true
                     text: modelData.label
                     foreground: root.foreground
@@ -4151,6 +4697,9 @@ Panel {
                     bordered: true
                     selected: !!root.vpn && String(root.vpn.settingsState.tun_stack || "gvisor") === modelData.key
                     enabled: !!root.vpn && !root.vpn.busy
+                    hasCursor: root.cursorActive && root.pageCursorKey === cursorKey
+                    onHovered: function(on) { if (on) root.setPageCursorKey(cursorKey) }
+                    onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(tunStackButton)
                     onClicked: root.setTunStack(modelData.key)
                   }
                 }
@@ -4181,11 +4730,17 @@ Panel {
                   horizontalAlignment: TextInput.AlignHCenter
                   verticalPadding: Style.space(7)
                   validator: IntValidator { bottom: 1280; top: 9000 }
+                  hasCursor: root.cursorActive && root.pageCursorKey === "advanced-mtu"
                   onTextChanged: root.tunMtuDraft = text
+                  Keys.onEscapePressed: function(event) {
+                    root.leavePageField("advanced-mtu", tunMtuField)
+                    event.accepted = true
+                  }
                   Keys.onReturnPressed: root.applyTunMtu()
                 }
 
                 Button {
+                  id: advancedMtuApply
                   text: root.t("vpn.apply", "Apply")
                   foreground: root.foreground
                   fontFamily: root.fontFamily
@@ -4194,6 +4749,9 @@ Panel {
                   bordered: true
                   enabled: !!root.vpn && !root.vpn.busy
                   opacity: enabled ? 1 : 0.55
+                  hasCursor: root.cursorActive && root.pageCursorKey === "advanced-mtu-apply"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("advanced-mtu-apply") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(advancedMtuApply)
                   onClicked: root.applyTunMtu()
                 }
 
@@ -4220,12 +4778,16 @@ Panel {
               }
 
               Toggle {
+                id: advancedDns
                 width: parent.width
                 label: root.t("vpn.providerDns", "Provider DNS")
                 checked: !root.vpn || root.vpn.settingsState.use_provider_dns !== false
                 foreground: root.foreground
                 fontFamily: root.fontFamily
                 titleSize: Style.font.bodySmall
+                hasCursor: root.cursorActive && root.pageCursorKey === "advanced-dns"
+                onHovered: function(on) { if (on) root.setPageCursorKey("advanced-dns") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(advancedDns)
                 onClicked: if (root.vpn) root.vpn.setSetting("use_provider_dns", root.vpn.settingsState.use_provider_dns === false)
               }
 
@@ -4240,12 +4802,16 @@ Panel {
               }
 
               Toggle {
+                id: advancedStrict
                 width: parent.width
                 label: root.t("vpn.strictRoute", "Strict TUN route")
                 checked: !root.vpn || root.vpn.settingsState.tun_strict_route !== false
                 foreground: root.foreground
                 fontFamily: root.fontFamily
                 titleSize: Style.font.bodySmall
+                hasCursor: root.cursorActive && root.pageCursorKey === "advanced-strict"
+                onHovered: function(on) { if (on) root.setPageCursorKey("advanced-strict") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(advancedStrict)
                 onClicked: if (root.vpn) root.vpn.setSetting("tun_strict_route", root.vpn.settingsState.tun_strict_route === false)
               }
 
@@ -4260,12 +4826,16 @@ Panel {
               }
 
               Toggle {
+                id: advancedIpv6
                 width: parent.width
                 label: root.t("vpn.ipv6", "IPv6")
                 checked: !root.vpn || root.vpn.settingsState.ipv6 !== false
                 foreground: root.foreground
                 fontFamily: root.fontFamily
                 titleSize: Style.font.bodySmall
+                hasCursor: root.cursorActive && root.pageCursorKey === "advanced-ipv6"
+                onHovered: function(on) { if (on) root.setPageCursorKey("advanced-ipv6") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(advancedIpv6)
                 onClicked: if (root.vpn) root.vpn.setSetting("ipv6", root.vpn.settingsState.ipv6 === false)
               }
 
@@ -4296,6 +4866,7 @@ Panel {
                   spacing: Style.space(6)
 
                   Button {
+                    id: advancedDoctor
                     Layout.fillWidth: true
                     text: root.vpn && root.vpn.busy && root.vpn.actionName === "doctor"
                       ? root.t("vpn.busy", "Please wait…")
@@ -4307,10 +4878,14 @@ Panel {
                     bordered: true
                     enabled: !(root.vpn && root.vpn.busy)
                     opacity: enabled ? 1 : 0.55
+                    hasCursor: root.cursorActive && root.pageCursorKey === "advanced-doctor"
+                    onHovered: function(on) { if (on) root.setPageCursorKey("advanced-doctor") }
+                    onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(advancedDoctor)
                     onClicked: if (root.vpn) root.vpn.runDoctor()
                   }
 
                   Button {
+                    id: advancedCopy
                     visible: !!root.vpn && !!root.vpn.doctorResult
                     Layout.fillWidth: true
                     text: root.t("vpn.copyReport", "Copy report")
@@ -4320,6 +4895,9 @@ Panel {
                     fontSize: Style.font.bodySmall
                     verticalPadding: Style.space(7)
                     bordered: true
+                    hasCursor: root.cursorActive && root.pageCursorKey === "advanced-copy"
+                    onHovered: function(on) { if (on) root.setPageCursorKey("advanced-copy") }
+                    onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(advancedCopy)
                     onClicked: if (root.vpn) root.vpn.copyText(root.reportText())
                   }
                 }
@@ -4648,6 +5226,9 @@ Panel {
                 fontSize: Style.font.bodySmall
                 bordered: true
                 verticalPadding: Style.space(6)
+                hasCursor: root.cursorActive && root.pageCursorKey === "details-back"
+                onHovered: function(on) { if (on) root.setPageCursorKey("details-back") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(detailsBack)
                 onClicked: {
                   root.page = 1
                   root.detailsProfileId = ""
@@ -4693,12 +5274,16 @@ Panel {
               }
 
               Button {
+                id: detailsDismiss
                 text: root.t("vpn.dismiss", "Dismiss")
                 foreground: root.foreground
                 fontFamily: root.fontFamily
                 fontSize: Style.font.caption
                 verticalPadding: Style.space(5)
                 bordered: true
+                hasCursor: root.cursorActive && root.pageCursorKey === "details-dismiss"
+                onHovered: function(on) { if (on) root.setPageCursorKey("details-dismiss") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(detailsDismiss)
                 onClicked: {
                   root.detailsNotice = ""
                   root.detailsSourceError = ""
@@ -4732,11 +5317,17 @@ Panel {
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.bodySmall
                   verticalPadding: Style.space(7)
+                  hasCursor: root.cursorActive && root.pageCursorKey === "details-name"
                   onTextChanged: root.detailsName = text
+                  Keys.onEscapePressed: function(event) {
+                    root.leavePageField("details-name", detailsNameField)
+                    event.accepted = true
+                  }
                   Keys.onReturnPressed: root.saveDetailsName()
                 }
 
                 Button {
+                  id: detailsNameApply
                   text: root.t("vpn.apply", "Apply")
                   foreground: root.foreground
                   fontFamily: root.fontFamily
@@ -4745,6 +5336,9 @@ Panel {
                   bordered: true
                   enabled: !!root.detailProfile && !root.vpn.busy
                   opacity: enabled ? 1 : 0.55
+                  hasCursor: root.cursorActive && root.pageCursorKey === "details-name-apply"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("details-name-apply") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(detailsNameApply)
                   onClicked: root.saveDetailsName()
                 }
               }
@@ -4881,12 +5475,16 @@ Panel {
               }
 
               Toggle {
+                id: detailsAutoUpdate
                 width: parent.width
                 label: root.t("vpn.autoUpdate", "Update automatically")
                 checked: !!root.detailProfile && root.detailProfile.auto_update === true
                 foreground: root.foreground
                 fontFamily: root.fontFamily
                 titleSize: Style.font.bodySmall
+                hasCursor: root.cursorActive && root.pageCursorKey === "details-auto"
+                onHovered: function(on) { if (on) root.setPageCursorKey("details-auto") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(detailsAutoUpdate)
                 onClicked: root.setDetailsAutoUpdate(!(root.detailProfile && root.detailProfile.auto_update === true))
               }
 
@@ -4907,7 +5505,12 @@ Panel {
                   horizontalAlignment: TextInput.AlignHCenter
                   verticalPadding: Style.space(7)
                   validator: IntValidator { bottom: 1; top: 168 }
+                  hasCursor: root.cursorActive && root.pageCursorKey === "details-interval"
                   onTextChanged: root.detailsIntervalDraft = text
+                  Keys.onEscapePressed: function(event) {
+                    root.leavePageField("details-interval", detailsIntervalField)
+                    event.accepted = true
+                  }
                   Keys.onReturnPressed: root.applyDetailsInterval()
                 }
 
@@ -4921,6 +5524,7 @@ Panel {
                 }
 
                 Button {
+                  id: detailsIntervalApply
                   text: root.t("vpn.apply", "Apply")
                   foreground: root.foreground
                   fontFamily: root.fontFamily
@@ -4929,6 +5533,9 @@ Panel {
                   bordered: true
                   enabled: !!root.detailProfile && !root.vpn.busy
                   opacity: enabled ? 1 : 0.55
+                  hasCursor: root.cursorActive && root.pageCursorKey === "details-interval-apply"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("details-interval-apply") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(detailsIntervalApply)
                   onClicked: root.applyDetailsInterval()
                 }
 
@@ -4936,6 +5543,7 @@ Panel {
               }
 
               Button {
+                id: detailsRefresh
                 width: parent.width
                 text: root.t("vpn.refreshNow", "Refresh now")
                 iconText: "󰑐"
@@ -4946,10 +5554,14 @@ Panel {
                 bordered: true
                 enabled: !!root.detailProfile && !root.vpn.busy
                 opacity: enabled ? 1 : 0.55
+                hasCursor: root.cursorActive && root.pageCursorKey === "details-refresh"
+                onHovered: function(on) { if (on) root.setPageCursorKey("details-refresh") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(detailsRefresh)
                 onClicked: if (root.vpn) root.vpn.refreshProfile(root.detailsProfileId)
               }
 
               Button {
+                id: detailsHome
                 visible: !!root.detailProfile && String(root.detailProfile.homepage || "") !== ""
                 text: root.t("vpn.openHomepage", "Open provider page")
                 iconText: "󰏌"
@@ -4958,6 +5570,9 @@ Panel {
                 fontSize: Style.font.bodySmall
                 verticalPadding: Style.space(7)
                 bordered: true
+                hasCursor: root.cursorActive && root.pageCursorKey === "details-home"
+                onHovered: function(on) { if (on) root.setPageCursorKey("details-home") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(detailsHome)
                 onClicked: root.openHomepage()
               }
             }
@@ -5031,6 +5646,7 @@ Panel {
               visible: !!root.detailProfile && root.detailProfile.kind === "local"
 
               Button {
+                id: detailsYamlToggle
                 width: parent.width
                 text: root.detailsYamlOpen
                   ? root.t("vpn.hideYaml", "Hide YAML")
@@ -5041,6 +5657,9 @@ Panel {
                 fontSize: Style.font.bodySmall
                 verticalPadding: Style.space(6)
                 bordered: true
+                hasCursor: root.cursorActive && root.pageCursorKey === "details-yaml-toggle"
+                onHovered: function(on) { if (on) root.setPageCursorKey("details-yaml-toggle") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(detailsYamlToggle)
                 onClicked: root.detailsYamlOpen = !root.detailsYamlOpen
               }
 
@@ -5063,7 +5682,8 @@ Panel {
                   width: parent.width
                   height: Style.space(190)
                   color: "transparent"
-                  borderSpec: Border.controlSpec(detailsYamlField.activeFocus ? "focus" : "normal", root.foreground, root.accent)
+                  borderSpec: Border.controlSpec(detailsYamlField.activeFocus ? "focus"
+                    : (root.cursorActive && root.pageCursorKey === "details-yaml" ? "hover-cursor" : "normal"), root.foreground, root.accent)
                   radius: Style.cornerRadius
 
                   Flickable {
@@ -5088,6 +5708,10 @@ Panel {
                       wrapMode: TextArea.NoWrap
                       selectByMouse: true
                       background: null
+                      Keys.onEscapePressed: function(event) {
+                        root.leavePageField("details-yaml", detailsYamlField)
+                        event.accepted = true
+                      }
                       onTextChanged: {
                         if (root.detailsYaml !== text) {
                           root.detailsYaml = text
@@ -5103,6 +5727,7 @@ Panel {
                   spacing: Style.space(6)
 
                   Button {
+                    id: detailsYamlSave
                     visible: !!root.detailProfile && root.detailProfile.kind === "local"
                     text: root.vpn && root.vpn.busy ? root.t("vpn.busy", "Please wait…") : root.t("vpn.saveYaml", "Save YAML")
                     foreground: root.foreground
@@ -5112,10 +5737,14 @@ Panel {
                     bordered: true
                     enabled: root.detailsDirty && !root.vpn.busy
                     opacity: enabled ? 1 : 0.55
+                    hasCursor: root.cursorActive && root.pageCursorKey === "details-yaml-save"
+                    onHovered: function(on) { if (on) root.setPageCursorKey("details-yaml-save") }
+                    onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(detailsYamlSave)
                     onClicked: root.saveDetailsYaml()
                   }
 
                   Button {
+                    id: detailsYamlReload
                     text: root.t("vpn.reloadYaml", "Reload")
                     foreground: root.foreground
                     fontFamily: root.fontFamily
@@ -5123,6 +5752,9 @@ Panel {
                     verticalPadding: Style.space(7)
                     bordered: true
                     enabled: !root.vpn.busy
+                    hasCursor: root.cursorActive && root.pageCursorKey === "details-yaml-reload"
+                    onHovered: function(on) { if (on) root.setPageCursorKey("details-yaml-reload") }
+                    onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(detailsYamlReload)
                     onClicked: root.reloadProfileSource()
                   }
 
@@ -5142,6 +5774,7 @@ Panel {
               spacing: Style.space(6)
 
               Button {
+                id: detailsDelete
                 width: parent.width
                 text: root.t("vpn.deleteProfile", "Delete profile")
                 iconText: "󰆴"
@@ -5153,6 +5786,9 @@ Panel {
                 bordered: true
                 enabled: !!root.detailProfile && !root.vpn.busy
                 opacity: enabled ? 1 : 0.55
+                hasCursor: root.cursorActive && root.pageCursorKey === "details-delete"
+                onHovered: function(on) { if (on) root.setPageCursorKey("details-delete") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(detailsDelete)
                 onClicked: root.detailsDeletePrompt = !root.detailsDeletePrompt
               }
 
@@ -5173,6 +5809,7 @@ Panel {
                 }
 
                 Button {
+                  id: detailsDeleteRemove
                   text: root.t("vpn.remove", "Remove")
                   foreground: root.urgent
                   accent: root.urgent
@@ -5181,10 +5818,14 @@ Panel {
                   verticalPadding: Style.space(5)
                   bordered: true
                   Layout.alignment: Qt.AlignVCenter
+                  hasCursor: root.cursorActive && root.pageCursorKey === "details-delete-remove"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("details-delete-remove") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(detailsDeleteRemove)
                   onClicked: root.deleteDetailsProfile()
                 }
 
                 Button {
+                  id: detailsDeleteKeep
                   text: root.t("vpn.keep", "Keep")
                   foreground: root.foreground
                   fontFamily: root.fontFamily
@@ -5192,6 +5833,9 @@ Panel {
                   verticalPadding: Style.space(5)
                   bordered: true
                   Layout.alignment: Qt.AlignVCenter
+                  hasCursor: root.cursorActive && root.pageCursorKey === "details-delete-keep"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("details-delete-keep") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(detailsDeleteKeep)
                   onClicked: root.detailsDeletePrompt = false
                 }
               }
