@@ -1579,6 +1579,7 @@ def routing_set(profile_id):
         active["config_mode"] = "managed"
     _settings(st)["routing"] = value
     _settings(st)["routing_explicit"] = True
+    routing.clear_suggestion(st)
     _meta(st)["routing_error"] = ""
     _routing_apply(st, before_state, before_config)
     return _status(st)
@@ -1615,6 +1616,7 @@ def routing_use(value):
             active["config_mode"] = "managed"
             _settings(st)["routing"] = value
             _settings(st)["routing_explicit"] = True
+        routing.clear_suggestion(st)
         _meta(st)["routing_error"] = ""
         previous_state, previous_config = _activate(st, active)
         _clear(st)
@@ -1635,6 +1637,64 @@ def routing_use(value):
     result = _status(st)
     result["summary"] = {"routing": value, "profile": active["id"]}
     return result
+
+
+def routing_show(profile_id):
+    st = _load()
+    profile_id = str(profile_id or "").strip()
+    builtin = profile_id in routing.BUILTIN_IDS
+    if builtin:
+        plan = routing.builtin_plan(profile_id)
+        profile = {
+            "id": profile_id,
+            "name": plan.get("name") or "Routing",
+            "source": "builtin",
+            "source_name": "",
+            "auto": False,
+            "url": "",
+            "updated_at": 0,
+            "last_updated": 0,
+        }
+        data = {}
+    else:
+        record = routing.find(st, profile_id)
+        if not record:
+            raise CommandFailure("unknown routing profile")
+        profile = routing.public(record)
+        data = record.get("data") or {}
+        try:
+            plan = routing.plan_from_data(data)
+        except routing.RoutingError as exc:
+            plan = {"name": profile.get("name") or "Routing", "rules": [], "providers": [], "dns": {}}
+            profile["error"] = str(exc)
+    rules = plan.get("rules") or []
+    providers = plan.get("providers") or []
+    return {
+        "ok": True,
+        "profile": profile,
+        "builtin": builtin,
+        "plan": {
+            "name": plan.get("name") or profile.get("name") or "Routing",
+            "rules": rules,
+            "providers": providers,
+            "dns": plan.get("dns") or {},
+        },
+        "counts": {
+            "rules": len(rules),
+            "providers": len(providers),
+            "proxy": len(data.get("ProxySites") or []) + len(data.get("ProxyIp") or []),
+            "direct": len(data.get("DirectSites") or []) + len(data.get("DirectIp") or []),
+            "block": len(data.get("BlockSites") or []) + len(data.get("BlockIp") or []),
+        },
+    }
+
+
+@mutating
+def routing_suggestion_clear():
+    st = _load()
+    routing.clear_suggestion(st)
+    state.save(st)
+    return _status(st)
 
 
 @mutating
@@ -1672,9 +1732,14 @@ def routing_remove(profile_id):
         raise CommandFailure("built-in routing cannot be removed")
     before_state = copy.deepcopy(st)
     before_config = _snapshot_config()
+    was_selected = routing.selected(st) == profile_id
     if not routing.remove(st, profile_id):
         raise CommandFailure("unknown routing profile")
-    _settings(st)["routing_explicit"] = True
+    if was_selected:
+        # Deleting the active policy is a deliberate choice to fall back to
+        # the built-in default; do not let the next subscription refresh
+        # silently select another profile.
+        _settings(st)["routing_explicit"] = True
     _meta(st)["routing_error"] = ""
     _routing_apply(st, before_state, before_config)
     return _status(st)
@@ -1699,8 +1764,14 @@ def routing_refresh(profile_id=None):
 
 
 def _import_subscription_routing(st, headers, body, profile):
-    """Install routes shipped by a subscription, without failing the profile."""
-    before = routing.selected(st)
+    """Install routes shipped by a subscription, without failing the profile.
+
+    A missing routing header is not proof that the provider deleted its rules:
+    the response may be partial or the metadata may have failed to load. Keep
+    the last known profiles instead of deleting them. A changed profile updates
+    its stored record; what happens to the current selection is controlled by
+    ``routing_switch`` (auto, ask or off).
+    """
     outcome = routing.import_candidates(
         st,
         headers,
@@ -1713,27 +1784,39 @@ def _import_subscription_routing(st, headers, body, profile):
     else:
         _meta(st)["routing_error"] = ""
     installed = [item for item, _changed in outcome["installed"]]
-    changed = [item["id"] for item, updated in outcome["installed"] if updated]
-    if not outcome["errors"]:
-        keep = {item["id"] for item in installed}
-        replaced_selection = False
-        for stale in routing.for_source(st, profile.get("id") or ""):
-            if stale["id"] in keep:
-                continue
-            was_selected = routing.selected(st) == stale["id"]
-            if routing.remove(st, stale["id"]) and was_selected:
-                replaced_selection = True
-        if replaced_selection:
-            if installed:
-                _settings(st)["routing"] = installed[-1]["id"]
-                changed.append(installed[-1]["id"])
-            else:
-                _settings(st)["routing_explicit"] = False
-                changed.append(routing.BUILTIN_DEFAULT)
+    fresh = [item for item, updated in outcome["installed"] if updated]
+    changed = [item["id"] for item in fresh]
     settings = _settings(st)
-    if installed and before == routing.BUILTIN_DEFAULT and not settings.get("routing_explicit"):
-        settings["routing"] = installed[-1]["id"]
-        settings["routing_explicit"] = True
+    candidate = None
+    if fresh:
+        auto_fresh = [item for item in fresh if item.get("auto")]
+        candidate = (auto_fresh or fresh)[-1]
+    if candidate is not None and not outcome["errors"]:
+        mode = routing.switch_mode(st)
+        selected = routing.selected(st)
+        selected_profile = routing.find(st, selected)
+        owns_selection = bool(
+            selected_profile
+            and selected_profile.get("source_profile") == (profile.get("id") or "")
+        )
+        active = profiles.active(st)
+        native_active = bool(active and active.get("config_mode") == "native")
+        if mode == "auto" and not native_active and (
+            not settings.get("routing_explicit") or owns_selection
+        ):
+            if settings.get("routing") != candidate["id"]:
+                settings["routing"] = candidate["id"]
+                settings["routing_explicit"] = True
+                if candidate["id"] not in changed:
+                    changed.append(candidate["id"])
+            routing.clear_suggestion(st)
+        elif mode == "ask":
+            if selected != candidate["id"]:
+                routing.set_suggestion(st, candidate)
+            else:
+                routing.clear_suggestion(st)
+        else:
+            routing.clear_suggestion(st)
     return {"installed": installed, "changed": changed, "errors": outcome["errors"]}
 
 
@@ -1863,6 +1946,13 @@ def settings_set(key, value):
         _settings(st)["connect_on_login"] = str(value).lower() in ("1", "true", "yes", "on")
     elif key == "routing":
         return routing_set(value)
+    elif key == "routing_switch":
+        mode = str(value or "").strip().lower()
+        if mode not in routing.SWITCH_MODES:
+            raise CommandFailure("unknown routing switch mode")
+        _settings(st)["routing_switch"] = mode
+        if mode != "ask":
+            routing.clear_suggestion(st)
     elif key == "capture":
         return set_capture(value)
     elif key == "mode":

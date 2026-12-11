@@ -47,6 +47,11 @@ assert.strictEqual(
   Model.profileMetaLine(sub, (key, english) => english, fmt, undefined, n => n + " servers"),
   "59 servers · until 02.06.2027"
 )
+const ru = (key, english) => key === "vpn.expires" ? "до %1" : english
+assert.strictEqual(
+  Model.profileMetaLine(sub, ru, fmt, undefined, n => n + " серверов"),
+  "59 серверов · до 02.06.2027"
+)
 
 // Status precedence: checking -> installed -> error -> busy -> profile -> state.
 assert.strictEqual(Model.statusTitle({ statusReady: false }, (k, e) => e), "Checking…")

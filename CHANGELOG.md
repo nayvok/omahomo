@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.5.0
+
+- Routing refreshes no longer delete a profile just because a response did
+  not carry routing metadata. The last known profiles stay; a changed profile
+  is updated, a new or renamed one is added. Removing a subscription still
+  removes the routes it owned.
+- New **Subscription routing** setting with **Ask**, **Automatically** and
+  **Keep current**. In Ask mode a new profile is offered at the top of the
+  Routing page and in the settings row; nothing switches until confirmed.
+  Automatically still leaves an explicitly chosen profile of another source
+  alone.
+- Imported routing profiles now open a details page with source, rule and
+  rule-set counts, the rendered mihomo rules, and use, refresh and delete
+  actions. The list action is a settings icon instead of a row of chevrons.
+- A **Create a profile** form builds a simple routing preset from a name and
+  through-VPN, direct and blocked lists. Entries accept `domain:`,
+  `geosite:`, `geoip:`, IP addresses and CIDR ranges.
+- Provider details show the server count and last update time next to traffic
+  and expiry.
+- Advanced settings expose provider DNS and the strict TUN route; the local
+  port is filled in when the page opens.
+- The add-profile page states that the same field accepts a subscription,
+  server links or a YAML profile.
+
 ## 1.4.1
 
 - Profile details no longer try to show subscription YAML. A managed

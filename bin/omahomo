@@ -136,6 +136,9 @@ def main(argv=None):
     routing_import.add_argument("--stdin", action="store_true", help="read the profile from stdin")
     routing_refresh = routing_sub.add_parser("refresh")
     routing_refresh.add_argument("id", nargs="?")
+    routing_show = routing_sub.add_parser("show")
+    routing_show.add_argument("id")
+    routing_sub.add_parser("suggest-clear")
 
     setting = sub.add_parser("setting")
     setting_sub = setting.add_subparsers(dest="setting_command")
@@ -288,6 +291,10 @@ def main(argv=None):
                 result = commands.routing_import(value)
             elif args.routing_command == "refresh":
                 result = commands.routing_refresh(args.id)
+            elif args.routing_command == "show":
+                result = commands.routing_show(args.id)
+            elif args.routing_command == "suggest-clear":
+                result = commands.routing_suggestion_clear()
             else:
                 parser.error("routing subcommand required")
                 return 2

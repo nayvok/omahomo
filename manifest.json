@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.nayvok.omahomo",
   "name": "Omahomo",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "author": "nayvok",
   "license": "MIT",
   "description": "Subscriptions, server links and YAML VPN profiles for the Omarchy bar, powered by mihomo: provider routing, independent SOCKS5, system proxy and TUN capture, multiple profiles and fast server switching.",

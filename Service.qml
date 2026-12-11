@@ -24,6 +24,9 @@ Item {
   property var profile: null
   property var profiles: []
   property var routingState: ({})
+  property var routingDetail: null
+  property string routingDetailFor: ""
+  property string routingDetailPending: ""
   property bool mainGroupSelectable: true
   property string exitIp: ""
   property var nodes: []
@@ -69,6 +72,8 @@ Item {
   readonly property string routingId: routingState ? String(routingState.selected || "") : ""
   readonly property string routingSource: routingState ? String(routingState.source || "managed") : "managed"
   readonly property string routingError: routingState ? String(routingState.error || "") : ""
+  readonly property string routingSwitch: routingState ? String(routingState.switch || "auto") : "auto"
+  readonly property var routingSuggestion: routingState && routingState.suggestion && typeof routingState.suggestion === "object" ? routingState.suggestion : ({})
   readonly property string profileId: profile ? String(profile.id || "") : ""
   readonly property string profileName: profile ? String(profile.name || profile.provider || "") : ""
   readonly property string providerLabel: {
@@ -309,6 +314,29 @@ Item {
     }
   }
 
+  Process {
+    id: routingDetailProcess
+    command: [root.helper, "routing", "show"]
+    stdout: StdioCollector { id: routingDetailOut; waitForEnd: true }
+    stderr: StdioCollector { id: routingDetailErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      var data = null
+      try { data = JSON.parse(String(routingDetailOut.text || "")) } catch (error) { data = null }
+      if (data && data.ok === true && data.profile && String(data.profile.id || "") === root.routingDetailFor) {
+        root.routingDetail = data
+      } else if (data && data.ok === false && String(root.routingDetailFor) !== "") {
+        root.routingDetail = { ok: false, error: String(data.error || "") }
+      } else if (!data && exitCode !== 0) {
+        root.routingDetail = { ok: false, error: String(routingDetailErr.text || "").trim() }
+      }
+      if (root.routingDetailPending !== "") {
+        var next = root.routingDetailPending
+        root.routingDetailPending = ""
+        Qt.callLater(function() { root.loadRoutingDetail(next) })
+      }
+    }
+  }
+
   Timer {
     id: poll
     interval: Math.max(2, root.refreshIntervalSec) * 1000
@@ -442,6 +470,7 @@ Item {
       }
       // Apply first, then release busy/pending so the UI never shows a
       // half-applied state between the two.
+      var wasRouting = root.actionName === "routing" || root.actionName === "setting"
       root.busy = false
       root.testing = false
       root.subscribing = false
@@ -449,6 +478,7 @@ Item {
       root.pendingLayer = ""
       root.actionName = ""
       if (applied) root.maybeScheduleReconcile()
+      if (wasRouting && root.routingDetailFor !== "") root.loadRoutingDetail(root.routingDetailFor)
       root.refresh()
     }
   }
@@ -554,6 +584,31 @@ Item {
     var value = String(id || "")
     if (value === "" || busy) return false
     return startAction(["routing", "refresh", value], "", "routing")
+  }
+
+  function setRoutingSwitch(value) {
+    var mode = String(value || "")
+    if (mode === "" || busy) return false
+    return startAction(["setting", "set", "routing_switch", mode], "", "setting")
+  }
+
+  function dismissRoutingSuggestion() {
+    if (busy) return false
+    return startAction(["routing", "suggest-clear"], "", "routing")
+  }
+
+  function loadRoutingDetail(id) {
+    var value = String(id || "")
+    if (value === "") return false
+    routingDetailFor = value
+    routingDetail = null
+    if (routingDetailProcess.running) {
+      routingDetailPending = value
+      return true
+    }
+    routingDetailProcess.command = [helper, "routing", "show", value]
+    routingDetailProcess.running = true
+    return true
   }
 
   function setActiveProfile(id) {

@@ -146,15 +146,27 @@ not a provider setting. Base profiles are always present:
 - **Direct** — everything direct, private ranges stay local.
 
 Profiles can also be imported. A subscription may ship one in its metadata;
-it then appears under its provider name (for example, RoscomVPN), is selected
-by default when the current choice is still neutral, and is updated in place
-on refresh. Different subscriptions can bring different profiles, or none at
-all. The same configuration can be added by hand from a URL, a Happ/INCY
-deeplink, base64, or the JSON itself, and refreshed independently.
+it then appears under its provider name (for example, RoscomVPN). A refresh
+that no longer carries routing metadata does not delete the last known
+profile: the response may be partial or the metadata may have failed to load.
+A changed profile is updated in place; a new or renamed one is added. What
+happens to the current choice is set under **Subscription routing**:
+
+- **Automatically** — switch to the new profile when the current choice is
+  still the untouched default, or when it belongs to the same subscription.
+  A profile running its YAML's own rules is left alone.
+- **Ask** — import the profile and show a proposal at the top of the Routing
+  page; nothing changes until you choose **Switch to it**.
+- **Keep current** — import the profile but never switch or ask.
 
 The Routing page lists every profile with the current one checked; the
-settings row shows the current choice. Selecting a profile does not change the
-server or subscription.
+settings row shows the current choice, and a pending proposal is highlighted
+there. Selecting a profile does not change the server or subscription. Each
+imported profile opens a details page with its source, rule and rule-set
+counts, the actual mihomo rules, refresh, use and delete actions. A
+**Create a profile** form builds a simple preset from a name and three lists:
+through VPN, direct and blocked. Entries accept `domain:`, `geosite:`,
+`geoip:`, IP addresses and CIDR ranges.
 
 Happ, Incy, 3x-ui and Remnawave share routing profiles as Happ/INCY JSON
 (`DirectSites`, `ProxySites`, `BlockSites`, IP lists, route order and DNS),
@@ -162,36 +174,42 @@ delivered through the `Routing`/`autorouting` headers, a `Routing-Enable`
 flag, or `happ://routing/add/...` / `incy://routing/onadd/...` body lines.
 Omahomo reads that JSON and renders it as mihomo rule-providers and rules; it
 does not run Xray. A profile is refreshed when its subscription refreshes, and
-a duplicate identical profile is not added twice.
+a duplicate identical profile is not added twice. `Routing-Enable: false`
+stops updating the profile but does not delete the rules already stored.
 
 If a profile was explicitly switched to its YAML's own groups and rules (a
 legacy mode available through the helper), the Routing page shows a warning:
 those rules override every routing profile. Selecting any routing profile
 switches that profile back to managed mode and applies the selected rules.
 
-![Routing profiles: the base Through VPN and Direct plus profiles imported from subscriptions or links](screenshots/routing.png)
+![Routing profiles: base profiles, imported profiles and the subscription-routing setting](screenshots/routing.png)
+
+![Routing profile details: rule and rule-set counts and the rendered mihomo rules](screenshots/routing-details.png)
 
 ## Settings
 
 The settings page is deliberately small. It shows the profile list, one
 **Add profile** button, and a **Connection** group with two rows:
 **Routing** (current policy on the right) and **Connect automatically**.
-**Advanced** holds the local port, TUN stack and MTU, and diagnostics; changing
-the port or TUN options restarts the core and briefly drops the connection.
+**Advanced** holds the local port, TUN stack and MTU, provider DNS and the
+strict TUN route, and diagnostics; changing the port or TUN options restarts
+the core and briefly drops the connection.
 
 Adding a profile is one page with one paste field and one **Add** button. The
 field detects a subscription URL, server links or YAML and shows what it found
-before you submit. Subscription auto-update, the per-profile interval, traffic,
-expiry and the provider page live in the profile's details; local YAML profiles
-have their editor there. Routing is not mixed into provider settings: it has
-its own row and its own page.
+before you submit. Subscription auto-update, the per-profile interval, server
+count, traffic, expiry, last update time and the provider page live in the
+profile's details; local YAML profiles have their editor there. Omahomo writes
+the ports, TUN, controller and DNS itself, so the provider YAML's ports are
+not used and subscription YAML is not shown. Routing is not mixed into
+provider settings: it has its own row and its own page.
 
 ![Settings: the profile, Add profile, the Routing row and the connection options](screenshots/settings.png)
 
-Profile details hold the per-profile controls: name, subscription traffic and
-expiry, auto-update and its interval, refresh, the provider page, and delete.
-A managed subscription does not expose its YAML there; only local YAML profiles
-have the editor.
+Profile details hold the per-profile controls: name, server count,
+subscription traffic and expiry, last update time, auto-update and its
+interval, refresh, the provider page, and delete. A managed subscription does
+not expose its YAML there; only local YAML profiles have the editor.
 
 ![Profile details: subscription traffic, expiry, auto-update and interval](screenshots/profile.png)
 

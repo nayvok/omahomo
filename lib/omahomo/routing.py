@@ -17,6 +17,7 @@ BUILTIN_DIRECT = "builtin:direct"
 BUILTIN_GLOBAL = "builtin:global"
 BUILTIN_DEFAULT = BUILTIN_GLOBAL
 BUILTIN_IDS = (BUILTIN_GLOBAL, BUILTIN_DIRECT)
+SWITCH_MODES = ("auto", "ask", "off")
 
 LEGACY_SELECTION = {
     "roscomvpn": BUILTIN_GLOBAL,
@@ -563,6 +564,10 @@ def find(st, profile_id):
     return None
 
 
+def public(profile):
+    return _public(profile)
+
+
 def selected(st):
     settings = st.get("settings")
     if not isinstance(settings, dict):
@@ -580,6 +585,13 @@ def needs_normalize(st):
     settings = st.get("settings") if isinstance(st.get("settings"), dict) else {}
     value = settings.get("routing")
     if value in LEGACY_SELECTION:
+        return True
+    if settings.get("routing_switch") not in SWITCH_MODES:
+        return True
+    suggestion = settings.get("routing_suggestion")
+    if not isinstance(suggestion, dict):
+        return True
+    if suggestion.get("id") and not find(st, suggestion.get("id")):
         return True
     routes = st.get("routing_profiles")
     if not isinstance(routes, list):
@@ -647,6 +659,29 @@ def normalize_state(st):
     if not isinstance(settings.get("routing_explicit"), bool):
         settings["routing_explicit"] = False
         changed = True
+    mode = str(settings.get("routing_switch") or "").strip().lower()
+    if mode not in SWITCH_MODES:
+        settings["routing_switch"] = "auto"
+        changed = True
+    suggestion = settings.get("routing_suggestion")
+    if not isinstance(suggestion, dict):
+        settings["routing_suggestion"] = {}
+        changed = True
+    else:
+        suggestion_id = str(suggestion.get("id") or "").strip()
+        if suggestion_id and not find(st, suggestion_id):
+            settings["routing_suggestion"] = {}
+            changed = True
+        elif suggestion_id:
+            clean = {
+                "id": suggestion_id,
+                "name": str(suggestion.get("name") or "")[:120],
+                "source_name": str(suggestion.get("source_name") or "")[:200],
+                "at": int(suggestion.get("at") or 0) if str(suggestion.get("at") or "0").isdigit() else 0,
+            }
+            if clean != suggestion:
+                settings["routing_suggestion"] = clean
+                changed = True
     value = settings.get("routing")
     if value in ("roscomvpn", "builtin:roscomvpn"):
         imported = next((item for item in profiles if item.get("name") == "RoscomVPN"), None)
@@ -679,6 +714,55 @@ def _public(profile):
     }
 
 
+def switch_mode(st):
+    settings = st.get("settings") if isinstance(st.get("settings"), dict) else {}
+    mode = str(settings.get("routing_switch") or "auto").strip().lower()
+    return mode if mode in SWITCH_MODES else "auto"
+
+
+def suggestion(st):
+    settings = st.get("settings") if isinstance(st.get("settings"), dict) else {}
+    raw = settings.get("routing_suggestion")
+    if not isinstance(raw, dict):
+        return {}
+    profile_id = str(raw.get("id") or "").strip()
+    profile = find(st, profile_id)
+    if profile is None:
+        return {}
+    return {
+        "id": profile_id,
+        "name": str(raw.get("name") or profile.get("name") or "Routing")[:120],
+        "source_name": str(raw.get("source_name") or profile.get("source_name") or "")[:200],
+        "at": int(raw.get("at") or 0),
+    }
+
+
+def set_suggestion(st, profile):
+    settings = st.get("settings")
+    if not isinstance(settings, dict):
+        settings = {}
+        st["settings"] = settings
+    if not profile:
+        settings["routing_suggestion"] = {}
+        return
+    current = settings.get("routing_suggestion")
+    imported_at = int(profile.get("updated_at") or 0)
+    if isinstance(current, dict) and current.get("id") == profile.get("id") and current.get("at") == imported_at:
+        return
+    settings["routing_suggestion"] = {
+        "id": str(profile.get("id") or ""),
+        "name": str(profile.get("name") or "Routing")[:120],
+        "source_name": str(profile.get("source_name") or "")[:200],
+        "at": imported_at,
+    }
+
+
+def clear_suggestion(st):
+    settings = st.get("settings")
+    if isinstance(settings, dict) and settings.get("routing_suggestion") not in (None, {}):
+        settings["routing_suggestion"] = {}
+
+
 def status(st):
     selected_id = selected(st)
     profiles = [_public(profile) for profile in _stored_profiles(st)]
@@ -692,6 +776,8 @@ def status(st):
         "profiles": profiles,
         "active": active,
         "error": str(meta.get("routing_error") or ""),
+        "switch": switch_mode(st),
+        "suggestion": suggestion(st),
     }
 
 
@@ -861,6 +947,10 @@ def remove(st, profile_id):
             settings = {}
             st["settings"] = settings
         settings["routing"] = BUILTIN_DEFAULT
+    current = st.get("settings") if isinstance(st.get("settings"), dict) else {}
+    pending = current.get("routing_suggestion")
+    if isinstance(pending, dict) and pending.get("id") == profile_id:
+        current["routing_suggestion"] = {}
     return True
 
 
@@ -893,6 +983,10 @@ def remove_for_profile(st, source_profile):
             settings = {}
             st["settings"] = settings
         settings["routing"] = BUILTIN_DEFAULT
+    settings = st.get("settings") if isinstance(st.get("settings"), dict) else {}
+    pending = settings.get("routing_suggestion")
+    if isinstance(pending, dict) and any(profile.get("id") == pending.get("id") for profile in removed):
+        settings["routing_suggestion"] = {}
     return removed
 
 

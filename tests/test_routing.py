@@ -212,6 +212,17 @@ class RoutingInstallTests(IsolatedCase):
         self.assertEqual(result["routing"]["selected"], "builtin:global")
         self.assertEqual(len(result["routing"]["profiles"]), 1)
 
+    def test_removing_unused_route_does_not_make_selection_explicit(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        self.write_state(modern_state())
+        added = commands.routing_import(json.dumps(PROFILE))
+        route_id = added["routing"]["profiles"][0]["id"]
+        self.assertFalse(self.read_state()["settings"]["routing_explicit"])
+        removed = commands.routing_remove(route_id)
+        self.assertEqual(removed["routing"]["selected"], "builtin:global")
+        self.assertFalse(self.read_state()["settings"]["routing_explicit"])
+
     def test_set_and_remove_builtin(self):
         env = FakeEnvironment()
         self.patch_environment(env)
@@ -258,7 +269,7 @@ class SubscriptionRoutingTests(IsolatedCase):
         self.assertIsNone(routing.find(state.load(), route_id))
         self.assertEqual(removed["routing"]["selected"], routing.BUILTIN_DEFAULT)
 
-    def test_refresh_removes_routing_no_longer_sent_by_subscription(self):
+    def test_refresh_keeps_routing_no_longer_sent_by_subscription(self):
         env = FakeEnvironment()
         self.patch_environment(env)
         self.write_state(modern_state())
@@ -267,15 +278,102 @@ class SubscriptionRoutingTests(IsolatedCase):
         disabled = headers_for("TestVPN")
         disabled["routing"] = encoded()
         disabled["routing-enable"] = "false"
-        fetch = self.patch_fetch((SAMPLE_SUB, headers, "u1"), (SAMPLE_SUB, disabled, "u2"))
+        self.patch_fetch((SAMPLE_SUB, headers, "u1"), (SAMPLE_SUB, disabled, "u2"))
         added = commands.profile_add_subscription("https://example.test/sub")
         route_id = added["routing"]["profiles"][0]["id"]
         self.assertEqual(added["routing"]["selected"], route_id)
 
         refreshed = commands.profile_refresh(added["profile"]["id"])
-        self.assertEqual(refreshed["routing"]["profiles"], [])
-        self.assertIsNone(routing.find(state.load(), route_id))
-        self.assertEqual(refreshed["routing"]["selected"], routing.BUILTIN_DEFAULT)
+        self.assertEqual(len(refreshed["routing"]["profiles"]), 1)
+        self.assertIsNotNone(routing.find(state.load(), route_id))
+        self.assertEqual(refreshed["routing"]["selected"], route_id)
+
+    def test_ask_mode_suggests_instead_of_switching(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        data = modern_state()
+        data["settings"]["routing_switch"] = "ask"
+        self.write_state(data)
+        headers = headers_for("TestVPN")
+        headers["routing"] = encoded()
+        self.patch_fetch((SAMPLE_SUB, headers, "u1"))
+        result = commands.profile_add_subscription("https://example.test/sub")
+        route = result["routing"]["profiles"][0]
+        self.assertEqual(result["routing"]["selected"], routing.BUILTIN_DEFAULT)
+        self.assertEqual(result["routing"]["suggestion"]["id"], route["id"])
+        self.assertNotIn("site-category-ru", self.read_config())
+
+        commands.routing_suggestion_clear()
+        self.assertEqual(commands.status()["routing"]["suggestion"], {})
+        selected = commands.routing_set(route["id"])
+        self.assertEqual(selected["routing"]["selected"], route["id"])
+        self.assertIn("site-category-ru", self.read_config())
+
+    def test_off_mode_imports_without_switching_or_suggesting(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        data = modern_state()
+        data["settings"]["routing_switch"] = "off"
+        self.write_state(data)
+        headers = headers_for("TestVPN")
+        headers["routing"] = encoded()
+        self.patch_fetch((SAMPLE_SUB, headers, "u1"))
+        result = commands.profile_add_subscription("https://example.test/sub")
+        self.assertEqual(len(result["routing"]["profiles"]), 1)
+        self.assertEqual(result["routing"]["selected"], routing.BUILTIN_DEFAULT)
+        self.assertEqual(result["routing"]["suggestion"], {})
+        self.assertNotIn("site-category-ru", self.read_config())
+
+    def test_changed_subscription_route_updates_and_stays_selected(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        self.write_state(modern_state())
+        first = dict(PROFILE)
+        second = dict(PROFILE, LastUpdated="1700000100", ProxySites=["geosite:telegram"])
+        headers = headers_for("TestVPN")
+        headers["routing"] = encoded(first)
+        changed_headers = headers_for("TestVPN")
+        changed_headers["routing"] = encoded(second)
+        self.patch_fetch((SAMPLE_SUB, headers, "u1"), (SAMPLE_SUB, changed_headers, "u2"))
+        added = commands.profile_add_subscription("https://example.test/sub")
+        route_id = added["routing"]["profiles"][0]["id"]
+        refreshed = commands.profile_refresh(added["profile"]["id"])
+        self.assertEqual(len(refreshed["routing"]["profiles"]), 1)
+        self.assertEqual(refreshed["routing"]["profiles"][0]["id"], route_id)
+        self.assertEqual(refreshed["routing"]["selected"], route_id)
+        self.assertEqual(refreshed["routing"]["suggestion"], {})
+        self.assertEqual(routing.find(state.load(), route_id)["data"]["ProxySites"], ["geosite:telegram"])
+
+    def test_ask_suggestion_survives_refresh_and_switching_clears_it(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        data = modern_state()
+        data["settings"]["routing_switch"] = "ask"
+        self.write_state(data)
+        headers = headers_for("TestVPN")
+        headers["routing"] = encoded()
+        self.patch_fetch((SAMPLE_SUB, headers, "u1"), (SAMPLE_SUB, headers, "u2"))
+        added = commands.profile_add_subscription("https://example.test/sub")
+        route_id = added["routing"]["suggestion"]["id"]
+        refreshed = commands.profile_refresh(added["profile"]["id"])
+        self.assertEqual(refreshed["routing"]["suggestion"]["id"], route_id)
+        switched = commands.routing_use(route_id)
+        self.assertEqual(switched["routing"]["selected"], route_id)
+        self.assertEqual(switched["routing"]["suggestion"], {})
+
+    def test_native_yaml_rules_are_not_replaced_by_subscription_route(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        self.write_state(modern_state())
+        commands.profile_add_yaml(SAMPLE_SUB, name="Native")
+        headers = headers_for("TestVPN")
+        headers["routing"] = encoded()
+        self.patch_fetch((SAMPLE_SUB, headers, "u1"))
+        result = commands.profile_add_subscription("https://example.test/sub")
+        self.assertEqual(result["routing"]["selected"], routing.BUILTIN_DEFAULT)
+        self.assertEqual(result["routing"]["suggestion"], {})
+        self.assertEqual(len(result["routing"]["profiles"]), 1)
+        self.assertNotIn("site-category-ru", self.read_config())
 
     def test_manual_choice_survives_subscription_refresh(self):
         env = FakeEnvironment()
@@ -306,6 +404,43 @@ class SubscriptionRoutingTests(IsolatedCase):
         self.assertTrue(route["auto"])
         self.assertEqual(route["url"], "https://example.test/route.json")
         self.assertEqual(result["routing"]["selected"], route["id"])
+
+    def test_routing_show_returns_rules_and_counts(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        self.write_state(modern_state())
+        added = commands.routing_import(json.dumps(PROFILE))
+        route_id = added["routing"]["profiles"][0]["id"]
+        shown = commands.routing_show(route_id)
+        self.assertTrue(shown["ok"])
+        self.assertEqual(shown["profile"]["id"], route_id)
+        self.assertEqual(shown["counts"]["rules"], len(shown["plan"]["rules"]))
+        self.assertGreater(shown["counts"]["providers"], 0)
+        self.assertIn("RULE-SET,site-category-ru,DIRECT", shown["plan"]["rules"])
+        builtin = commands.routing_show("builtin:global")
+        self.assertTrue(builtin["builtin"])
+        self.assertEqual(builtin["plan"]["rules"][-1], "MATCH,PROXY")
+        with self.assertRaises(commands.CommandFailure):
+            commands.routing_show("route-missing")
+
+    def test_routing_switch_setting_validates_and_clears_suggestion(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        self.write_state(modern_state())
+        added = commands.routing_import(json.dumps(PROFILE))
+        route = added["routing"]["profiles"][0]
+        st = state.load()
+        routing.set_suggestion(st, routing.find(st, route["id"]))
+        state.save(st)
+        self.assertEqual(commands.status()["routing"]["suggestion"]["id"], route["id"])
+        asked = commands.settings_set("routing_switch", "ask")
+        self.assertEqual(asked["routing"]["switch"], "ask")
+        self.assertEqual(asked["routing"]["suggestion"]["id"], route["id"])
+        auto = commands.settings_set("routing_switch", "auto")
+        self.assertEqual(auto["routing"]["switch"], "auto")
+        self.assertEqual(auto["routing"]["suggestion"], {})
+        with self.assertRaises(commands.CommandFailure):
+            commands.settings_set("routing_switch", "sometimes")
 
     def test_legacy_routing_setting_is_migrated(self):
         for legacy in ("roscomvpn", "builtin:roscomvpn"):

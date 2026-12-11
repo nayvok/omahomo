@@ -66,6 +66,19 @@ class StateRobustnessTests(IsolatedCase):
         self.assertEqual(data["routing_profiles"], [])
         self.assertFalse(routing.needs_normalize(data))
 
+    def test_routing_switch_and_suggestion_are_normalized(self):
+        data = modern_state()
+        data["settings"]["routing_switch"] = "sometimes"
+        data["settings"]["routing_suggestion"] = "bad"
+        self.assertTrue(routing.needs_normalize(data))
+        self.assertTrue(routing.normalize_state(data))
+        self.assertEqual(data["settings"]["routing_switch"], "auto")
+        self.assertEqual(data["settings"]["routing_suggestion"], {})
+        data["settings"]["routing_switch"] = "ask"
+        data["settings"]["routing_suggestion"] = {"id": "route-missing", "name": "Gone"}
+        self.assertTrue(routing.normalize_state(data))
+        self.assertEqual(data["settings"]["routing_suggestion"], {})
+
     def test_profile_migration_survives_non_mapping_entries(self):
         data = modern_state()
         data["version"] = 2
