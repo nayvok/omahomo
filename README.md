@@ -15,7 +15,7 @@ It speaks **VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC and XHTTP**,
 including REALITY and the common Xray transports. No second VPN daemon, no
 telemetry, no bundled core.
 
-![The Omahomo panel connected to a VPN, showing the exit IP, capture modes, protocol metadata and traffic](preview.png)
+![The Omahomo routing panel with Global and Bypass LAN, native mihomo YAML import and rule sets](preview.png)
 
 Plugin id: `io.github.nayvok.omahomo`. Built for **Omarchy 4.5 / 4.6+** and
 [Quickshell](https://quickshell.org/).
@@ -27,9 +27,8 @@ Plugin id: `io.github.nayvok.omahomo`. Built for **Omarchy 4.5 / 4.6+** and
   transports such as XHTTP are not lost, and falls back to YAML when needed.
 - **Your core, your rules.** mihomo stays the engine. Omahomo owns the panel,
   the profile cache and the control surface; the upstream package is untouched.
-- **Routing is separate from the provider.** Built-in *Through VPN* and *Direct*
-  profiles, a simple editor, and Happ/INCY routing profiles imported from
-  subscriptions.
+- **Routing is separate from the provider.** Built-in *Global* and *Bypass LAN*
+  policies, plus native mihomo routing YAML added by URL or pasted directly.
 - **Three capture layers, independently.** SOCKS5, the desktop system proxy and
   TUN can be combined or turned off one by one.
 - **Honest state.** A partial response from a latency test or a layer change
@@ -114,43 +113,61 @@ security-sensitive keys.
 
 ## Routing
 
-A routing profile is a standalone policy, not a provider setting. Two base
-profiles are always present:
+A routing profile is a standalone policy, not a provider setting. Two built-in
+policies are always present:
 
-- **Through VPN** — everything through the selected server; private ranges stay
-  local.
-- **Direct** — everything direct; private ranges stay local.
+- **Global** — everything goes through the selected server. LAN traffic is not
+  excluded.
+- **Bypass LAN** — private, link-local, loopback and local-domain traffic stays
+  direct; everything else goes through the server.
 
-Imported profiles live alongside them. A subscription may ship a Happ/INCY
-profile through `Routing` / `autorouting` headers, a `Routing-Enable` flag or a
-`happ://` / `incy://` deeplink. Omahomo reads the JSON and renders it as mihomo
-rules and rule-providers; it does not run Xray. **Subscription routing** decides
-whether a new profile switches automatically, asks first, or is only stored.
+Imported policies live alongside them. Omahomo accepts **native mihomo routing
+YAML** only: `rules`, `proxy-groups` and `rule-providers`. This is the same
+shape as the Clash/Mihomo routing field in panels such as 3x-ui. App-specific
+JSON, base64 links, deeplinks and Xray routing are not converted; if a provider
+does not publish mihomo YAML, there is nothing to import.
 
-The Routing page marks the current profile with a radio button. Each profile
-opens details with its source, rules grouped by **Direct**, **Through VPN** and
-**Block**, and the rule data it will download. Locally created profiles can be
-edited in place; the editor takes one rule per line and accepts `domain:`,
-`full:`, `keyword:`, `geosite:`, `geoip:`, IP addresses and CIDR ranges.
+Add a profile from one HTTPS URL or paste the YAML in the editor. URL profiles
+refresh from their source; pasted profiles are editable in place. The URL must
+be public, use HTTPS and return at most 512 KiB. Other top-level keys are
+ignored and listed in the details page, so a full mihomo profile can be used as
+a routing source:
 
-### Geo data (`geosite:` / `geoip:`)
+```yaml
+proxy-groups:
+  - name: Streaming
+    type: select
+    proxies: [PROXY, DIRECT]
 
-Omahomo does not bundle or read monolithic `.dat` files. Each category becomes
-a separate **MRS rule-provider**, downloaded by mihomo on first use and cached
-under `~/.config/omarchy-vpn/mihomo/ruleset/`.
+rule-providers:
+  ads:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://example.com/ads.mrs
+    path: ./ruleset/ads.mrs
+    interval: 86400
 
-- **Default:** [MetaCubeX `meta-rules-dat`](https://github.com/MetaCubeX/meta-rules-dat)
-  (the same broad catalogue family as Loyalsoldier).
-- **RoscomVPN profiles:** if an imported profile points at RoscomVPN geo files,
-  its Russian categories are preferred; categories it does not publish fall
-  back to MetaCubeX. The details page shows the source and any fallback.
-- **Custom geo URLs:** URLs other than the recognised RoscomVPN ones are not
-  used yet, because Omahomo needs per-category MRS URLs rather than a single
-  `.dat`. The details page says so explicitly.
-- **Private ranges:** the built-in private lists are downloaded **directly**,
-  so local-network rules do not depend on the tunnel being reachable.
-- **Refresh:** ordinary categories use a 24-hour interval; private lists use
-  30 days. Both are refreshed by mihomo, not by the bar.
+rules:
+  - RULE-SET,ads,REJECT
+  - DOMAIN-SUFFIX,netflix.com,Streaming
+  - MATCH,PROXY
+```
+
+`PROXY` and `AUTO` are owned by Omahomo. A definition with those names is
+ignored, while rules may target them. Rules without a final `MATCH` get
+`MATCH,PROXY`. A rule or group that points at an undeclared name is rejected
+before the config is applied.
+
+### Rule sets and geo data
+
+`rule-providers` are mihomo's native geo data. Each entry declares its own
+`url`, `format`, `behavior`, `path` and `interval`; mihomo downloads it on use,
+refreshes it on that interval and caches it under
+`~/.config/omarchy-vpn/mihomo/ruleset/`. **Refresh rule sets** in the details
+page asks the running core to update them immediately. Omahomo does not bundle
+rule data, does not keep a second GeoIP/GeoSite downloader and has no
+hard-coded catalogue URLs.
 
 ## Capture layers
 
@@ -192,7 +209,7 @@ use the same cursor.
 | Key | Action |
 | --- | --- |
 | `j` / `k`, arrows | Move through rows on the main page and every settings page |
-| `h` / `l` | Move within the header, capture chips, TUN stack or subscription-routing pills |
+| `h` / `l` | Move within the header, capture chips and TUN stack |
 | `Enter` | Toggle, open, select, or start editing the highlighted field |
 | `/` | Focus server search (main page) |
 | `r` / `t` | Refresh status / test every server (main page) |
@@ -221,14 +238,15 @@ IPC functions: `open`, `close`, `toggle`, `connect`, `disconnect`, `status`,
 
 Omahomo has no telemetry. Network access happens only for features you use:
 
-- **Subscriptions and routing links** — the URL you paste, with TLS
+- **Subscriptions and routing sources** — the URL you paste, with TLS
   verification, a 30-second deadline per attempt (two attempts), an 8 MiB body
-  cap and a 512 KiB routing-profile cap. Plain HTTP is accepted for
-  compatibility. Bodies are parsed, never executed.
+  cap and a 512 KiB routing-YAML cap. Subscription URLs may use plain HTTP for
+  compatibility; routing sources must use HTTPS. Bodies are parsed, never
+  executed.
 - **Exit IP** — `https://ipinfo.io/ip` through the tunnel while the panel is
   open and connected.
 - **Latency** — `https://www.gstatic.com/generate_204` from mihomo.
-- **Rule data** — MRS catalogues from `cdn.jsdelivr.net`, downloaded by mihomo.
+- **Rule sets and geo data** — URLs declared by the routing profile, downloaded and refreshed by mihomo.
 - **DNS** — 77.88.8.8 / 8.8.8.8 for bootstrap, `https://77.88.8.8/dns-query`
   direct, `https://8.8.8.8/dns-query#PROXY` through the tunnel.
 
@@ -236,17 +254,18 @@ Local state:
 
 | Path | Contents |
 | --- | --- |
-| `~/.config/omarchy-vpn/state.json` | Profiles, settings, runtime state; schema 4, upgrades keep `.vN.bak` |
+| `~/.config/omarchy-vpn/state.json` | Profiles, settings, runtime state; schema 5, upgrades keep `.vN.bak` |
 | `~/.cache/omarchy-vpn/profiles/<profile>.yaml` | One YAML source per profile |
 | `~/.config/omarchy-vpn/mihomo/config.yaml` | Generated config, validated with `mihomo -t` |
 | `~/.config/omarchy-vpn/mihomo/ctrl.sock` | Controller socket; never on TCP |
+| `~/.config/omarchy-vpn/mihomo/ruleset/` | Rule-provider cache owned by mihomo |
 | `~/.local/state/omarchy-vpn/` | PID and mihomo log |
 | `/etc/systemd/system/omarchy-vpn.service` | Only when TUN is set up; `0644` |
 | `/etc/polkit-1/rules.d/50-omarchy-vpn.rules` | Lets your user manage that one unit; `0644` |
 
 User state, cache and config directories are `0700` and their files `0600`.
-Subscription URLs and share links reach the helper over stdin, not argv, and are
-not logged. The full threat model is in [SECURITY.md](SECURITY.md).
+Subscription URLs, share links and routing YAML reach the helper over stdin,
+not argv, and are not logged. The full threat model is in [SECURITY.md](SECURITY.md).
 
 ## Troubleshooting
 
@@ -320,10 +339,6 @@ live state.
 ## Credits and license
 
 - [mihomo](https://github.com/MetaCubeX/mihomo) — the proxy core.
-- [MetaCubeX rule data](https://github.com/MetaCubeX/meta-rules-dat) — MRS
-  catalogues used by routing profiles.
-- [RoscomVPN](https://github.com/hydraponique/roscomvpn-routing) — optional
-  routing and rule data for profiles that request it.
 - [Omarchy](https://omarchy.org) — the shell, panel components and visual
   language.
 - [Nerd Fonts](https://www.nerdfonts.com) — glyphs used in the panel.

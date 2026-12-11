@@ -22,7 +22,7 @@ version, and a minimal reproduction.
 
 ## Trust boundaries
 
-Subscription bodies, share links, provider titles, routing JSON and routing
+Subscription bodies, share links, provider titles, routing YAML and routing
 URLs are untrusted input. They are parsed with bounded sizes and never
 executed. The generated mihomo config is validated before it replaces a
 working config; a failed change restores the previous state, config and
@@ -31,8 +31,18 @@ argv, and are not written to logs.
 
 The helper accepts a subscription URL from the user. A malicious provider can
 still serve a proxy configuration that routes traffic differently; only add
-providers you trust. Provider-supplied routing URLs are fetched and imported;
-they are data, not code, but they do change the routing policy.
+providers you trust.
+
+A routing profile is native mihomo YAML. Only `rules`, `proxy-groups` and
+`rule-providers` are used; other keys are ignored. The parser rejects YAML
+anchors, aliases, tags, merge keys, block scalars, control characters and
+documents over 512 KiB. Group and rule targets must name a group declared in
+the profile or one of the app-owned targets (`PROXY`, `AUTO`, `DIRECT`,
+`REJECT`, `REJECT-DROP`, `REJECT-TINYGIF`, `PASS`, `GLOBAL`). Rules are limited
+to 5000, groups and providers to 64 each. A proxy group may not use `use:`, and
+a rule provider may not use `type: file` or `type: inline`. Remote routing
+sources and rule-provider URLs must be public HTTPS URLs without credentials;
+provider cache paths are confined to `./ruleset/`.
 
 **Provider YAML mode** keeps the provider's proxy groups, rules and DNS but
 still forces Omahomo's control surface: localhost binding, `allow-lan: false`,
@@ -40,8 +50,8 @@ zero public ports, a Unix-socket controller, no external UI, no listeners or
 tunnels, and TUN disabled in the base config. `proxy-providers` are rejected in
 native mode in this release because they can write remote files; use managed
 mode or a profile with inline `proxies`. Native `rule-providers` may not use
-`type: file` or a path outside the runtime directory; unsafe cache paths are
-rewritten under `./ruleset/`.
+`type: file`, `type: inline` or a path outside the runtime directory; unsafe
+cache paths are rewritten under `./ruleset/`.
 
 ## Supported versions
 

@@ -1,85 +1,123 @@
-"""Routing profiles: built-in presets and Happ/INCY JSON imports.
+"""Native mihomo routing profiles.
 
-The core renders mihomo rule-providers and rules from a routing profile.  A
-profile may come from a subscription (``routing``/``autorouting`` response
-headers or a ``://routing/onadd/`` line in the body), from a URL, or from a
-base64/JSON value pasted by the user.
+A routing profile is a mihomo YAML document.  Omahomo reads only the routing
+part of that document -- ``rules``, ``proxy-groups`` and ``rule-providers`` --
+and ignores everything else, exactly like a mihomo client that keeps its own
+proxies and inbound settings.  There is no conversion from app-specific JSON,
+share links or Xray routing: if a provider does not publish mihomo YAML, there
+is nothing to import.
+
+Two built-in policies are always available: Global (everything through the
+selected server) and Bypass LAN (private and local destinations stay direct).
 """
 
-import base64
 import hashlib
 import ipaddress
 import json
 import re
+import time
 import urllib.parse
 
-BUILTIN_DIRECT = "builtin:direct"
+from . import paths
+
 BUILTIN_GLOBAL = "builtin:global"
+BUILTIN_LAN = "builtin:lan"
 BUILTIN_DEFAULT = BUILTIN_GLOBAL
-BUILTIN_IDS = (BUILTIN_GLOBAL, BUILTIN_DIRECT)
-SWITCH_MODES = ("auto", "ask", "off")
+BUILTIN_IDS = (BUILTIN_GLOBAL, BUILTIN_LAN)
 
-LEGACY_SELECTION = {
-    "roscomvpn": BUILTIN_GLOBAL,
-    "builtin:roscomvpn": BUILTIN_GLOBAL,
-    "subscription": "auto",
+BUILTIN_TARGETS = {
+    "PROXY",
+    "AUTO",
+    "DIRECT",
+    "REJECT",
+    "REJECT-DROP",
+    "REJECT-TINYGIF",
+    "PASS",
+    "GLOBAL",
 }
+ALLOWED_FORMATS = {"mrs", "yaml", "text"}
+ALLOWED_BEHAVIORS = {"domain", "ipcidr", "classical"}
+ALLOWED_PROVIDER_TYPES = {"http"}
+TOP_LEVEL_KEYS = {"rules", "proxy-groups", "rule-providers"}
 
-META_SITE = "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/%s.mrs"
-META_IP = "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/%s.mrs"
-ROS_SITE = "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite@release/mihomo/%s.mrs"
-ROS_IP = "https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geoip@release/mihomo/%s.mrs"
-
-# Names that exist in the RoscomVPN rule sets but not in MetaCubeX.
-ROS_SITE_ONLY = {"whitelist", "torrent", "twitch-ads"}
-ROS_IP_ONLY = {"direct"}
-
-GEOSITE_ALIASES = {
-    "ru": "category-ru",
-    "geolocation-ru": "category-ru",
-    "ads": "category-ads",
-}
-
-MAX_PROFILE_BYTES = 512 * 1024
-MAX_LIST_ITEMS = 1500
-MAX_ITEM_LENGTH = 320
-MAX_PROVIDERS = 64
+MAX_YAML_BYTES = 512 * 1024
 MAX_RULES = 5000
+MAX_RULE_LENGTH = 400
+MAX_GROUPS = 64
+MAX_PROVIDERS = 64
+MAX_GROUP_TARGETS = 256
 MAX_STORED_PROFILES = 200
+MAX_URL_LENGTH = 2048
+MIN_PROVIDER_INTERVAL = 3600
+MAX_PROVIDER_INTERVAL = 2592000
 
-ROUTE_KEYS = ("block", "proxy", "direct")
-DEFAULT_ROUTE_ORDER = ("block", "proxy", "direct")
-
-# Names that exist in the RoscomVPN rule sets. Used only when an imported
-# profile points at the RoscomVPN geo files, to decide whether a token should
-# use the RoscomVPN MRS catalogue or fall back to MetaCubeX.
-ROSCOM_SITE_NAMES = {
-    "private", "category-ru", "whitelist", "microsoft", "apple",
-    "google-play", "epicgames", "origin", "riot", "escapefromtarkov",
-    "steam", "twitch", "pinterest", "faceit", "github", "twitch-ads",
-    "youtube", "telegram", "win-spy", "torrent", "category-ads",
-}
-ROS_IP_NAMES = {"private", "direct", "whitelist"}
-
-_LINK_RE = re.compile(
-    r"(?:(?:[a-zA-Z][a-zA-Z0-9+.-]*)?:)?//(auto)?routing/(?:onadd|add)/([^\s\"']+)"
-)
-_JSON_B64_RE = re.compile(r"^[A-Za-z0-9+/=_-]+$")
-_SLUG_RE = re.compile(r"[^a-z0-9_-]+")
-_SAFE_RULE_RE = re.compile(r"^[^\s,\#]+$")
+TOP_KEY = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*):(.*)$")
+SAFE_NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+SAFE_GROUP_TARGET = re.compile(r"^[^,\r\n]{1,120}$")
+SAFE_GEO = re.compile(r"^[a-z0-9._-]{1,80}$")
+RULE_TYPE = re.compile(r"^[A-Z][A-Z0-9-]{0,31}$")
+UNSAFE_SCALAR = re.compile(r"(^|:\s*|\-\s*)[&*!]\S")
+BLOCK_SCALAR = re.compile(r"(^|:\s*|\-\s*)[|>]\s*$")
 
 
 class RoutingError(RuntimeError):
     pass
 
 
-def _slug(value, limit=36):
-    text = _SLUG_RE.sub("-", str(value or "").strip().lower()).strip("-")
-    return (text or "profile")[:limit]
+# ---------------------------------------------------------------------------
+# Small YAML helpers
+#
+# A routing document is untrusted and deliberately limited.  Parsing only the
+# routing subset is safer than adding a YAML dependency and accepting tags,
+# anchors or merge keys.
+# ---------------------------------------------------------------------------
 
 
-def _digest(value, length=8):
-    return hashlib.sha256(str(value).encode("utf-8")).hexdigest()[:length]
+def _text(value, limit=MAX_YAML_BYTES):
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    text = text.lstrip("\ufeff")
+    if len(text.encode("utf-8", errors="replace")) > limit:
+        raise RoutingError("routing yaml is too large")
+    return text
+
+
+def _unquote(value):
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if text.startswith('"'):
+        escaped = False
+        for index in range(1, len(text)):
+            char = text[index]
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                try:
+                    return json.loads(text[: index + 1])
+                except ValueError:
+                    return text[1:index]
+        return text[1:]
+    if text.startswith("'"):
+        index = 1
+        result = []
+        while index < len(text):
+            char = text[index]
+            if char == "'":
+                if index + 1 < len(text) and text[index + 1] == "'":
+                    result.append("'")
+                    index += 2
+                    continue
+                return "".join(result)
+            result.append(char)
+            index += 1
+        return "".join(result)
+    for index, char in enumerate(text):
+        if char == "#" and (index == 0 or text[index - 1].isspace()):
+            text = text[:index].rstrip()
+            break
+    return text
 
 
 def _bool(value, default=False):
@@ -93,447 +131,105 @@ def _bool(value, default=False):
     return default
 
 
-def _clean_text(value, limit=MAX_ITEM_LENGTH):
-    text = str(value or "").strip()
-    if len(text) > limit:
-        text = text[:limit]
-    return text
-
-
-def _clean_list(value, limit=MAX_LIST_ITEMS):
-    if not isinstance(value, (list, tuple)):
-        return []
-    result = []
-    seen = set()
-    for item in value:
-        text = _clean_text(item)
-        if not text or text in seen:
-            continue
-        seen.add(text)
-        result.append(text)
-        if len(result) >= limit:
-            break
-    return result
-
-
-def _last_updated(value):
+def _int(value, default, low, high):
     try:
-        number = int(value)
+        number = int(str(value).strip())
     except (TypeError, ValueError):
-        return 0
-    return max(0, min(number, 4102444800))
+        return default
+    return max(low, min(high, number))
 
 
-def _http_url(value):
-    text = _clean_text(value, 2048)
-    if not text or re.search(r"[\x00-\x20\x7f]", text):
-        return ""
+def _split_top(text):
+    """Split a mihomo document into top-level blocks."""
+    blocks = {}
+    order = []
+    current = None
+    preamble = []
+    for line in _text(text).split("\n"):
+        match = TOP_KEY.match(line)
+        if match:
+            current = match.group(1)
+            if current not in blocks:
+                order.append(current)
+            blocks[current] = [line]
+            continue
+        if current is None:
+            preamble.append(line)
+        else:
+            blocks[current].append(line)
+    return blocks, order, preamble
+
+
+def _clean_lines(block):
+    if isinstance(block, str):
+        lines = block.splitlines()
+    else:
+        lines = list(block or [])
+    if lines:
+        lines = lines[1:]
+    return lines
+
+
+def _is_empty(line):
+    return not str(line or "").strip() or str(line).lstrip().startswith("#")
+
+
+def _shift_block(key, block):
+    """Return a block whose list/map body starts at two spaces."""
+    lines = list(block or [])
+    body = _clean_lines(lines)
+    indents = []
+    for line in body:
+        if _is_empty(line):
+            continue
+        indents.append(len(line) - len(line.lstrip(" ")))
+    if not indents:
+        return "%s:\n" % key
+    shift = 2 - min(indents)
+    shifted = []
+    for line in body:
+        if not line.strip():
+            shifted.append("")
+        elif shift > 0:
+            shifted.append(" " * shift + line)
+        elif shift < 0:
+            remove = min(-shift, len(line) - len(line.lstrip(" ")))
+            shifted.append(line[remove:])
+        else:
+            shifted.append(line)
+    return "%s:\n%s\n" % (key, "\n".join(shifted).rstrip())
+
+
+def _reject_unsafe_yaml(text):
+    for number, line in enumerate(text.split("\n"), 1):
+        if "\t" in line:
+            raise RoutingError("routing yaml line %d contains a tab" % number)
+        if any(ord(char) < 32 and char not in "\n\r" for char in line):
+            raise RoutingError("routing yaml contains control characters")
+        if UNSAFE_SCALAR.search(line) or BLOCK_SCALAR.search(line):
+            raise RoutingError("routing yaml uses an unsupported YAML feature on line %d" % number)
+        if line.lstrip().startswith("<<:"):
+            raise RoutingError("routing yaml uses unsupported merge keys")
+
+
+def _https_url(value, label="url"):
+    text = _unquote(value)
+    if not text or len(text) > MAX_URL_LENGTH:
+        raise RoutingError("routing %s is missing or too long" % label)
+    if re.search(r"[\x00-\x20\x7f]", text):
+        raise RoutingError("routing %s contains whitespace" % label)
     parsed = urllib.parse.urlsplit(text)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        return ""
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise RoutingError("routing %s must be https" % label)
     if parsed.username or parsed.password:
-        return ""
+        raise RoutingError("routing %s must not embed credentials" % label)
+    try:
+        host = parsed.hostname
+    except ValueError as exc:
+        raise RoutingError("routing %s is invalid" % label) from exc
+    if _local_host(host):
+        raise RoutingError("routing %s points to a local address" % label)
     return text
-
-
-def _dns_url(value):
-    # mihomo accepts DoH/DoT-style nameservers, not plain http://.
-    url = _http_url(value)
-    return url if url.lower().startswith("https://") else ""
-
-
-def _dns_hosts(value):
-    if not isinstance(value, dict):
-        return {}
-    result = {}
-    for key, item in list(value.items())[:512]:
-        name = _clean_text(key, 253)
-        address = _clean_text(item, 64)
-        if not name or not address or "," in name or " " in name:
-            continue
-        try:
-            ipaddress.ip_address(address)
-        except ValueError:
-            continue
-        result[name] = address
-    return result
-
-
-def normalize_profile(raw):
-    """Validate and canonicalise a Happ/INCY routing profile."""
-    if not isinstance(raw, dict):
-        raise RoutingError("routing profile must be a JSON object")
-    name = _clean_text(raw.get("Name") or raw.get("name") or "Routing", 80) or "Routing"
-    order = _clean_text(raw.get("RouteOrder") or raw.get("routeorder") or "", 80).lower()
-    tokens = [part for part in re.split(r"[-_,\s]+", order) if part in ROUTE_KEYS]
-    route_order = []
-    for key in tokens + list(DEFAULT_ROUTE_ORDER):
-        if key not in route_order:
-            route_order.append(key)
-    profile = {
-        "Name": name,
-        "GlobalProxy": _bool(raw.get("GlobalProxy"), True),
-        "LastUpdated": _last_updated(raw.get("LastUpdated")),
-        "RouteOrder": "-".join(route_order),
-        "DomainStrategy": _clean_text(raw.get("DomainStrategy") or "AsIs", 32),
-        "FakeDNS": _bool(raw.get("FakeDNS"), False),
-        "RemoteDNSType": _clean_text(raw.get("RemoteDNSType") or "DoH", 8),
-        "RemoteDNSDomain": _dns_url(raw.get("RemoteDNSDomain")),
-        "RemoteDNSIP": _clean_text(raw.get("RemoteDNSIP") or raw.get("RemoteDns") or "", 64),
-        "DomesticDNSType": _clean_text(raw.get("DomesticDNSType") or "DoU", 8),
-        "DomesticDNSDomain": _dns_url(raw.get("DomesticDNSDomain")),
-        "DomesticDNSIP": _clean_text(raw.get("DomesticDNSIP") or raw.get("DomesticDns") or "", 64),
-        "DnsHosts": _dns_hosts(raw.get("DnsHosts")),
-        "DirectSites": _clean_list(raw.get("DirectSites")),
-        "DirectIp": _clean_list(raw.get("DirectIp")),
-        "ProxySites": _clean_list(raw.get("ProxySites")),
-        "ProxyIp": _clean_list(raw.get("ProxyIp")),
-        "BlockSites": _clean_list(raw.get("BlockSites")),
-        "BlockIp": _clean_list(raw.get("BlockIp")),
-        "Geoipurl": _http_url(raw.get("Geoipurl")),
-        "Geositeurl": _http_url(raw.get("Geositeurl")),
-    }
-    for key in ("RemoteDNSIP", "DomesticDNSIP"):
-        if profile[key]:
-            try:
-                ipaddress.ip_address(profile[key])
-            except ValueError:
-                profile[key] = ""
-    return profile
-
-
-def _catalog_name(url):
-    text = str(url or "").lower()
-    if "roscomvpn" in text:
-        return "RoscomVPN"
-    if "metacube" in text:
-        return "MetaCubeX"
-    return "Custom"
-
-
-def _provider(key, behavior, url, interval=86400, proxy="PROXY"):
-    return {
-        "key": key,
-        "behavior": behavior,
-        "format": "mrs",
-        "url": url,
-        "interval": int(interval),
-        "proxy": proxy,
-        "source": _catalog_name(url),
-    }
-
-
-def _private_providers():
-    # Private/local lists must not depend on the tunnel being reachable: they
-    # are the rules that keep LAN traffic off the proxy. Download them direct.
-    return [
-        _provider("private-domains", "domain", META_SITE % "private", 2592000, proxy="DIRECT"),
-        _provider("private-ips", "ipcidr", META_IP % "private", 2592000, proxy="DIRECT"),
-    ]
-
-
-def builtin_plan(profile_id=BUILTIN_DEFAULT):
-    """Return the routing plan for a built-in preset."""
-    if profile_id == BUILTIN_DIRECT:
-        return {
-            "id": BUILTIN_DIRECT,
-            "name": "Direct",
-            "providers": _private_providers(),
-            "rules": [
-                "RULE-SET,private-ips,DIRECT,no-resolve",
-                "RULE-SET,private-domains,DIRECT",
-                "MATCH,DIRECT",
-            ],
-            "dns": {},
-        }
-    return {
-        "id": BUILTIN_GLOBAL,
-        "name": "Global",
-        "providers": _private_providers(),
-        "rules": [
-            "RULE-SET,private-ips,DIRECT,no-resolve",
-            "RULE-SET,private-domains,DIRECT",
-            "MATCH,PROXY",
-        ],
-        "dns": {},
-    }
-
-
-def builtin_ids():
-    return list(BUILTIN_IDS)
-
-
-def _site_base(profile):
-    url = str(profile.get("Geositeurl") or "")
-    roscom = "roscomvpn" in url.lower()
-    return (ROS_SITE if roscom else META_SITE), roscom
-
-
-def _ip_base(profile):
-    url = str(profile.get("Geoipurl") or "")
-    roscom = "roscomvpn" in url.lower()
-    return (ROS_IP if roscom else META_IP), roscom
-
-
-def _provider_key(prefix, name, used):
-    base = "%s-%s" % (prefix, _slug(name, 28))
-    if base not in used:
-        used.add(base)
-        return base
-    base = "%s-%s" % (base[:40], _digest(name, 6))
-    while base in used:
-        base += "x"
-    used.add(base)
-    return base
-
-
-def _site_rules(token, target, providers, cache, used, sites_base, sites_ros):
-    text = _clean_text(token)
-    if not text:
-        return []
-    lower = text.lower()
-    if lower.startswith("geosite:"):
-        name = text.split(":", 1)[1].strip().lower()
-        name = GEOSITE_ALIASES.get(name, name)
-        if not re.fullmatch(r"[a-z0-9._-]{1,80}", name):
-            return []
-        if name in ROS_SITE_ONLY:
-            base = ROS_SITE
-        elif sites_ros and name not in ROSCOM_SITE_NAMES:
-            base = META_SITE
-        else:
-            base = sites_base
-        url = base % name
-        key = cache.get(url)
-        if key is None:
-            key = _provider_key("site", name, used)
-            providers.append(_provider(key, "domain", url))
-            cache[url] = key
-        return ["RULE-SET,%s,%s" % (key, target)]
-    if ":" in text:
-        kind, value = text.split(":", 1)
-        kind = kind.strip().lower()
-        value = value.strip()
-        if not value or not _SAFE_RULE_RE.match(value):
-            return []
-        if kind == "domain":
-            return ["DOMAIN-SUFFIX,%s,%s" % (value, target)]
-        if kind == "full":
-            return ["DOMAIN,%s,%s" % (value, target)]
-        if kind == "keyword":
-            return ["DOMAIN-KEYWORD,%s,%s" % (value, target)]
-        if kind in ("regexp", "regex"):
-            return ["DOMAIN-REGEX,%s,%s" % (value, target)]
-        return []
-    if not _SAFE_RULE_RE.match(text):
-        return []
-    return ["DOMAIN-SUFFIX,%s,%s" % (text.lstrip("+."), target)]
-
-
-def _ip_rules(token, target, providers, cache, used, ips_base, ips_ros):
-    text = _clean_text(token)
-    if not text:
-        return []
-    if text.lower().startswith("geoip:"):
-        name = text.split(":", 1)[1].strip().lower()
-        if not re.fullmatch(r"[a-z0-9._-]{1,80}", name):
-            return []
-        if name in ROS_IP_ONLY:
-            base = ROS_IP
-        elif ips_ros and name not in ROS_IP_NAMES:
-            base = META_IP
-        else:
-            base = ips_base
-        url = base % name
-        key = cache.get(url)
-        if key is None:
-            key = _provider_key("ip", name, used)
-            providers.append(_provider(key, "ipcidr", url))
-            cache[url] = key
-        return ["RULE-SET,%s,%s,no-resolve" % (key, target)]
-    try:
-        network = ipaddress.ip_network(text, strict=False)
-    except ValueError:
-        return []
-    rule = "IP-CIDR6" if network.version == 6 else "IP-CIDR"
-    return ["%s,%s,%s,no-resolve" % (rule, network, target)]
-
-
-def _dns_overrides(profile):
-    overrides = {}
-    remote = profile.get("RemoteDNSDomain")
-    domestic_url = profile.get("DomesticDNSDomain")
-    domestic_ip = profile.get("DomesticDNSIP")
-    remote_ip = profile.get("RemoteDNSIP")
-    if remote:
-        overrides["nameserver"] = [remote + "#PROXY"]
-    elif remote_ip:
-        overrides["nameserver"] = [remote_ip + "#PROXY"]
-    if domestic_url:
-        overrides["direct-nameserver"] = [domestic_url]
-        overrides["default-nameserver"] = [domestic_ip] if domestic_ip else []
-    elif domestic_ip:
-        overrides["direct-nameserver"] = [domestic_ip]
-        overrides["default-nameserver"] = [domestic_ip]
-    if overrides.get("default-nameserver") == []:
-        overrides.pop("default-nameserver")
-    hosts = profile.get("DnsHosts") or {}
-    if hosts:
-        overrides["hosts"] = hosts
-    return overrides
-
-
-def plan_from_data(profile):
-    """Turn a normalised Happ/INCY profile into a mihomo plan."""
-    profile = normalize_profile(profile)
-    sites_base, sites_ros = _site_base(profile)
-    ips_base, ips_ros = _ip_base(profile)
-    providers = _private_providers()
-    used = {item["key"] for item in providers}
-    cache = {item["url"]: item["key"] for item in providers}
-    rules = [
-        "RULE-SET,private-ips,DIRECT,no-resolve",
-        "RULE-SET,private-domains,DIRECT",
-    ]
-    seen = set(rules)
-    route_order = [part for part in str(profile.get("RouteOrder") or "").split("-") if part in ROUTE_KEYS]
-    if not route_order:
-        route_order = list(DEFAULT_ROUTE_ORDER)
-    groups = {
-        "block": ("BlockSites", "BlockIp", "REJECT"),
-        "proxy": ("ProxySites", "ProxyIp", "PROXY"),
-        "direct": ("DirectSites", "DirectIp", "DIRECT"),
-    }
-    for group in route_order:
-        sites, ips, target = groups[group]
-        for token in profile.get(sites) or []:
-            for rule in _site_rules(token, target, providers, cache, used, sites_base, sites_ros):
-                if rule not in seen:
-                    seen.add(rule)
-                    rules.append(rule)
-        for token in profile.get(ips) or []:
-            for rule in _ip_rules(token, target, providers, cache, used, ips_base, ips_ros):
-                if rule not in seen:
-                    seen.add(rule)
-                    rules.append(rule)
-    rules.append("MATCH,%s" % ("PROXY" if profile.get("GlobalProxy", True) else "DIRECT"))
-    if len(providers) > MAX_PROVIDERS:
-        raise RoutingError("routing profile has too many rule providers")
-    if len(rules) > MAX_RULES:
-        raise RoutingError("routing profile has too many rules")
-    return {
-        "id": "",
-        "name": profile.get("Name") or "Routing",
-        "providers": providers,
-        "rules": rules,
-        "dns": _dns_overrides(profile),
-    }
-
-
-def _invalid_categories(profile):
-    """Return category tokens whose names cannot become a valid MRS file."""
-    invalid = []
-    for key in ("DirectSites", "ProxySites", "BlockSites"):
-        for token in profile.get(key) or []:
-            text = _clean_text(token)
-            lower = text.lower()
-            for prefix in ("geosite:", "geoip:"):
-                if not lower.startswith(prefix):
-                    continue
-                name = text.split(":", 1)[1].strip().lower()
-                if not re.fullmatch(r"[a-z0-9._-]{1,80}", name):
-                    invalid.append(text[:100])
-                break
-    for key in ("DirectIp", "ProxyIp", "BlockIp"):
-        for token in profile.get(key) or []:
-            text = _clean_text(token)
-            if text.lower().startswith("geoip:"):
-                name = text.split(":", 1)[1].strip().lower()
-                if not re.fullmatch(r"[a-z0-9._-]{1,80}", name):
-                    invalid.append(text[:100])
-    return sorted(set(invalid))
-
-
-def _catalog_fallbacks(profile):
-    """Category names that fall back from RoscomVPN to MetaCubeX."""
-    _sites_base, sites_ros = _site_base(profile)
-    _ips_base, ips_ros = _ip_base(profile)
-    fallback = []
-    if sites_ros:
-        for key in ("DirectSites", "ProxySites", "BlockSites"):
-            for token in profile.get(key) or []:
-                text = _clean_text(token)
-                if not text.lower().startswith("geosite:"):
-                    continue
-                name = text.split(":", 1)[1].strip().lower()
-                name = GEOSITE_ALIASES.get(name, name)
-                if name and name not in ROSCOM_SITE_NAMES and name not in ROS_SITE_ONLY:
-                    fallback.append("geosite:" + name)
-    if ips_ros:
-        for key in ("DirectIp", "ProxyIp", "BlockIp"):
-            for token in profile.get(key) or []:
-                text = _clean_text(token)
-                if not text.lower().startswith("geoip:"):
-                    continue
-                name = text.split(":", 1)[1].strip().lower()
-                if name and name not in ROS_IP_NAMES and name not in ROS_IP_ONLY:
-                    fallback.append("geoip:" + name)
-    return sorted(set(fallback))
-
-
-def _routing_warnings(profile):
-    warnings = []
-    invalid = _invalid_categories(profile)
-    if invalid:
-        warnings.append({"code": "invalid_categories", "items": invalid[:12]})
-    for key, label in (("Geositeurl", "geosite"), ("Geoipurl", "geoip")):
-        url = str(profile.get(key) or "")
-        if url and "roscomvpn" not in url.lower():
-            warnings.append({"code": "custom_url_ignored", "kind": label, "url": url[:300]})
-    fallback = _catalog_fallbacks(profile)
-    if fallback:
-        warnings.append({"code": "roscom_fallback", "items": fallback[:12]})
-    return warnings
-
-
-def geo_summary(plan, profile=None):
-    """Summarise which MRS catalogues a routing plan will download.
-
-    ``cached`` is informational: mihomo owns the download and may refresh a
-    file at any time. It lets the details page say whether the first connect
-    still has to fetch rule data instead of implying it is already local.
-    """
-    providers = [item for item in (plan or {}).get("providers") or [] if isinstance(item, dict)]
-    counts = {}
-    for item in providers:
-        source = str(item.get("source") or _catalog_name(item.get("url")))
-        counts[source] = counts.get(source, 0) + 1
-    sources = [name for name in ("MetaCubeX", "RoscomVPN", "Custom") if name in counts]
-    cached = 0
-    updated_at = 0
-    try:
-        from . import paths
-
-        ruleset = paths.runtime_dir() / "ruleset"
-        for item in providers:
-            key = str(item.get("key") or "")
-            if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key):
-                continue
-            try:
-                stat = (ruleset / (key + ".mrs")).stat()
-            except OSError:
-                continue
-            cached += 1
-            updated_at = max(updated_at, int(stat.st_mtime))
-    except Exception:
-        pass
-    return {
-        "sources": sources,
-        "sets": len(providers),
-        "cached": cached,
-        "updated_at": updated_at,
-        "warnings": _routing_warnings(profile or {}),
-    }
 
 
 def _local_host(host):
@@ -558,171 +254,484 @@ def _local_host(host):
     )
 
 
-def _remote_url(value):
-    """Validate a routing URL without allowing provider-controlled SSRF.
-
-    Subscription metadata can point at any URL. Localhost, link-local and
-    private ranges are not a routing source; refusing them also keeps a
-    malicious provider from probing the user's LAN through the helper.
-    """
-    url = _http_url(value)
-    if not url:
-        raise RoutingError("routing url must be http(s)")
-    try:
-        host = urllib.parse.urlsplit(url).hostname
-    except ValueError as exc:
-        raise RoutingError("routing url is invalid") from exc
-    if _local_host(host):
-        raise RoutingError("routing url points to a local address")
-    return url
+# ---------------------------------------------------------------------------
+# Rule and target parsing
+# ---------------------------------------------------------------------------
 
 
-def _raw_github(url):
-    parsed = urllib.parse.urlsplit(url)
-    if parsed.hostname not in ("github.com", "www.github.com"):
-        return url
-    parts = [part for part in parsed.path.split("/") if part]
-    if len(parts) >= 5 and parts[2] in ("blob", "raw"):
-        owner, repo, _kind, branch = parts[:4]
-        rest = "/".join(parts[4:])
-        return "https://raw.githubusercontent.com/%s/%s/%s/%s" % (owner, repo, branch, rest)
-    return url
+def _rule_parts(rule):
+    parts = []
+    current = []
+    depth = 0
+    quote = ""
+    for char in rule:
+        if quote:
+            current.append(char)
+            if char == quote:
+                quote = ""
+            continue
+        if char in ("'", '"'):
+            quote = char
+            current.append(char)
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")" and depth:
+            depth -= 1
+        if char == "," and depth == 0:
+            parts.append("".join(current).strip())
+            current = []
+            continue
+        current.append(char)
+    parts.append("".join(current).strip())
+    return parts
 
 
-def fetch_json(url):
-    url = _raw_github(_remote_url(url))
-    try:
-        from . import subscription
-
-        body, _headers, final = subscription.fetch(url, timeout=25, attempts=1)
-    except Exception as exc:
-        raise RoutingError("routing download failed: %s" % exc) from exc
-    try:
-        final_host = urllib.parse.urlsplit(str(final or "")).hostname
-    except ValueError:
-        final_host = None
-    if final_host and _local_host(final_host):
-        raise RoutingError("routing url redirected to a local address")
-    return _parse_json(body)
-
-
-def _parse_json(text):
-    value = str(text or "").strip().lstrip("\ufeff")
-    if len(value.encode("utf-8", errors="replace")) > MAX_PROFILE_BYTES:
-        raise RoutingError("routing profile is too large")
-    if not value:
-        raise RoutingError("routing profile is empty")
-    try:
-        data = json.loads(value)
-    except ValueError as exc:
-        raise RoutingError("routing profile is not valid JSON") from exc
-    if not isinstance(data, dict):
-        raise RoutingError("routing profile must be a JSON object")
-    return data
+def _rule_target(rule):
+    parts = _rule_parts(rule)
+    if not parts or not RULE_TYPE.match(parts[0].upper()):
+        raise RoutingError("routing rule has no valid type: %s" % rule[:80])
+    kind = parts[0].upper()
+    if kind == "MATCH":
+        if len(parts) < 2 or not parts[1]:
+            raise RoutingError("routing MATCH rule has no target")
+        return kind, "", parts[1]
+    if kind == "RULE-SET":
+        if len(parts) < 3 or not parts[1] or not parts[2]:
+            raise RoutingError("routing RULE-SET rule is incomplete")
+        return kind, parts[1], parts[2]
+    if len(parts) < 3 or not parts[2]:
+        raise RoutingError("routing rule has no target: %s" % rule[:80])
+    return kind, parts[1], parts[2]
 
 
-def _decode_base64(value):
-    text = re.sub(r"\s+", "", str(value or "").strip())
-    if len(text) < 16 or not _JSON_B64_RE.fullmatch(text):
+def _parse_rules(lines):
+    rules = []
+    for line in lines:
+        if _is_empty(line):
+            continue
+        match = re.match(r"^\s*-\s+(.+?)\s*$", line)
+        if match:
+            value = _unquote(match.group(1))
+        elif line.lstrip().startswith("-"):
+            raise RoutingError("routing rule list item is empty")
+        else:
+            raise RoutingError("routing rules must be a YAML list")
+        if not value:
+            continue
+        if len(value) > MAX_RULE_LENGTH:
+            raise RoutingError("routing rule is too long")
+        rules.append(value)
+        if len(rules) > MAX_RULES:
+            raise RoutingError("routing yaml has too many rules")
+    if not rules:
+        raise RoutingError("routing yaml has no rules")
+    return rules
+
+
+def _parse_plain_rules(lines):
+    rules = []
+    for line in lines:
+        text = str(line or "").strip()
+        if not text or text.startswith("#"):
+            continue
+        if text.startswith("- "):
+            text = text[2:].strip()
+        if not text:
+            continue
+        if len(text) > MAX_RULE_LENGTH:
+            raise RoutingError("routing rule is too long")
+        rules.append(_unquote(text))
+        if len(rules) > MAX_RULES:
+            raise RoutingError("routing yaml has too many rules")
+    if not rules:
+        raise RoutingError("routing yaml has no rules")
+    return rules
+
+
+# ---------------------------------------------------------------------------
+# Proxy groups and rule providers
+# ---------------------------------------------------------------------------
+
+
+def _entry_lines(block):
+    body = _clean_lines(block)
+    starts = [
+        index
+        for index, line in enumerate(body)
+        if re.match(r"^  - name:\s*", line)
+    ]
+    if not starts:
+        raise RoutingError("routing proxy-groups has no entries")
+    entries = []
+    for position, start in enumerate(starts):
+        end = starts[position + 1] if position + 1 < len(starts) else len(body)
+        entries.append(body[start:end])
+        if len(entries) > MAX_GROUPS:
+            raise RoutingError("routing yaml has too many proxy groups")
+    return entries
+
+
+def _flow_list(value):
+    text = _unquote(value)
+    if not text.startswith("[") or not text.endswith("]"):
         return None
-    # Happ/INCY links sometimes use the URL-safe alphabet.
-    text = text.replace("-", "+").replace("_", "/")
-    padded = text + "=" * ((4 - len(text) % 4) % 4)
-    try:
-        raw = base64.b64decode(padded, validate=False)
-    except Exception:
-        return None
-    if len(raw) > MAX_PROFILE_BYTES:
-        raise RoutingError("routing profile is too large")
-    try:
-        decoded = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
-    return _parse_json(decoded)
+    inner = text[1:-1].strip()
+    if not inner:
+        return []
+    return [_unquote(item) for item in inner.split(",") if item.strip()]
 
 
-def decode_value(value, allow_url=True):
-    """Decode a header/body value, deeplink, URL or base64 JSON."""
-    text = str(value or "").strip()
+def _parse_groups(block):
+    groups = []
+    names = []
+    for lines in _entry_lines(block):
+        name_match = re.match(r"^  - name:\s*(.+?)\s*$", lines[0])
+        if not name_match:
+            raise RoutingError("routing proxy group has no name")
+        name = _unquote(name_match.group(1))
+        if name.startswith("-"):
+            raise RoutingError("routing proxy group has an invalid name")
+        if not name or len(name) > 120 or any(ord(char) < 32 for char in name):
+            raise RoutingError("routing proxy group has an invalid name")
+        if name in names:
+            raise RoutingError("routing proxy group is duplicated: %s" % name)
+        names.append(name)
+        group_type = ""
+        proxies = []
+        include_all = False
+        in_proxies = False
+        proxies_indent = 0
+        seen_use = False
+        for line in lines[1:]:
+            if _is_empty(line):
+                continue
+            if re.match(r"^\s+use:", line):
+                seen_use = True
+            if in_proxies:
+                match = re.match(r"^(\s*)-\s*(.+?)\s*$", line)
+                if match and len(match.group(1)) >= proxies_indent:
+                    proxies.append(_unquote(match.group(2)))
+                    continue
+                in_proxies = False
+            match = re.match(r"^    type:\s*(.+?)\s*$", line)
+            if match and not group_type:
+                group_type = _unquote(match.group(1))
+                continue
+            match = re.match(r"^    (include-all|include-all-proxies):\s*(.+?)\s*$", line)
+            if match:
+                include_all = _bool(_unquote(match.group(2)))
+                continue
+            match = re.match(r"^    proxies:\s*(.+?)\s*$", line)
+            if match:
+                raw = match.group(1)
+                flow = _flow_list(raw)
+                if flow is not None:
+                    proxies.extend(flow)
+                elif _unquote(raw):
+                    raise RoutingError("routing proxy group %s has invalid proxies" % name)
+                else:
+                    proxies_indent = len(line) - len(line.lstrip(" "))
+                    in_proxies = True
+                continue
+            match = re.match(r"^    proxies:\s*$", line)
+            if match:
+                proxies_indent = len(line) - len(line.lstrip(" "))
+                in_proxies = True
+                continue
+            match = re.match(r"^    url:\s*(.+?)\s*$", line)
+            if match:
+                _https_url(match.group(1), "proxy group url")
+                continue
+        if seen_use:
+            raise RoutingError("routing proxy group %s uses a proxy provider" % name)
+        if not group_type:
+            raise RoutingError("routing proxy group %s has no type" % name)
+        if len(proxies) > MAX_GROUP_TARGETS:
+            raise RoutingError("routing proxy group %s has too many targets" % name)
+        if not proxies and not include_all:
+            raise RoutingError("routing proxy group %s has no proxies" % name)
+        if name in ("PROXY", "AUTO"):
+            continue
+        groups.append(
+            {
+                "name": name,
+                "type": group_type,
+                "proxies": proxies,
+                "include_all": include_all,
+                "text": "\n".join(lines).rstrip() + "\n",
+            }
+        )
+    return groups, names
+
+
+def _provider_entries(block):
+    body = _clean_lines(block)
+    starts = [
+        index
+        for index, line in enumerate(body)
+        if re.match(r"^  [A-Za-z0-9_-]{1,64}:\s*$", line)
+    ]
+    if not starts:
+        raise RoutingError("routing rule-providers has no entries")
+    entries = []
+    for position, start in enumerate(starts):
+        end = starts[position + 1] if position + 1 < len(starts) else len(body)
+        entries.append(body[start:end])
+        if len(entries) > MAX_PROVIDERS:
+            raise RoutingError("routing yaml has too many rule providers")
+    return entries
+
+
+def _provider_path(name, fmt, value):
+    text = _unquote(value).replace("\\", "/")
+    extension = {"mrs": "mrs", "yaml": "yaml", "text": "txt"}.get(fmt, "mrs")
+    fallback = "./ruleset/%s.%s" % (name, extension)
     if not text:
-        raise RoutingError("empty routing profile")
-    lower = text.lower()
-    if lower in ("off", "://routing/off", "incy://routing/off", "happ://routing/off"):
-        return None
-    match = _LINK_RE.search(text)
-    if match:
-        auto = bool(match.group(1))
-        payload = match.group(2).strip()
-        if payload.startswith(("http://", "https://")):
-            url = _http_url(payload)
-            if not url:
-                raise RoutingError("routing url must be http(s)")
-            return {"url": url, "auto": auto}
-        data = _decode_base64(payload)
-        if data is None:
-            raise RoutingError("routing deeplink is not base64 JSON")
-        return {"data": data, "auto": auto}
-    if text.startswith(("http://", "https://")):
-        if not allow_url:
-            raise RoutingError("routing url is not allowed here")
-        url = _http_url(text)
-        if not url:
-            raise RoutingError("routing url must be http(s)")
-        return {"url": url, "auto": True}
-    if text.startswith("{"):
-        return {"data": _parse_json(text), "auto": False}
-    data = _decode_base64(text)
-    if data is not None:
-        return {"data": data, "auto": False}
-    raise RoutingError("routing profile must be JSON, base64 or a link")
+        return fallback
+    if text.startswith("./"):
+        text = text[2:]
+    if text.startswith("ruleset/"):
+        text = text[len("ruleset/"):]
+    if not text or text.startswith("/") or ".." in text.split("/") or "~" in text:
+        return fallback
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", text):
+        return fallback
+    return "./ruleset/" + text
 
 
-def extract(headers, body):
-    """Return routing candidates from subscription headers and body."""
+def _parse_providers(block):
+    providers = []
+    for lines in _provider_entries(block):
+        name_match = re.match(r"^  ([A-Za-z0-9_-]{1,64}):\s*$", lines[0])
+        if not name_match:
+            raise RoutingError("routing rule provider has an invalid name")
+        name = name_match.group(1)
+        if not SAFE_NAME.match(name):
+            raise RoutingError("routing rule provider has an invalid name")
+        values = {}
+        for line in lines[1:]:
+            match = re.match(r"^    ([a-z-]+):\s*(.+?)\s*$", line)
+            if match:
+                values[match.group(1)] = _unquote(match.group(2))
+        provider_type = values.get("type", "").lower()
+        if provider_type not in ALLOWED_PROVIDER_TYPES:
+            raise RoutingError("routing rule provider %s must use type: http" % name)
+        behavior = values.get("behavior", "").lower()
+        if behavior not in ALLOWED_BEHAVIORS:
+            raise RoutingError("routing rule provider %s has an invalid behavior" % name)
+        fmt = values.get("format", "").lower()
+        if fmt not in ALLOWED_FORMATS:
+            raise RoutingError("routing rule provider %s has an invalid format" % name)
+        url = _https_url(values.get("url", ""), "rule provider url")
+        path = _provider_path(name, fmt, values.get("path", ""))
+        interval = _int(values.get("interval"), 86400, MIN_PROVIDER_INTERVAL, MAX_PROVIDER_INTERVAL)
+        proxy = values.get("proxy") or "PROXY"
+        providers.append(
+            {
+                "name": name,
+                "type": provider_type,
+                "behavior": behavior,
+                "format": fmt,
+                "url": url,
+                "path": path,
+                "interval": interval,
+                "proxy": proxy,
+                "text": "\n".join(lines).rstrip() + "\n",
+            }
+        )
+    return providers
+
+
+def _provider_text(provider):
+    """Keep the original provider fields, but normalise the cache path."""
+    lines = provider["text"].splitlines()
+    replaced = False
     result = []
-    headers = {str(key).lower(): value for key, value in (headers or {}).items()}
-    static = str(headers.get("routing") or "").strip()
-    auto = str(headers.get("autorouting") or "").strip()
-    enabled = str(headers.get("routing-enable") or "").strip().lower()
-    if enabled in ("0", "false", "no", "off"):
-        static = ""
-    if static and static.lower() not in ("off", "://routing/off", "incy://routing/off", "happ://routing/off"):
-        result.append({"value": static, "auto": False, "source": "header:routing"})
-    if auto and auto.lower() not in ("off", "://routing/off", "incy://routing/off", "happ://routing/off"):
-        result.append({"value": auto, "auto": True, "source": "header:autorouting"})
-    if not result:
-        seen = set()
-        for line in str(body or "").splitlines()[:300]:
-            text = line.strip().lstrip("#").strip()
-            if "routing/" not in text:
-                continue
-            match = _LINK_RE.search(text)
-            if not match or text in seen:
-                continue
-            seen.add(text)
-            result.append(
-                {
-                    "value": text,
-                    "auto": bool(match.group(1)),
-                    "source": "body",
-                }
+    for line in lines:
+        if re.match(r"^    path:\s*", line):
+            result.append("    path: %s" % json.dumps(provider["path"]))
+            replaced = True
+        else:
+            result.append(line)
+    if not replaced:
+        result.append("    path: %s" % json.dumps(provider["path"]))
+    return "\n".join(result).rstrip() + "\n"
+
+
+# ---------------------------------------------------------------------------
+# Parsing a routing document
+# ---------------------------------------------------------------------------
+
+
+def parse_yaml(value, name="Mihomo routing"):
+    """Parse and validate the routing part of a mihomo YAML document."""
+    text = _text(value)
+    if not text.strip():
+        raise RoutingError("routing yaml is empty")
+    if text.lstrip().startswith(("{", "[")):
+        raise RoutingError("routing profile must be mihomo YAML, not JSON")
+    if re.search(r"^\s*(?:happ|incy)://", text, re.MULTILINE):
+        raise RoutingError("routing profile must be mihomo YAML, not a share link")
+    _reject_unsafe_yaml(text)
+
+    blocks, order, preamble = _split_top(text)
+    ignored = sorted(key for key in order if key not in TOP_LEVEL_KEYS)
+    if not order:
+        rules = _parse_plain_rules(preamble)
+        return _finish_plan(name, rules, [], [], ignored)
+
+    if "rules" not in blocks:
+        raise RoutingError("routing yaml has no rules")
+    rules = _parse_rules(_clean_lines(blocks["rules"]))
+
+    groups = []
+    group_names = []
+    if "proxy-groups" in blocks:
+        groups, group_names = _parse_groups(_shift_block("proxy-groups", blocks["proxy-groups"]))
+    providers = []
+    if "rule-providers" in blocks:
+        providers = _parse_providers(
+            _shift_block("rule-providers", blocks["rule-providers"])
+        )
+    return _finish_plan(name, rules, groups, providers, ignored, group_names)
+
+
+def _finish_plan(name, rules, groups, providers, ignored, group_names=None):
+    group_names = list(group_names or [group["name"] for group in groups])
+    targets = set(group_names) | BUILTIN_TARGETS
+    provider_names = {provider["name"] for provider in providers}
+
+    for group in groups:
+        for target in group["proxies"]:
+            if target not in targets:
+                raise RoutingError(
+                    "routing proxy group %s references unknown target %s"
+                    % (group["name"], target)
+                )
+    for provider in providers:
+        if provider["proxy"] not in targets:
+            raise RoutingError(
+                "routing rule provider %s references unknown target %s"
+                % (provider["name"], provider["proxy"])
             )
-            if len(result) >= 4:
-                break
-    return result
+
+    seen_match = False
+    for rule in rules:
+        kind, value, target = _rule_target(rule)
+        if kind == "MATCH":
+            seen_match = True
+        if kind == "RULE-SET" and value not in provider_names:
+            raise RoutingError("routing rule uses missing rule provider %s" % value)
+        if target not in targets:
+            raise RoutingError("routing rule references unknown target %s" % target)
+    if not seen_match:
+        rules.append("MATCH,PROXY")
+
+    provider_text = ""
+    if providers:
+        provider_text = "rule-providers:\n" + "".join(
+            _provider_text(provider) for provider in providers
+        )
+    group_meta = [
+        {
+            "name": group["name"],
+            "type": group["type"],
+            "proxies": list(group["proxies"]),
+            "include_all": group["include_all"],
+        }
+        for group in groups
+    ]
+    group_text = [group.pop("text") for group in groups]
+    return {
+        "id": "",
+        "name": str(name or "Mihomo routing")[:120],
+        "rules": rules,
+        "groups": group_text,
+        "group_meta": group_meta,
+        "providers": provider_text,
+        "provider_meta": [
+            {key: value for key, value in provider.items() if key != "text"}
+            for provider in providers
+        ],
+        "ignored": ignored,
+        "lan_bypass": False,
+    }
 
 
-def _profile_id(data, source_profile="", url=""):
-    seed = "%s|%s" % (source_profile or url or "manual", data.get("Name") or "Routing")
-    return "route-" + _digest(seed, 10)
+# ---------------------------------------------------------------------------
+# Built-in policies
+# ---------------------------------------------------------------------------
+
+BYPASS_LAN_RULES = [
+    "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+    "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
+    "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+    "IP-CIDR,169.254.0.0/16,DIRECT,no-resolve",
+    "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+    "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+    "IP-CIDR,224.0.0.0/4,DIRECT,no-resolve",
+    "IP-CIDR,255.255.255.255/32,DIRECT,no-resolve",
+    "IP-CIDR6,::1/128,DIRECT,no-resolve",
+    "IP-CIDR6,fc00::/7,DIRECT,no-resolve",
+    "IP-CIDR6,fe80::/10,DIRECT,no-resolve",
+    "DOMAIN-SUFFIX,local,DIRECT",
+    "DOMAIN-SUFFIX,lan,DIRECT",
+    "DOMAIN-SUFFIX,home.arpa,DIRECT",
+    "MATCH,PROXY",
+]
 
 
-def _stored_profiles(st):
+def builtin_plan(profile_id=BUILTIN_DEFAULT):
+    if profile_id == BUILTIN_LAN:
+        return {
+            "id": BUILTIN_LAN,
+            "name": "Bypass LAN",
+            "rules": list(BYPASS_LAN_RULES),
+            "groups": [],
+            "group_meta": [],
+            "providers": "",
+            "provider_meta": [],
+            "ignored": [],
+            "lan_bypass": True,
+        }
+    return {
+        "id": BUILTIN_GLOBAL,
+        "name": "Global",
+        "rules": ["MATCH,PROXY"],
+        "groups": [],
+        "group_meta": [],
+        "providers": "",
+        "provider_meta": [],
+        "ignored": [],
+        "lan_bypass": False,
+    }
+
+
+def builtin_ids():
+    return list(BUILTIN_IDS)
+
+
+# ---------------------------------------------------------------------------
+# Stored profiles
+# ---------------------------------------------------------------------------
+
+
+def _digest(value, length=10):
+    return hashlib.sha256(str(value).encode("utf-8")).hexdigest()[:length]
+
+
+def _profile_id(url, yaml, name):
+    seed = url or ("%s|%s" % (name, _digest(yaml, 32)))
+    return "route-" + _digest(seed, 12)
+
+
+def _profiles(st):
     value = st.get("routing_profiles")
     if not isinstance(value, list):
         value = []
         st["routing_profiles"] = value
-    clean = [profile for profile in value if isinstance(profile, dict)]
+    clean = [item for item in value if isinstance(item, dict)]
     if len(clean) != len(value):
         st["routing_profiles"] = clean
         value = clean
@@ -731,21 +740,28 @@ def _stored_profiles(st):
 
 def find(st, profile_id):
     wanted = str(profile_id or "")
-    for profile in _stored_profiles(st):
+    for profile in _profiles(st):
         if profile.get("id") == wanted:
             return profile
     return None
 
 
-def public(profile):
-    return _public(profile)
-
-
 def editable(profile):
-    """A locally owned profile can be edited; subscription and URL copies cannot."""
-    if not profile or profile.get("id") in BUILTIN_IDS:
-        return False
-    return profile.get("source") != "subscription" and not profile.get("url")
+    return bool(profile) and profile.get("id") not in BUILTIN_IDS and profile.get("source") == "manual"
+
+
+def public(profile):
+    if not profile:
+        return None
+    return {
+        "id": profile.get("id") or "",
+        "name": profile.get("name") or "Mihomo routing",
+        "source": profile.get("source") or "manual",
+        "url": profile.get("url") or "",
+        "updated_at": int(profile.get("updated_at") or 0),
+        "error": profile.get("error") or "",
+        "editable": editable(profile),
+    }
 
 
 def selected(st):
@@ -761,192 +777,9 @@ def selected(st):
     return BUILTIN_DEFAULT
 
 
-def needs_normalize(st):
-    settings = st.get("settings") if isinstance(st.get("settings"), dict) else {}
-    value = settings.get("routing")
-    if value in LEGACY_SELECTION:
-        return True
-    if settings.get("routing_switch") not in SWITCH_MODES:
-        return True
-    suggestion = settings.get("routing_suggestion")
-    if not isinstance(suggestion, dict):
-        return True
-    if suggestion.get("id") and not find(st, suggestion.get("id")):
-        return True
-    routes = st.get("routing_profiles")
-    if not isinstance(routes, list):
-        return True
-    if any(not isinstance(profile, dict) for profile in routes):
-        return True
-    if any(
-        not isinstance(profile.get("data"), dict)
-        or not isinstance(profile.get("id"), str)
-        or not isinstance(profile.get("name"), str)
-        for profile in routes
-    ):
-        return True
-    if value and value not in BUILTIN_IDS and not find(st, value):
-        return True
-    if not value:
-        return True
-    if not isinstance(settings.get("routing_explicit"), bool):
-        return True
-    return False
-
-
-def normalize_state(st):
-    """Convert the legacy routing setting and sanitise stored profiles."""
-    changed = False
-    profiles = st.get("routing_profiles")
-    if not isinstance(profiles, list):
-        profiles = []
-        st["routing_profiles"] = profiles
-        changed = True
-    clean = []
-    for profile in profiles:
-        if not isinstance(profile, dict):
-            changed = True
-            continue
-        if not profile.get("id") or not profile.get("name"):
-            changed = True
-            continue
-        if not isinstance(profile.get("data"), dict):
-            changed = True
-            continue
-        if not isinstance(profile.get("auto"), bool):
-            profile["auto"] = bool(profile.get("auto"))
-            changed = True
-        if not isinstance(profile.get("updated_at"), int):
-            try:
-                profile["updated_at"] = int(profile.get("updated_at") or 0)
-            except (TypeError, ValueError):
-                profile["updated_at"] = 0
-            changed = True
-        if not isinstance(profile.get("last_updated"), int):
-            try:
-                profile["last_updated"] = int(profile.get("last_updated") or 0)
-            except (TypeError, ValueError):
-                profile["last_updated"] = 0
-            changed = True
-        clean.append(profile)
-    if len(clean) != len(profiles):
-        st["routing_profiles"] = clean
-        profiles = clean
-    settings = st.get("settings")
-    if not isinstance(settings, dict):
-        settings = {}
-        st["settings"] = settings
-    if not isinstance(settings.get("routing_explicit"), bool):
-        settings["routing_explicit"] = False
-        changed = True
-    mode = str(settings.get("routing_switch") or "").strip().lower()
-    if mode not in SWITCH_MODES:
-        settings["routing_switch"] = "auto"
-        changed = True
-    suggestion = settings.get("routing_suggestion")
-    if not isinstance(suggestion, dict):
-        settings["routing_suggestion"] = {}
-        changed = True
-    else:
-        suggestion_id = str(suggestion.get("id") or "").strip()
-        if suggestion_id and not find(st, suggestion_id):
-            settings["routing_suggestion"] = {}
-            changed = True
-        elif suggestion_id:
-            clean = {
-                "id": suggestion_id,
-                "name": str(suggestion.get("name") or "")[:120],
-                "source_name": str(suggestion.get("source_name") or "")[:200],
-                "at": int(suggestion.get("at") or 0) if str(suggestion.get("at") or "0").isdigit() else 0,
-            }
-            if clean != suggestion:
-                settings["routing_suggestion"] = clean
-                changed = True
-    value = settings.get("routing")
-    if value in ("roscomvpn", "builtin:roscomvpn"):
-        imported = next((item for item in profiles if item.get("name") == "RoscomVPN"), None)
-        settings["routing"] = imported["id"] if imported else BUILTIN_GLOBAL
-        return True
-    if value == "subscription":
-        imported = [item for item in profiles if item.get("source") == "subscription"]
-        settings["routing"] = imported[0]["id"] if imported else BUILTIN_GLOBAL
-        return True
-    if not value or (value not in BUILTIN_IDS and not find(st, value)):
-        settings["routing"] = BUILTIN_DEFAULT
-        return True
-    return changed
-
-
-def _public(profile):
-    if not profile:
-        return None
-    return {
-        "id": profile.get("id") or "",
-        "name": profile.get("name") or "Routing",
-        "source": profile.get("source") or "",
-        "source_profile": profile.get("source_profile") or "",
-        "source_name": profile.get("source_name") or "",
-        "auto": bool(profile.get("auto")),
-        "url": profile.get("url") or "",
-        "last_updated": int(profile.get("last_updated") or 0),
-        "updated_at": int(profile.get("updated_at") or 0),
-        "error": profile.get("error") or "",
-        "editable": editable(profile),
-    }
-
-
-def switch_mode(st):
-    settings = st.get("settings") if isinstance(st.get("settings"), dict) else {}
-    mode = str(settings.get("routing_switch") or "auto").strip().lower()
-    return mode if mode in SWITCH_MODES else "auto"
-
-
-def suggestion(st):
-    settings = st.get("settings") if isinstance(st.get("settings"), dict) else {}
-    raw = settings.get("routing_suggestion")
-    if not isinstance(raw, dict):
-        return {}
-    profile_id = str(raw.get("id") or "").strip()
-    profile = find(st, profile_id)
-    if profile is None:
-        return {}
-    return {
-        "id": profile_id,
-        "name": str(raw.get("name") or profile.get("name") or "Routing")[:120],
-        "source_name": str(raw.get("source_name") or profile.get("source_name") or "")[:200],
-        "at": int(raw.get("at") or 0),
-    }
-
-
-def set_suggestion(st, profile):
-    settings = st.get("settings")
-    if not isinstance(settings, dict):
-        settings = {}
-        st["settings"] = settings
-    if not profile:
-        settings["routing_suggestion"] = {}
-        return
-    current = settings.get("routing_suggestion")
-    imported_at = int(profile.get("updated_at") or 0)
-    if isinstance(current, dict) and current.get("id") == profile.get("id") and current.get("at") == imported_at:
-        return
-    settings["routing_suggestion"] = {
-        "id": str(profile.get("id") or ""),
-        "name": str(profile.get("name") or "Routing")[:120],
-        "source_name": str(profile.get("source_name") or "")[:200],
-        "at": imported_at,
-    }
-
-
-def clear_suggestion(st):
-    settings = st.get("settings")
-    if isinstance(settings, dict) and settings.get("routing_suggestion") not in (None, {}):
-        settings["routing_suggestion"] = {}
-
-
 def status(st):
     selected_id = selected(st)
-    profiles = [_public(profile) for profile in _stored_profiles(st)]
+    profiles = [public(profile) for profile in _profiles(st)]
     active = None
     if selected_id not in BUILTIN_IDS:
         active = next((item for item in profiles if item["id"] == selected_id), None)
@@ -957,8 +790,6 @@ def status(st):
         "profiles": profiles,
         "active": active,
         "error": str(meta.get("routing_error") or ""),
-        "switch": switch_mode(st),
-        "suggestion": suggestion(st),
     }
 
 
@@ -969,182 +800,167 @@ def plan(st):
     profile = find(st, selected_id)
     if not profile:
         return builtin_plan()
+    return parse_yaml(profile.get("yaml") or "", profile.get("name") or "Mihomo routing")
+
+
+def _name_from_url(url):
     try:
-        return plan_from_data(profile.get("data") or {})
-    except RoutingError:
-        return builtin_plan()
+        path = urllib.parse.urlsplit(url).path
+    except ValueError:
+        path = ""
+    parts = [part for part in path.split("/") if part]
+    if not parts:
+        return "Mihomo routing"
+    stem = parts[-1]
+    if "." in stem:
+        stem = stem.rsplit(".", 1)[0]
+    parent = parts[-2] if len(parts) > 1 else ""
+    name = "%s/%s" % (parent, stem) if parent and parent.lower() not in ("main", "master") else stem
+    return name[:80] or "Mihomo routing"
 
 
-def _store_profile(st, data, source="", source_profile="", source_name="", url="", auto=False):
-    profile_id = _profile_id(data, source_profile, url)
+def _store_profile(st, parsed, name, source, url, etag="", last_modified=""):
+    profile_id = _profile_id(url, parsed.get("yaml") or "", name)
     existing = find(st, profile_id)
+    if existing is None and url:
+        existing = next((item for item in _profiles(st) if item.get("url") == url), None)
+    if existing is None and not url:
+        existing = next(
+            (
+                item
+                for item in _profiles(st)
+                if item.get("name") == name and item.get("source") == "manual"
+            ),
+            None,
+        )
+    now = int(time.time())
+    created = existing is None
     if existing is None:
-        for item in _stored_profiles(st):
-            if item.get("name") != data.get("Name"):
-                continue
-            left = {
-                key: value
-                for key, value in (item.get("data") or {}).items()
-                if key != "LastUpdated"
-            }
-            right = {
-                key: value for key, value in data.items() if key != "LastUpdated"
-            }
-            if left == right:
-                existing = item
-                profile_id = item.get("id") or profile_id
-                break
-            if item.get("source_profile") == source_profile and source_profile:
-                existing = item
-                profile_id = item.get("id") or profile_id
-                break
-    incoming = _last_updated(data.get("LastUpdated"))
-    if existing and int(existing.get("last_updated") or 0) > incoming:
-        return existing, False
-    record = existing or {
-        "id": profile_id,
-        "name": data.get("Name") or "Routing",
-        "source": source,
-        "source_profile": source_profile,
-        "source_name": source_name,
-        "auto": bool(auto),
-        "url": url,
-        "last_updated": 0,
-        "updated_at": 0,
-        "error": "",
-        "data": data,
-    }
-    previous = record.get("data")
-    record.update(
+        if len(_profiles(st)) >= MAX_STORED_PROFILES:
+            raise RoutingError("too many routing profiles")
+        existing = {
+            "id": profile_id,
+            "name": name,
+            "source": source,
+            "url": url,
+            "yaml": "",
+            "sha256": "",
+            "etag": "",
+            "last_modified": "",
+            "updated_at": 0,
+            "error": "",
+        }
+        _profiles(st).append(existing)
+    before = (existing.get("yaml"), existing.get("name"))
+    existing.update(
         {
-            "name": data.get("Name") or "Routing",
-            "source": source or record.get("source") or "",
-            "source_profile": source_profile or record.get("source_profile") or "",
-            "source_name": source_name or record.get("source_name") or "",
-            "auto": bool(auto),
-            "url": url or record.get("url") or "",
-            "last_updated": incoming,
-            "data": data,
+            "name": name or existing.get("name") or "Mihomo routing",
+            "source": source,
+            "url": url or existing.get("url") or "",
+            "yaml": parsed.get("yaml") or "",
+            "sha256": hashlib.sha256((parsed.get("yaml") or "").encode("utf-8")).hexdigest(),
+            "etag": etag or "",
+            "last_modified": last_modified or "",
             "error": "",
         }
     )
-    if existing is None:
-        if len(_stored_profiles(st)) >= MAX_STORED_PROFILES:
-            raise RoutingError("too many routing profiles")
-        _stored_profiles(st).append(record)
-    changed = previous != data or existing is None
-    if changed:
-        import time
-
-        record["updated_at"] = int(time.time())
-    return record, changed
+    if created or before != (existing.get("yaml"), existing.get("name")):
+        existing["updated_at"] = now
+    return existing, created or before != (existing.get("yaml"), existing.get("name"))
 
 
-def import_value(st, value, source="manual", source_profile="", source_name="", allow_url=True, auto=None):
-    decoded = decode_value(value, allow_url=allow_url)
-    if decoded is None:
-        raise RoutingError("routing profile is disabled")
-    data = decoded.get("data")
-    url = decoded.get("url") or ""
-    if url:
-        data = fetch_json(url)
-    if data is None:
+def _fetch_yaml(url, etag="", last_modified=""):
+    from . import subscription
+
+    checked = _https_url(url)
+    try:
+        body, headers, final = subscription.fetch(
+            checked,
+            timeout=20,
+            attempts=1,
+            etag=etag,
+            last_modified=last_modified,
+        )
+    except Exception as exc:
+        raise RoutingError("routing download failed: %s" % exc) from exc
+    if body is None:
+        return None, headers or {}, final or checked
+    try:
+        final_url = _https_url(final or checked)
+    except RoutingError as exc:
+        raise RoutingError("routing download redirected to an unsafe url") from exc
+    if len(body.encode("utf-8", errors="replace")) > MAX_YAML_BYTES:
+        raise RoutingError("routing yaml is too large")
+    return body, headers or {}, final_url
+
+
+def import_value(st, value, name=""):
+    text = str(value or "").strip()
+    if not text:
         raise RoutingError("routing profile is empty")
-    normalized = normalize_profile(data)
-    if auto is None:
-        auto = bool(decoded.get("auto"))
-    return _store_profile(
-        st,
-        normalized,
-        source=source,
-        source_profile=source_profile,
-        source_name=source_name,
-        url=url,
-        auto=auto,
-    )
+    if text.startswith(("http://", "https://")) and "\n" not in text:
+        url = _https_url(text)
+        body, headers, _final = _fetch_yaml(url)
+        if body is None:
+            raise RoutingError("routing source returned no content")
+        parsed = parse_yaml(body, name or _name_from_url(url))
+        parsed["yaml"] = _text(body)
+        return _store_profile(
+            st,
+            parsed,
+            name or _name_from_url(url),
+            "url",
+            url,
+            str(headers.get("etag") or ""),
+            str(headers.get("last-modified") or ""),
+        )
+    parsed = parse_yaml(text, name or "Mihomo routing")
+    parsed["yaml"] = _text(text)
+    return _store_profile(st, parsed, name or "Mihomo routing", "manual", "")
 
 
-def update(st, profile_id, raw):
-    """Replace a local profile's data without changing its id.
-
-    Imported subscription and URL profiles are refreshed from their source, so
-    editing them locally would be overwritten on the next refresh.
-    """
+def update(st, profile_id, value, name=None):
     profile = find(st, profile_id)
     if profile is None:
         raise RoutingError("unknown routing profile")
     if not editable(profile):
         raise RoutingError("routing profile is managed")
-    if isinstance(raw, dict):
-        data = raw
-    else:
-        decoded = decode_value(str(raw), allow_url=False)
-        if decoded is None or not isinstance(decoded.get("data"), dict):
-            raise RoutingError("routing profile must be a JSON object")
-        data = decoded["data"]
-    normalized = normalize_profile(data)
-    changed = profile.get("data") != normalized
-    profile["name"] = normalized["Name"]
-    profile["data"] = normalized
-    profile["last_updated"] = _last_updated(normalized.get("LastUpdated"))
+    parsed = parse_yaml(value, name or profile.get("name") or "Mihomo routing")
+    parsed["yaml"] = _text(value)
+    changed = profile.get("yaml") != parsed["yaml"] or profile.get("name") != parsed["name"]
+    profile["name"] = parsed["name"]
+    profile["yaml"] = parsed["yaml"]
+    profile["sha256"] = hashlib.sha256(parsed["yaml"].encode("utf-8")).hexdigest()
     profile["error"] = ""
     if changed:
-        import time
-
         profile["updated_at"] = int(time.time())
     return profile, changed
 
 
-def import_candidates(st, headers, body, source_profile, source_name):
-    """Import routing metadata delivered by a subscription response."""
-    candidates = extract(headers, body)
-    installed = []
-    errors = []
-    for candidate in candidates:
-        try:
-            profile, changed = import_value(
-                st,
-                candidate["value"],
-                source="subscription",
-                source_profile=source_profile,
-                source_name=source_name,
-                allow_url=True,
-                auto=candidate.get("auto"),
-            )
-        except RoutingError as exc:
-            errors.append(str(exc))
-            continue
-        installed.append((profile, changed))
-    return {"installed": installed, "errors": errors}
-
-
-def refresh(st, profile_id=None):
-    profile = None
-    if profile_id:
-        profile = find(st, profile_id)
-        if profile is None:
-            raise RoutingError("unknown routing profile")
+def refresh(st, profile_id):
+    profile = find(st, profile_id)
     if profile is None:
-        selected_id = selected(st)
-        if selected_id not in BUILTIN_IDS:
-            profile = find(st, selected_id)
-    if profile is None:
-        imported = [item for item in _stored_profiles(st) if item.get("url")]
-        profile = imported[0] if imported else None
-    if profile is None:
-        raise RoutingError("routing profile has no update url")
+        raise RoutingError("unknown routing profile")
     url = profile.get("url") or ""
     if not url:
         raise RoutingError("routing profile has no update url")
-    data = normalize_profile(fetch_json(url))
+    body, headers, _final = _fetch_yaml(
+        url,
+        str(profile.get("etag") or ""),
+        str(profile.get("last_modified") or ""),
+    )
+    if body is None:
+        return profile, False
+    parsed = parse_yaml(body, profile.get("name") or _name_from_url(url))
+    parsed["yaml"] = _text(body)
     record, changed = _store_profile(
         st,
-        data,
-        source=profile.get("source") or "url",
-        source_profile=profile.get("source_profile") or "",
-        source_name=profile.get("source_name") or "",
-        url=url,
-        auto=True,
+        parsed,
+        profile.get("name") or _name_from_url(url),
+        "url",
+        url,
+        str(headers.get("etag") or ""),
+        str(headers.get("last-modified") or ""),
     )
     return record, changed
 
@@ -1154,54 +970,14 @@ def remove(st, profile_id):
     if profile is None:
         return False
     was_selected = selected(st) == profile_id
-    _stored_profiles(st).remove(profile)
+    _profiles(st).remove(profile)
     if was_selected:
         settings = st.get("settings")
         if not isinstance(settings, dict):
             settings = {}
             st["settings"] = settings
         settings["routing"] = BUILTIN_DEFAULT
-    current = st.get("settings") if isinstance(st.get("settings"), dict) else {}
-    pending = current.get("routing_suggestion")
-    if isinstance(pending, dict) and pending.get("id") == profile_id:
-        current["routing_suggestion"] = {}
     return True
-
-
-def for_source(st, source_profile):
-    wanted = str(source_profile or "")
-    if not wanted:
-        return []
-    return [
-        profile
-        for profile in _stored_profiles(st)
-        if str(profile.get("source_profile") or "") == wanted
-    ]
-
-
-def remove_for_profile(st, source_profile):
-    removed = []
-    keep = []
-    for profile in _stored_profiles(st):
-        if profile.get("source_profile") and profile.get("source_profile") == source_profile:
-            removed.append(profile)
-        else:
-            keep.append(profile)
-    if not removed:
-        return []
-    selected_id = selected(st)
-    st["routing_profiles"] = keep
-    if any(profile.get("id") == selected_id for profile in removed):
-        settings = st.get("settings")
-        if not isinstance(settings, dict):
-            settings = {}
-            st["settings"] = settings
-        settings["routing"] = BUILTIN_DEFAULT
-    settings = st.get("settings") if isinstance(st.get("settings"), dict) else {}
-    pending = settings.get("routing_suggestion")
-    if isinstance(pending, dict) and any(profile.get("id") == pending.get("id") for profile in removed):
-        settings["routing_suggestion"] = {}
-    return removed
 
 
 def describe(profile_id, st=None):
@@ -1210,5 +986,146 @@ def describe(profile_id, st=None):
     if st is not None:
         profile = find(st, profile_id)
         if profile:
-            return profile.get("name") or "Routing"
-    return "Routing"
+            return profile.get("name") or "Mihomo routing"
+    return "Mihomo routing"
+
+
+def _cache_file(path):
+    name = str(path or "").replace("\\", "/").rsplit("/", 1)[-1]
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,120}", name):
+        return None
+    return paths.runtime_dir() / "ruleset" / name
+
+
+def ruleset_summary(plan_value):
+    providers = []
+    updated_at = 0
+    cached = 0
+    for meta in (plan_value or {}).get("provider_meta") or []:
+        if not isinstance(meta, dict):
+            continue
+        item = dict(meta)
+        target = _cache_file(item.get("path"))
+        item["cached"] = False
+        item["size"] = 0
+        item["updated_at"] = 0
+        if target is not None:
+            try:
+                stat = target.stat()
+            except OSError:
+                pass
+            else:
+                item["cached"] = True
+                item["size"] = int(stat.st_size)
+                item["updated_at"] = int(stat.st_mtime)
+                cached += 1
+                updated_at = max(updated_at, int(stat.st_mtime))
+        providers.append(item)
+    return {
+        "sets": len(providers),
+        "cached": cached,
+        "updated_at": updated_at,
+        "providers": providers,
+        "warnings": [],
+    }
+
+
+# ---------------------------------------------------------------------------
+# State migration
+# ---------------------------------------------------------------------------
+
+
+def needs_normalize(st):
+    if not isinstance(st, dict):
+        return False
+    try:
+        version = int(st.get("version") or 1)
+    except (TypeError, ValueError):
+        version = 1
+    if version < 5:
+        return True
+    settings = st.get("settings") if isinstance(st.get("settings"), dict) else {}
+    if "routing_switch" in settings or "routing_suggestion" in settings:
+        return True
+    value = settings.get("routing")
+    if value == "builtin:direct":
+        return True
+    profiles = st.get("routing_profiles")
+    if not isinstance(profiles, list):
+        return True
+    if any(not isinstance(item, dict) or not item.get("yaml") for item in profiles):
+        return True
+    if value and value not in BUILTIN_IDS and not find(st, value):
+        return True
+    return not value
+
+
+def normalize_state(st):
+    changed = False
+    try:
+        version = int(st.get("version") or 1)
+    except (TypeError, ValueError):
+        version = 1
+    if version < 5:
+        st["version"] = 5
+        changed = True
+    settings = st.get("settings")
+    if not isinstance(settings, dict):
+        settings = {}
+        st["settings"] = settings
+        changed = True
+    for key in ("routing_switch", "routing_suggestion"):
+        if key in settings:
+            settings.pop(key, None)
+            changed = True
+    profiles = st.get("routing_profiles")
+    if not isinstance(profiles, list):
+        profiles = []
+        st["routing_profiles"] = profiles
+        changed = True
+    clean = []
+    for item in profiles:
+        if not isinstance(item, dict):
+            changed = True
+            continue
+        profile_id = str(item.get("id") or "")
+        yaml = item.get("yaml")
+        if not re.fullmatch(r"route-[a-f0-9]{12}", profile_id) or not isinstance(yaml, str) or not yaml.strip():
+            changed = True
+            continue
+        source = str(item.get("source") or "manual")
+        if source not in ("manual", "url"):
+            changed = True
+            source = "manual"
+        url = str(item.get("url") or "")
+        if source == "url" and not url:
+            changed = True
+            source = "manual"
+        clean.append(
+            {
+                "id": profile_id,
+                "name": str(item.get("name") or "Mihomo routing")[:120],
+                "source": source,
+                "url": url[:MAX_URL_LENGTH],
+                "yaml": str(yaml)[:MAX_YAML_BYTES],
+                "sha256": str(item.get("sha256") or "")[:64],
+                "etag": str(item.get("etag") or "")[:512],
+                "last_modified": str(item.get("last_modified") or "")[:128],
+                "updated_at": _int(item.get("updated_at"), 0, 0, 4102444800),
+                "error": str(item.get("error") or "")[:400],
+            }
+        )
+    if len(clean) != len(profiles):
+        st["routing_profiles"] = clean
+        changed = True
+    value = str(settings.get("routing") or "")
+    if value == "builtin:direct":
+        settings["routing"] = BUILTIN_LAN
+        changed = True
+    elif not value:
+        settings["routing"] = BUILTIN_DEFAULT
+        changed = True
+    elif value not in BUILTIN_IDS and not find(st, value):
+        settings["routing"] = BUILTIN_DEFAULT
+        changed = True
+    return changed

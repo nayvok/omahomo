@@ -1,7 +1,4 @@
-import base64
-import json
 import unittest
-from unittest import mock
 
 from support import FakeEnvironment, IsolatedCase, headers_for, modern_state
 
@@ -81,21 +78,6 @@ LINK_H2 = (
 )
 
 
-def route(name, direct="geosite:category-ru", proxy="geosite:youtube", updated="1700000001"):
-    return {
-        "Name": name,
-        "GlobalProxy": "true",
-        "LastUpdated": updated,
-        "DirectSites": [direct],
-        "ProxySites": [proxy],
-        "BlockSites": ["geosite:category-ads"],
-    }
-
-
-def route_header(profile):
-    return base64.b64encode(json.dumps(profile).encode("utf-8")).decode("ascii")
-
-
 class MultiSubscriptionTests(IsolatedCase):
     def setUp(self):
         super().setUp()
@@ -103,146 +85,96 @@ class MultiSubscriptionTests(IsolatedCase):
         self.patch_environment(self.env)
         self.write_state(modern_state())
 
-    def add(self, url, body, provider, routing_profile=None, autorouting=None):
+    def add(self, url, body, provider):
         headers = headers_for(provider)
-        if routing_profile is not None:
-            headers["routing"] = route_header(routing_profile)
-        if autorouting is not None:
-            headers["autorouting"] = autorouting
         return headers, (body, headers, url)
 
-    def test_three_subscriptions_and_routing_profiles(self):
-        headers_a, result_a = self.add(
-            "https://example.test/a", SUB_A, "Alpha", route("RouteA", "geosite:category-ru", "geosite:youtube")
-        )
-        headers_b, result_b = self.add(
-            "https://example.test/b", SUB_B, "Beta", route("RouteB", "geosite:telegram", "geosite:github", "1700000002")
-        )
-        headers_c, result_c = self.add("https://example.test/c", SUB_C, "Gamma")
+    def test_three_subscriptions_and_independent_routing(self):
+        _, result_a = self.add("https://example.test/a", SUB_A, "Alpha")
+        _, result_b = self.add("https://example.test/b", SUB_B, "Beta")
+        _, result_c = self.add("https://example.test/c", SUB_C, "Gamma")
         fetch = self.patch_fetch(result_a, result_b, result_c)
 
         first = commands.profile_add_subscription("https://example.test/a")
         self.assertEqual(first["profile"]["provider"], "Alpha")
         self.assertEqual(len(first["profiles"]), 1)
-        self.assertEqual(len(first["routing"]["profiles"]), 1)
-        route_a = first["routing"]["profiles"][0]
-        self.assertEqual(route_a["name"], "RouteA")
-        self.assertEqual(first["routing"]["selected"], route_a["id"])
-        self.assertIn("A-one", self.read_config())
-        self.assertIn("site-category-ru", self.read_config())
+        self.assertEqual(first["routing"]["profiles"], [])
 
         second = commands.profile_add_subscription("https://example.test/b")
         self.assertEqual(second["profile"]["provider"], "Beta")
         self.assertEqual(len(second["profiles"]), 2)
-        self.assertEqual(len(second["routing"]["profiles"]), 2)
-        self.assertEqual(second["routing"]["selected"], route_a["id"], "a second provider must not silently override an explicit route")
-        self.assertIn("B-one", self.read_config())
-        self.assertNotIn("A-one", self.read_config())
-
         third = commands.profile_add_subscription("https://example.test/c")
         self.assertEqual(third["profile"]["provider"], "Gamma")
         self.assertEqual(len(third["profiles"]), 3)
-        self.assertEqual(len(third["routing"]["profiles"]), 2)
-        self.assertEqual(third["routing"]["selected"], route_a["id"])
-        self.assertIn("C-one", self.read_config())
 
-        route_b = next(item for item in third["routing"]["profiles"] if item["name"] == "RouteB")
-        switched = commands.routing_set(route_b["id"])
-        self.assertEqual(switched["routing"]["selected"], route_b["id"])
-        self.assertIn("site-telegram", self.read_config())
-        self.assertIn("site-github", self.read_config())
-        self.assertNotIn("site-category-ru", self.read_config())
+        route_a = commands.routing_import(
+            "rules:\n  - DOMAIN-SUFFIX,a.example,DIRECT\n  - MATCH,PROXY\n", "RouteA"
+        )["routing_added"]
+        route_b = commands.routing_import(
+            "rules:\n  - DOMAIN-SUFFIX,b.example,DIRECT\n  - MATCH,PROXY\n", "RouteB"
+        )["routing_added"]
+        self.assertEqual(len(commands.status()["routing"]["profiles"]), 2)
 
-        # Refreshing an inactive subscription updates its stored route without
-        # disturbing the active route.
-        fetch.side_effect = [(SUB_A, headers_a, "a2")]
+        switched = commands.routing_set(route_a)
+        self.assertEqual(switched["routing"]["selected"], route_a)
+        self.assertIn("DOMAIN-SUFFIX,a.example,DIRECT", self.read_config())
+
+        switched = commands.routing_set(route_b)
+        self.assertEqual(switched["routing"]["selected"], route_b)
+        self.assertIn("DOMAIN-SUFFIX,b.example,DIRECT", self.read_config())
+
+        fetch.side_effect = [(SUB_A, headers_for("Alpha"), "a2")]
         refreshed = commands.profile_refresh(first["profile"]["id"])
-        self.assertEqual(refreshed["routing"]["selected"], route_b["id"])
-        self.assertIn("site-telegram", self.read_config())
+        self.assertEqual(refreshed["routing"]["selected"], route_b)
         self.assertEqual(len(refreshed["routing"]["profiles"]), 2)
 
-        # Removing the subscription that owns the inactive route removes only
-        # that route.
         removed = commands.profile_remove(first["profile"]["id"])
         self.assertEqual(len(removed["profiles"]), 2)
-        self.assertEqual(len(removed["routing"]["profiles"]), 1)
-        self.assertEqual(removed["routing"]["selected"], route_b["id"])
-        self.assertIn("site-telegram", self.read_config())
+        self.assertEqual(len(removed["routing"]["profiles"]), 2)
+        self.assertEqual(removed["routing"]["selected"], route_b)
 
-        # Removing the subscription that owns the selected route falls back to
-        # the neutral global policy.
-        removed = commands.profile_remove(second["profile"]["id"])
+        removed = commands.routing_remove(route_b)
         self.assertEqual(removed["routing"]["selected"], routing.BUILTIN_GLOBAL)
-        self.assertEqual(removed["routing"]["profiles"], [])
         self.assertIn("MATCH,PROXY", self.read_config())
-        self.assertIn("C-one", self.read_config())
+        self.assertEqual(len(removed["routing"]["profiles"]), 1)
 
+        commands.profile_remove(second["profile"]["id"])
         final = commands.profile_remove(third["profile"]["id"])
         self.assertEqual(final["profiles"], [])
         self.assertIn("MATCH,DIRECT", self.read_config())
 
-    def test_autorouting_profile_and_same_name_from_two_subscriptions(self):
-        headers_a, result_a = self.add("https://example.test/a", SUB_A, "Alpha")
-        headers_b, result_b = self.add("https://example.test/b", SUB_B, "Beta")
-        self.patch_fetch(result_a, result_b)
-        with mock.patch.object(routing, "fetch_json", side_effect=[route("SharedRoute", "geosite:category-ru", "geosite:youtube")]):
-            first = commands.profile_add_subscription("https://example.test/a")
-        # Replace the static profile with an autorouting URL for the same sub.
-        headers_a["autorouting"] = "incy://autorouting/onadd/https://example.test/route.json"
-        headers_a.pop("routing", None)
-        self.patch_fetch((SUB_A, headers_a, "a3"))
-        with mock.patch.object(routing, "fetch_json", return_value=route("SharedRoute", "geosite:telegram", "geosite:github")):
-            refreshed = commands.profile_refresh(first["profile"]["id"])
-        self.assertEqual(len(refreshed["routing"]["profiles"]), 1)
-        self.assertTrue(refreshed["routing"]["profiles"][0]["auto"])
-        self.assertTrue(refreshed["routing"]["profiles"][0]["url"].endswith("/route.json"))
-
-        # A different subscription may use the same route name; it stays a
-        # separate profile because it belongs to a different subscription.
-        headers_b["routing"] = route_header(route("SharedRoute", "geosite:category-ru", "geosite:youtube"))
-        self.patch_fetch((SUB_B, headers_b, "b3"))
-        second = commands.profile_add_subscription("https://example.test/b")
-        self.assertEqual(len(second["routing"]["profiles"]), 2)
-        self.assertEqual({item["name"] for item in second["routing"]["profiles"]}, {"SharedRoute"})
-
     def test_five_routing_profiles_stay_selectable(self):
-        results = []
+        commands.profile_add_links(LINK_REALITY)
+        ids = []
         for index in range(5):
-            profile = route(
-                "Route%d" % index,
-                "domain:r%d.example" % index,
-                "domain:p%d.example" % index,
-                "17000000%02d" % index,
+            ids.append(
+                commands.routing_import(
+                    "rules:\n  - DOMAIN-SUFFIX,r%d.example,DIRECT\n  - DOMAIN-SUFFIX,p%d.example,PROXY\n"
+                    % (index, index),
+                    "Route%d" % index,
+                )["routing_added"]
             )
-            headers = headers_for("Provider%d" % index)
-            headers["routing"] = route_header(profile)
-            results.append((SUB_A, headers, "u%d" % index))
-        self.patch_fetch(*results)
-        for index in range(5):
-            commands.profile_add_subscription("https://example.test/%d" % index)
         status = commands.status()
         self.assertEqual(len(status["routing"]["profiles"]), 5)
         self.assertEqual(len({item["id"] for item in status["routing"]["profiles"]}), 5)
-        last = status["routing"]["profiles"][-1]
-        selected = commands.routing_set(last["id"])
-        self.assertEqual(selected["routing"]["selected"], last["id"])
+        selected = commands.routing_set(ids[-1])
+        self.assertEqual(selected["routing"]["selected"], ids[-1])
         text = self.read_config()
         self.assertIn("DOMAIN-SUFFIX,r4.example,DIRECT", text)
         self.assertIn("DOMAIN-SUFFIX,p4.example,PROXY", text)
         self.assertNotIn("r3.example", text)
 
     def test_removing_active_subscription_switches_to_remaining(self):
-        headers_a, result_a = self.add("https://example.test/a", SUB_A, "Alpha", route("RouteA"))
-        headers_b, result_b = self.add("https://example.test/b", SUB_B, "Beta", route("RouteB"))
+        _, result_a = self.add("https://example.test/a", SUB_A, "Alpha")
+        _, result_b = self.add("https://example.test/b", SUB_B, "Beta")
         self.patch_fetch(result_a, result_b)
-        first = commands.profile_add_subscription("https://example.test/a")
+        commands.profile_add_subscription("https://example.test/a")
         second = commands.profile_add_subscription("https://example.test/b")
         self.assertEqual(second["profile"]["provider"], "Beta")
         removed = commands.profile_remove(second["profile"]["id"])
         self.assertEqual(removed["profile"]["provider"], "Alpha")
         self.assertIn("A-one", self.read_config())
-        self.assertEqual(len(removed["routing"]["profiles"]), 1)
-        self.assertEqual(removed["routing"]["profiles"][0]["name"], "RouteA")
+        self.assertEqual(removed["routing"]["profiles"], [])
 
 
 class MultiVlessTests(IsolatedCase):
@@ -297,8 +229,8 @@ class MultiVlessTests(IsolatedCase):
             self.assertIn(name, self.read_config())
 
     def test_three_subscriptions_and_five_manual_nodes_together(self):
-        headers_a = headers_for("Alpha"); headers_a["routing"] = route_header(route("RouteA", "domain:a.example", "domain:pa.example"))
-        headers_b = headers_for("Beta"); headers_b["routing"] = route_header(route("RouteB", "domain:b.example", "domain:pb.example", "1700000002"))
+        headers_a = headers_for("Alpha")
+        headers_b = headers_for("Beta")
         headers_c = headers_for("Gamma")
         self.patch_fetch(
             (SUB_A, headers_a, "a"),
@@ -307,15 +239,17 @@ class MultiVlessTests(IsolatedCase):
         )
         commands.profile_add_subscription("https://example.test/a")
         commands.profile_add_subscription("https://example.test/b")
-        third = commands.profile_add_subscription("https://example.test/c")
-        route_b = next(item for item in third["routing"]["profiles"] if item["name"] == "RouteB")
+        commands.profile_add_subscription("https://example.test/c")
         added = commands.profile_add_links("\n".join([LINK_REALITY, LINK_WS, LINK_GRPC, LINK_H2]))
         self.assertEqual(added["profile"]["node_count"], 4)
         self.assertEqual(len(added["profiles"]), 4)
         self.assertEqual(profiles.active(state.load())["id"], "manual")
 
-        selected = commands.routing_set(route_b["id"])
-        self.assertEqual(selected["routing"]["selected"], route_b["id"])
+        route_b = commands.routing_import(
+            "rules:\n  - DOMAIN-SUFFIX,b.example,DIRECT\n  - MATCH,PROXY\n", "RouteB"
+        )["routing_added"]
+        selected = commands.routing_set(route_b)
+        self.assertEqual(selected["routing"]["selected"], route_b)
         text = self.read_config()
         for name in ("Reality", "WS", "gRPC", "H2"):
             self.assertIn(name, text)
@@ -340,17 +274,20 @@ class MultiVlessTests(IsolatedCase):
         self.assertIn("A-one", self.read_config())
         self.assertIsNone(profiles.find(state.load(), "manual"))
 
-    def test_manual_profile_keeps_global_routing_while_subscription_has_route(self):
+    def test_manual_profile_keeps_routing_while_subscription_has_route(self):
         headers = headers_for("Sub")
-        headers["routing"] = route_header(route("RouteA", "geosite:telegram", "geosite:youtube"))
         self.patch_fetch((SUB_A, headers, "sub"))
         commands.profile_add_subscription("https://example.test/sub")
+        route_id = commands.routing_import(
+            "rules:\n  - DOMAIN-SUFFIX,telegram.org,DIRECT\n  - MATCH,PROXY\n", "RouteA"
+        )["routing_added"]
+        commands.routing_set(route_id)
         commands.profile_add_links(LINK_REALITY)
-        self.assertIn("site-telegram", self.read_config())
+        self.assertIn("DOMAIN-SUFFIX,telegram.org,DIRECT", self.read_config())
         self.assertIn("Reality", self.read_config())
         # Switching back to the subscription does not lose the route.
         switched = commands.profile_use(next(p["id"] for p in profiles.listings(state.load()) if p["kind"] == "subscription"))
-        self.assertIn("site-telegram", self.read_config())
+        self.assertIn("DOMAIN-SUFFIX,telegram.org,DIRECT", self.read_config())
         self.assertIn("A-one", self.read_config())
 
 

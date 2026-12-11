@@ -105,5 +105,9 @@ class Api:
         path = "/proxies/%s/delay?%s" % (urllib.parse.quote(name, safe=""), query)
         return self._request("GET", path) or {}
 
+    def update_rule_provider(self, name):
+        path = "/providers/rules/%s" % urllib.parse.quote(str(name or ""), safe="")
+        return self._request("PUT", path)
+
     def connections(self):
         return self._request("GET", "/connections") or {}

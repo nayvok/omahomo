@@ -23,10 +23,25 @@ All notable changes to Omahomo are documented here. The format is based on
 - Repository defaults: EditorConfig, Git line-ending rules, and CI checks for
   shell syntax, JSON validity, duplicate workflow runs and job timeouts.
 - CI actions updated to their current Node 24 releases.
+- Routing has two built-in policies: **Global** (everything through the VPN)
+  and **Bypass LAN** (private and local destinations stay direct). The old
+  **Direct** policy is gone. Existing `builtin:direct` selections migrate to
+  **Bypass LAN**.
+- Routing imports only native mihomo YAML: `rules`, `proxy-groups` and
+  `rule-providers`. App-specific JSON, base64, deeplinks, Xray routing and
+  subscription routing headers are no longer converted or imported. Legacy
+  routing profiles are dropped on migration and must be re-added as mihomo
+  YAML.
+- Rule sets are mihomo `rule-providers`: each URL and interval is declared by
+  the profile, refreshed by the core and can be updated manually from the
+  details page. The built-in MRS catalogue code and its hard-coded sources are
+  removed.
+- TUN now excludes RFC1918 ranges only in **Bypass LAN**. **Global** routes
+  them through the tunnel like any other destination.
 - Every panel page now shares the main page's keyboard cursor: `j`/`k` and
-  arrows move, `h`/`l` move inside the TUN stack and subscription-routing
-  pills, `Enter` opens a field or action, and `Esc` leaves a field or goes
-  back. Settings opens on the current profile, not the refresh icon.
+  arrows move, `h`/`l` move inside the TUN stack, `Enter` opens a field or
+  action, and `Esc` leaves a field or goes back. Settings opens on the current
+  profile, not the refresh icon.
 - Scrollbars exist only when a page can actually scroll, and only appear while
   the panel is hovered or the page is being scrolled. A page that fits never
   draws one.
@@ -36,17 +51,6 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## 1.7.0
 
-- Routing details show the rule-data source: MetaCubeX, RoscomVPN or a mix,
-  how many rule sets are used, and whether they are already cached. The page
-  also warns about invalid `geosite:`/`geoip:` names, ignored custom geo URLs
-  and categories that fall back to MetaCubeX.
-- Fixed the default rule-data source. Profiles without a RoscomVPN geo URL were
-  still building RoscomVPN MRS URLs for every category, which produced 404s for
-  categories RoscomVPN does not publish. MetaCubeX is now the default, as the
-  documentation always said.
-- Private-domain and private-IP rule sets are downloaded through `DIRECT`
-  instead of the tunnel, so local-network rules keep working while the VPN is
-  down.
 - Status polling makes one `gsettings` call instead of three and one
   `systemctl show` instead of four, reducing per-poll process churn on
   multi-monitor setups.

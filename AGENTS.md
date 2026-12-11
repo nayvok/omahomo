@@ -57,7 +57,7 @@ path above.
 
 - Keep `lib/omahomo/` and `bin/omahomo` free of third-party Python packages.
   Ask before adding a runtime dependency.
-- Treat subscription bodies, share links, provider titles, routing JSON and
+- Treat subscription bodies, share links, provider titles, routing YAML and
   routing URLs as untrusted. Bound sizes, validate before writing, and never
   log URLs, share links or secrets.
 - Mutate state only through the transactional helpers in `commands.py`. A

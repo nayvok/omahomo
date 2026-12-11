@@ -6,23 +6,12 @@ The plugin runs the user's installation of
 [mihomo](https://github.com/MetaCubeX/mihomo), which is licensed under the
 GNU General Public License v3.0. The plugin does not bundle the binary.
 
-## MetaCubeX rule data
+## Routing and rule data
 
-Routing profiles that use `geosite:` or `geoip:` download per-category MRS
-files at runtime from
-[MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat). That
-project publishes its own terms and licensing. No rule data is bundled in this
-repository.
-
-## RoscomVPN routing and rule data
-
-Profiles that explicitly point at RoscomVPN geo data may use
-[roscomvpn-geosite](https://github.com/hydraponique/roscomvpn-geosite) and
-[roscomvpn-geoip](https://github.com/hydraponique/roscomvpn-geoip). The
-[roscomvpn-routing](https://github.com/hydraponique/roscomvpn-routing) project
-is the routing model/reference, not a runtime download. Those projects publish
-their own terms and licensing. No rule data is bundled in this repository.
-Categories not published by RoscomVPN fall back to MetaCubeX.
+Routing profiles may download rule sets and geo data from URLs chosen by the
+user or declared by the profile. Those files are fetched by mihomo, are not
+bundled in this repository, and remain under the terms of their publishers.
+Omahomo has no built-in catalogue URL and does not redistribute rule data.
 
 ## Omarchy
 

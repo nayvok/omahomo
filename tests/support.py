@@ -66,7 +66,7 @@ def legacy_state(mode="socks", version=1, subscription=True):
             "port": 7890,
             "mode": mode,
             "connect_on_login": False,
-            "routing": "roscomvpn",
+            "routing": "legacy:provider",
             "last_node": "AUTO",
         },
         "runtime": {"enabled": False, "mode": mode, "selected": "AUTO", "manager": "process"},
@@ -95,13 +95,13 @@ def modern_state(capture=None, layers=None, enabled=False, profiles_list=None, a
         "capture": capture,
         "mode": state.primary_mode(capture),
         "connect_on_login": False,
-        "routing": "roscomvpn",
+        "routing": "builtin:global",
         "last_node": "AUTO",
     }
     if extra_settings:
         settings.update(extra_settings)
     return {
-        "version": 3,
+        "version": 5,
         "settings": settings,
         "runtime": {
             "enabled": bool(enabled),

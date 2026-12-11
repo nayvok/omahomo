@@ -577,9 +577,9 @@ def upsert_subscription(st, url, body, headers, meta):
             "kind": "subscription",
             "url": url,
             "last_node": "AUTO",
-            # Keep existing subscription routing semantics by default.  A
-            # full provider config can be switched to native per profile once
-            # the user opts in.
+            # Managed mode is the default: Omahomo owns groups, rules and
+            # ports.  A full provider config can be switched to native per
+            # profile once the user opts in.
             "config_mode": "managed",
             "auto_update": True,
             "interval_custom": False,

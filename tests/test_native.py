@@ -115,14 +115,14 @@ rule-providers:
         text = config.compose_native(with_private, "secret", "/tmp/ctrl.sock")
         self.assertIn("rule-set:private-domains", text)
 
-    def test_managed_default_dns_matches_provided_rule_sets(self):
+    def test_managed_default_dns_has_no_external_rule_sets(self):
         text = config.build_from_proxies(
             'proxies:\n  - name: "A"\n    type: vless\n    server: a.example\n    port: 443\n    uuid: 11111111-1111-1111-1111-111111111111\n',
             "s",
             "/tmp/sock",
         )
-        self.assertIn("rule-set:private-domains", text)
-        self.assertIn("  private-domains:", text)
+        self.assertNotIn("rule-set:private-domains", text)
+        self.assertIn("*.lan", text)
 
     def test_native_rule_provider_paths_are_kept_inside_the_runtime_dir(self):
         source = """\

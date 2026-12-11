@@ -144,14 +144,16 @@ def main(argv=None):
     routing_use.add_argument("value")
     routing_import = routing_sub.add_parser("import")
     routing_import.add_argument("--stdin", action="store_true", help="read the profile from stdin")
+    routing_import.add_argument("--name", default="")
     routing_edit = routing_sub.add_parser("edit")
     routing_edit.add_argument("id")
     routing_edit.add_argument("--stdin", action="store_true", help="read the profile from stdin")
+    routing_edit.add_argument("--name", default="")
     routing_refresh = routing_sub.add_parser("refresh")
     routing_refresh.add_argument("id", nargs="?")
+    routing_sub.add_parser("providers-refresh").add_argument("id")
     routing_show = routing_sub.add_parser("show")
     routing_show.add_argument("id")
-    routing_sub.add_parser("suggest-clear")
 
     setting = sub.add_parser("setting")
     setting_sub = setting.add_subparsers(dest="setting_command")
@@ -303,16 +305,16 @@ def main(argv=None):
                 result = commands.routing_use(args.value)
             elif args.routing_command == "import":
                 value = read_stdin_text().strip()
-                result = commands.routing_import(value)
+                result = commands.routing_import(value, args.name)
             elif args.routing_command == "edit":
                 value = read_stdin_text().strip()
-                result = commands.routing_edit(args.id, value)
+                result = commands.routing_edit(args.id, value, args.name or None)
             elif args.routing_command == "refresh":
                 result = commands.routing_refresh(args.id)
+            elif args.routing_command == "providers-refresh":
+                result = commands.routing_providers_refresh(args.id)
             elif args.routing_command == "show":
                 result = commands.routing_show(args.id)
-            elif args.routing_command == "suggest-clear":
-                result = commands.routing_suggestion_clear()
             else:
                 parser.error("routing subcommand required")
                 return 2

@@ -75,8 +75,6 @@ Item {
   readonly property string routingId: routingState ? String(routingState.selected || "") : ""
   readonly property string routingSource: routingState ? String(routingState.source || "managed") : "managed"
   readonly property string routingError: routingState ? String(routingState.error || "") : ""
-  readonly property string routingSwitch: routingState ? String(routingState.switch || "auto") : "auto"
-  readonly property var routingSuggestion: routingState && routingState.suggestion && typeof routingState.suggestion === "object" ? routingState.suggestion : ({})
   readonly property string profileId: profile ? String(profile.id || "") : ""
   readonly property string profileName: profile ? String(profile.name || profile.provider || "") : ""
   readonly property string providerLabel: {
@@ -143,8 +141,10 @@ Item {
     if (value.indexOf("profile server name is too long") !== -1 || value.indexOf("profile server name contains control") !== -1 || value.indexOf("duplicate server names") !== -1 || value.indexOf("reserved server name") !== -1 || value.indexOf("empty server name") !== -1) return t("vpn.subscriptionInvalid", "The subscription contains invalid server names")
     if (value.indexOf("unknown routing profile") !== -1) return t("vpn.routingUnknown", "Routing profile not found")
     if (value.indexOf("routing profile has no update url") !== -1) return t("vpn.routingNoUrl", "This routing profile has no update link")
-    if (value.indexOf("routing profile is disabled") !== -1) return t("vpn.routingDisabled", "This routing profile is disabled")
-    if (value.indexOf("routing profile has too many") !== -1 || value.indexOf("routing profile is too large") !== -1 || value.indexOf("routing profile") !== -1 || value.indexOf("routing download") !== -1 || value.indexOf("routing url") !== -1 || value.indexOf("routing deeplink") !== -1) return t("vpn.routingFailed", "Routing profile could not be loaded")
+    if (value.indexOf("routing profile has no rule providers") !== -1) return t("vpn.routingNoProviders", "This routing profile has no rule providers")
+    if (value.indexOf("controller unavailable") !== -1) return t("vpn.coreUnavailable", "Connect first: the core is not running")
+    if (value.indexOf("routing yaml") !== -1 || value.indexOf("routing rule") !== -1 || value.indexOf("routing proxy group") !== -1 || value.indexOf("routing rule provider") !== -1 || value.indexOf("routing download redirected") !== -1) return t("vpn.routingYamlInvalid", "Check the mihomo routing YAML")
+    if (value.indexOf("routing profile") !== -1 || value.indexOf("routing download") !== -1 || value.indexOf("routing url") !== -1) return t("vpn.routingFailed", "Routing profile could not be loaded")
     if (value.indexOf("at least one capture layer") !== -1) return t("vpn.captureLast", "At least one mode must stay on")
     if (value.indexOf("the system proxy needs SOCKS5") !== -1) return t("vpn.captureLocked", "Turn off the system proxy first — it relies on SOCKS5")
     if (value.indexOf("no profiles configured") !== -1 || value.indexOf("no subscriptions configured") !== -1) return t("vpn.noProfiles", "No profiles")
@@ -665,18 +665,24 @@ Item {
     return startAction(["routing", "use", mode], "", "routing")
   }
 
-  function addRouting(value) {
+  function addRouting(value, name) {
     var text = String(value || "").trim()
     if (text === "" || busy) return false
-    return startAction(["routing", "import", "--stdin"], text + "\n", "routing")
+    var args = ["routing", "import", "--stdin"]
+    var label = String(name || "").trim()
+    if (label !== "") args.push("--name", label)
+    return startAction(args, text + "\n", "routing")
   }
 
-  function saveRouting(id, value) {
+  function saveRouting(id, name, value) {
     var text = String(value || "").trim()
     var profileId = String(id || "")
+    var label = String(name || "").trim()
     if (text === "" || busy) return false
-    if (profileId === "") return addRouting(text)
-    return startAction(["routing", "edit", profileId, "--stdin"], text + "\n", "routing")
+    if (profileId === "") return addRouting(text, label)
+    var args = ["routing", "edit", profileId, "--stdin"]
+    if (label !== "") args.push("--name", label)
+    return startAction(args, text + "\n", "routing")
   }
 
   function removeRouting(id) {
@@ -691,15 +697,10 @@ Item {
     return startAction(["routing", "refresh", value], "", "routing")
   }
 
-  function setRoutingSwitch(value) {
-    var mode = String(value || "")
-    if (mode === "" || busy) return false
-    return startAction(["setting", "set", "routing_switch", mode], "", "setting")
-  }
-
-  function dismissRoutingSuggestion() {
-    if (busy) return false
-    return startAction(["routing", "suggest-clear"], "", "routing")
+  function refreshRoutingProviders(id) {
+    var value = String(id || "")
+    if (value === "" || busy) return false
+    return startAction(["routing", "providers-refresh", value], "", "routing")
   }
 
   function loadRoutingDetail(id) {

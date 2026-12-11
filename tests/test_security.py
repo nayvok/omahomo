@@ -1,5 +1,3 @@
-import base64
-import json
 import os
 import subprocess
 import sys
@@ -59,13 +57,10 @@ class InputLimitTests(IsolatedCase):
 
 
 class RoutingDecodeTests(IsolatedCase):
-    def test_url_safe_base64_is_accepted(self):
-        payload = {"Name": "URL safe", "GlobalProxy": True}
-        encoded = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
-        self.assertTrue(encoded)
-        decoded = routing.decode_value(encoded)
-        self.assertEqual(decoded["data"]["Name"], "URL safe")
-        self.assertFalse(decoded["auto"])
+    def test_base64_and_share_links_are_rejected(self):
+        for value in ("eyJOYW1lIjogIlVSTCBzYWZlIn0=", "incy://routing/add/abc", "happ://routing/add/abc"):
+            with self.assertRaises(routing.RoutingError):
+                routing.parse_yaml(value)
 
 
 class ProcessIdentityTests(IsolatedCase):

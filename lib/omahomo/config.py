@@ -12,18 +12,23 @@ MAX_PROXIES = 2000
 MAX_PROXY_NAME = 256
 RESERVED_PROXY_NAMES = {"PROXY", "AUTO", "DIRECT", "REJECT", "PASS", "COMPATIBLE", "GLOBAL"}
 
-ROUTE_EXCLUDE = [
+LAN_EXCLUDE = [
     "10.0.0.0/8",
     "100.64.0.0/10",
-    "127.0.0.0/8",
-    "169.254.0.0/16",
     "172.16.0.0/12",
     "192.168.0.0/16",
+]
+
+ALWAYS_EXCLUDE = [
+    "127.0.0.0/8",
+    "169.254.0.0/16",
     "224.0.0.0/3",
     "fc00::/7",
     "fe80::/10",
     "ff00::/8",
 ]
+
+ROUTE_EXCLUDE = LAN_EXCLUDE + ALWAYS_EXCLUDE
 
 SNIFF_SKIP = ROUTE_EXCLUDE + ["198.18.0.0/15"]
 
@@ -409,8 +414,9 @@ def _force_dns_enabled(block):
     return "\n".join(output).rstrip() + "\n"
 
 
-def _tun_block(settings):
+def _tun_block(settings, lan_bypass=False):
     settings = settings if isinstance(settings, dict) else {}
+    exclude = LAN_EXCLUDE + ALWAYS_EXCLUDE if lan_bypass else ALWAYS_EXCLUDE
     stack = str(settings.get("tun_stack") or "gvisor").strip().lower()
     if stack not in ("gvisor", "mixed", "system", "mips"):
         stack = "gvisor"
@@ -434,7 +440,7 @@ def _tun_block(settings):
         "    - any:53\n"
         "  route-exclude-address:\n"
         % (stack, mtu, "true" if strict else "false")
-        + "".join("    - %s\n" % item for item in ROUTE_EXCLUDE)
+        + "".join("    - %s\n" % item for item in exclude)
     )
 
 
@@ -477,7 +483,7 @@ def compose_native(source, secret, socket_path, settings=None, profile=None):
         "  store-selected: true\n"
         "  store-fake-ip: true\n"
     )
-    blocks["tun"] = _tun_block(settings)
+    blocks["tun"] = _tun_block(settings, lan_bypass=True)
 
     groups = blocks.get("proxy-groups", "")
     main_name = last_match_target(source)
@@ -583,13 +589,20 @@ def _secure_rule_providers(block):
     """
     result = []
     key = ""
+    extension = "mrs"
     for line in str(block or "").splitlines():
         match = re.match(r"^  ([A-Za-z0-9_-]{1,64}):\s*$", line)
         if match:
             key = match.group(1)
+            extension = "mrs"
         match = re.match(r"^    type:\s*(.+?)\s*$", line)
-        if match and unquote_yaml(match.group(1)).lower() == "file":
-            raise ValueError("native rule-providers cannot read local files")
+        if match and unquote_yaml(match.group(1)).lower() != "http":
+            raise ValueError("native rule-providers must use type: http")
+        match = re.match(r"^    format:\s*(.+?)\s*$", line)
+        if match:
+            extension = {"mrs": "mrs", "yaml": "yaml", "text": "txt"}.get(
+                unquote_yaml(match.group(1)).lower(), "mrs"
+            )
         match = re.match(r"^    path:\s*(.+?)\s*$", line)
         if match:
             path = unquote_yaml(match.group(1))
@@ -600,7 +613,7 @@ def _secure_rule_providers(block):
                 or "\\" in path
             )
             if unsafe:
-                line = "    path: %s" % _quote("./ruleset/%s.mrs" % key)
+                line = "    path: %s" % _quote("./ruleset/%s.%s" % (key, extension))
         result.append(line)
     return "\n".join(result).rstrip() + "\n"
 
@@ -610,7 +623,7 @@ def _has_rule_provider(source, key):
     return bool(re.search(r"^  %s:\s*$" % re.escape(key), block, re.MULTILINE))
 
 
-def _dns_block(overrides, private_filter=True, proxy_group="PROXY"):
+def _dns_block(overrides, proxy_group="PROXY", private_filter=False):
     overrides = overrides if isinstance(overrides, dict) else {}
 
     def values(key, fallback):
@@ -659,42 +672,6 @@ def _dns_block(overrides, private_filter=True, proxy_group="PROXY"):
     return "".join(lines)
 
 
-def _providers_block(providers):
-    rows = []
-    for item in providers or []:
-        if not isinstance(item, dict):
-            continue
-        key = str(item.get("key") or "").strip()
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key):
-            continue
-        behavior = str(item.get("behavior") or "").strip()
-        if behavior not in ("domain", "ipcidr"):
-            continue
-        url = str(item.get("url") or "").strip()
-        if not url.startswith(("http://", "https://")) or "\n" in url or "\r" in url:
-            continue
-        try:
-            interval = max(3600, min(2592000, int(item.get("interval") or 86400)))
-        except (TypeError, ValueError):
-            interval = 86400
-        proxy = str(item.get("proxy") or "PROXY").strip()
-        if proxy not in ("PROXY", "DIRECT"):
-            proxy = "PROXY"
-        rows.append(
-            "  %s:\n"
-            "    type: http\n"
-            "    behavior: %s\n"
-            "    format: mrs\n"
-            "    url: %s\n"
-            "    path: ./ruleset/%s.mrs\n"
-            "    proxy: %s\n"
-            "    interval: %d\n" % (key, behavior, _quote(url), key, proxy, interval)
-        )
-    if not rows:
-        return ""
-    return "rule-providers:\n" + "".join(rows)
-
-
 def _rules_block(rules):
     rows = []
     for rule in rules or []:
@@ -734,7 +711,7 @@ def build_from_proxies(
 ):
     """Render a full mihomo profile around an existing ``proxies:`` block.
 
-    ``routing_plan`` comes from :mod:`omahomo.routing`; the built-in RoscomVPN
+    ``routing_plan`` comes from :mod:`omahomo.routing`; the built-in Global
     policy is used when it is omitted so existing callers keep their behaviour.
     """
     plan = routing_plan or routing.builtin_plan()
@@ -769,18 +746,9 @@ def build_from_proxies(
         "  store-fake-ip: true\n"
     )
 
-    chunks.append(_tun_block(settings))
+    chunks.append(_tun_block(settings, bool(plan.get("lan_bypass"))))
 
-    providers = plan.get("providers") or []
-    chunks.append(
-        _dns_block(
-            plan.get("dns") or {},
-            private_filter=any(
-                isinstance(item, dict) and item.get("key") == "private-domains"
-                for item in providers
-            ),
-        )
-    )
+    chunks.append(_dns_block(plan.get("dns") or {}))
 
     chunks.append(SNIFFER_BLOCK)
 
@@ -803,8 +771,14 @@ def build_from_proxies(
         "    interval: 300\n"
         "    tolerance: 50\n"
     )
+    for group in plan.get("groups") or []:
+        text = str(group or "").strip("\n")
+        if text:
+            chunks.append(text + "\n")
 
-    chunks.append(_providers_block(plan.get("providers") or []))
+    provider_block = str(plan.get("providers") or "")
+    if provider_block.strip():
+        chunks.append(_secure_rule_providers(provider_block))
     chunks.append(_rules_block(plan.get("rules") or []))
 
     chunks.append("\n")

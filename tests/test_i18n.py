@@ -27,11 +27,11 @@ class CatalogTests(unittest.TestCase):
         for key in (
             "vpn.expires",
             "vpn.trafficOf",
-            "vpn.routingSuggested",
-            "vpn.routingSuggestionTitle",
-            "vpn.routingShowAll",
-            "vpn.routingRulesLimited",
-            "vpn.routingMoreRuleSets",
+            "vpn.routingIgnored",
+            "vpn.routingRuleSetsCount",
+            "vpn.routingRuleSetsCached",
+            "vpn.routingProviderEvery",
+            "vpn.routingMoreItems",
         ):
             for name, catalog in self.catalogs.items():
                 self.assertIn("%1", catalog[key], "%s %s" % (name, key))

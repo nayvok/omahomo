@@ -14,7 +14,7 @@ CAPTURE_KEYS = ("socks", "system", "tun")
 DEFAULT_LAYERS = {"socks": True, "system": False, "tun": False}
 
 DEFAULT_STATE = {
-    "version": 4,
+    "version": 5,
     "subscription": None,
     "profiles": [],
     "active_profile": "",
@@ -26,8 +26,6 @@ DEFAULT_STATE = {
         "connect_on_login": False,
         "routing": "builtin:global",
         "routing_explicit": False,
-        "routing_switch": "auto",
-        "routing_suggestion": {},
         "last_node": "AUTO",
         "tun_stack": "gvisor",
         "tun_mtu": 1500,
@@ -141,21 +139,8 @@ def normalize_state(st):
     settings["connect_on_login"] = _bool(settings.get("connect_on_login"))
     settings["routing"] = _text(settings.get("routing"), "builtin:global", 80) or "builtin:global"
     settings["routing_explicit"] = _bool(settings.get("routing_explicit"))
-    switch = _text(settings.get("routing_switch"), "auto", 8).lower()
-    settings["routing_switch"] = switch if switch in ("auto", "ask", "off") else "auto"
-    suggestion = settings.get("routing_suggestion")
-    if not isinstance(suggestion, dict):
-        suggestion = {}
-    else:
-        suggestion = {
-            "id": _text(suggestion.get("id"), "", 80),
-            "name": _text(suggestion.get("name"), "", 120),
-            "source_name": _text(suggestion.get("source_name"), "", 200),
-            "at": _int(suggestion.get("at"), 0, 0, 4102444800),
-        }
-        if not suggestion["id"]:
-            suggestion = {}
-    settings["routing_suggestion"] = suggestion
+    settings.pop("routing_switch", None)
+    settings.pop("routing_suggestion", None)
     settings["last_node"] = _node_text(settings.get("last_node"), "AUTO", 300)
     stack = _text(settings.get("tun_stack"), "gvisor", 16).lower()
     settings["tun_stack"] = stack if stack in ("gvisor", "mixed", "system", "mips") else "gvisor"
