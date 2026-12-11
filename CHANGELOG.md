@@ -16,6 +16,10 @@ All notable changes to Omahomo are documented here. The format is based on
   arrows move, `h`/`l` move inside the TUN stack and subscription-routing
   pills, `Enter` opens a field or action, and `Esc` leaves a field or goes
   back. Settings opens on the current profile, not the refresh icon.
+- Scrollbars exist only when a page can actually scroll, and only appear while
+  the panel is hovered or the page is being scrolled. A page that fits never
+  draws one.
+- README preview refreshed from the current panel at 2x, with example data.
 - README's contributor section now points to `CONTRIBUTING.md` instead of
   duplicating machine-specific paths.
 

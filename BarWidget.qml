@@ -1803,6 +1803,9 @@ Panel {
       property alias sourceProcess: sourceProcess
       property alias searchField: searchField
       property alias addInput: addInput
+      readonly property bool hovered: panelHover.hovered
+
+      HoverHandler { id: panelHover }
       property alias detailsYamlField: detailsYamlField
       property alias detailsNameField: detailsNameField
       property alias detailsIntervalField: detailsIntervalField
@@ -1892,16 +1895,7 @@ Panel {
           flickableDirection: Flickable.VerticalFlick
           interactive: contentHeight > height
 
-          ScrollBar.vertical: ScrollBar {
-            policy: ScrollBar.AsNeeded
-            width: Style.space(3)
-            padding: 0
-            contentItem: Rectangle {
-              radius: width / 2
-              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.4)
-            }
-            background: Rectangle { color: "transparent" }
-          }
+          ScrollBar.vertical: PanelScrollBar { flick: mainFlick }
 
           Column {
             id: mainColumn
@@ -2312,17 +2306,7 @@ Panel {
                     boundsBehavior: Flickable.StopAtBounds
                     interactive: root.serverListOpen && contentHeight > height
                     currentIndex: root.nodeCursor
-                    ScrollBar.vertical: ScrollBar {
-                      id: serverScroll
-                      policy: ScrollBar.AsNeeded
-                      width: Style.space(3)
-                      padding: 0
-                      contentItem: Rectangle {
-                        radius: width / 2
-                        color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.4)
-                      }
-                      background: Rectangle { color: "transparent" }
-                    }
+                    ScrollBar.vertical: PanelScrollBar { flick: serverList }
                     onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
                     onCountChanged: if (root.nodeCursor >= count) root.nodeCursor = Math.max(0, count - 1)
 
@@ -2422,16 +2406,7 @@ Panel {
               event.accepted = true
             }
           }
-          ScrollBar.vertical: ScrollBar {
-            policy: ScrollBar.AsNeeded
-            width: Style.space(3)
-            padding: 0
-            contentItem: Rectangle {
-              radius: width / 2
-              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.4)
-            }
-            background: Rectangle { color: "transparent" }
-          }
+          ScrollBar.vertical: PanelScrollBar { flick: settingsFlick }
 
           Column {
             id: settingsColumn
@@ -2888,16 +2863,7 @@ Panel {
               event.accepted = true
             }
           }
-          ScrollBar.vertical: ScrollBar {
-            policy: ScrollBar.AsNeeded
-            width: Style.space(3)
-            padding: 0
-            contentItem: Rectangle {
-              radius: width / 2
-              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.4)
-            }
-            background: Rectangle { color: "transparent" }
-          }
+          ScrollBar.vertical: PanelScrollBar { flick: routingFlick }
 
           Column {
             id: routingColumn
@@ -3317,16 +3283,7 @@ Panel {
               event.accepted = true
             }
           }
-          ScrollBar.vertical: ScrollBar {
-            policy: ScrollBar.AsNeeded
-            width: Style.space(3)
-            padding: 0
-            contentItem: Rectangle {
-              radius: width / 2
-              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.4)
-            }
-            background: Rectangle { color: "transparent" }
-          }
+          ScrollBar.vertical: PanelScrollBar { flick: routingDetailsFlick }
 
           Column {
             id: routingDetailsColumn
@@ -3836,16 +3793,7 @@ Panel {
               event.accepted = true
             }
           }
-          ScrollBar.vertical: ScrollBar {
-            policy: ScrollBar.AsNeeded
-            width: Style.space(3)
-            padding: 0
-            contentItem: Rectangle {
-              radius: width / 2
-              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.4)
-            }
-            background: Rectangle { color: "transparent" }
-          }
+          ScrollBar.vertical: PanelScrollBar { flick: routingEditorFlick }
 
           Column {
             id: routingEditorColumn
@@ -4531,16 +4479,7 @@ Panel {
               event.accepted = true
             }
           }
-          ScrollBar.vertical: ScrollBar {
-            policy: ScrollBar.AsNeeded
-            width: Style.space(3)
-            padding: 0
-            contentItem: Rectangle {
-              radius: width / 2
-              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.4)
-            }
-            background: Rectangle { color: "transparent" }
-          }
+          ScrollBar.vertical: PanelScrollBar { flick: advancedFlick }
 
           Column {
             id: advancedColumn
@@ -4999,16 +4938,7 @@ Panel {
               event.accepted = true
             }
           }
-          ScrollBar.vertical: ScrollBar {
-            policy: ScrollBar.AsNeeded
-            width: Style.space(3)
-            padding: 0
-            contentItem: Rectangle {
-              radius: width / 2
-              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.4)
-            }
-            background: Rectangle { color: "transparent" }
-          }
+          ScrollBar.vertical: PanelScrollBar { flick: addFlick }
 
           Column {
             id: addColumn
@@ -5197,16 +5127,7 @@ Panel {
               event.accepted = true
             }
           }
-          ScrollBar.vertical: ScrollBar {
-            policy: ScrollBar.AsNeeded
-            width: Style.space(3)
-            padding: 0
-            contentItem: Rectangle {
-              radius: width / 2
-              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.4)
-            }
-            background: Rectangle { color: "transparent" }
-          }
+          ScrollBar.vertical: PanelScrollBar { flick: detailsFlick }
 
           Column {
             id: detailsColumn
@@ -5858,6 +5779,34 @@ Panel {
   }
 
   // ---------- Local components ----------
+
+  // A thin scrollbar that only exists when the page can actually scroll. At
+  // rest it fades out; hovering the panel, dragging it, or scrolling brings it
+  // back. A page with nothing to scroll never draws one.
+  component PanelScrollBar: ScrollBar {
+    id: bar
+    property var flick
+
+    policy: ScrollBar.AsNeeded
+    width: Style.space(3)
+    padding: 0
+    visible: !!flick && flick.contentHeight > flick.height + 1
+    opacity: visible && (hovered || active || (flick && flick.moving) || keyCatcher.hovered || flash.running) ? 1 : 0
+    Behavior on opacity {
+      NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+    }
+    contentItem: Rectangle {
+      radius: width / 2
+      color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.4)
+    }
+    background: Rectangle { color: "transparent" }
+
+    Timer { id: flash; interval: 900; repeat: false }
+    Connections {
+      target: bar.flick
+      function onContentYChanged() { if (bar.visible) bar.flash.restart() }
+    }
+  }
 
   component StatRow: RowLayout {
     id: stat

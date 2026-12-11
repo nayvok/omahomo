@@ -15,7 +15,7 @@ It speaks **VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC and XHTTP**,
 including REALITY and the common Xray transports. No second VPN daemon, no
 telemetry, no bundled core.
 
-![The Omahomo panel connected to a VPN, showing the exit IP, capture modes and selected server](preview.png)
+![The Omahomo panel connected to a VPN, showing the exit IP, capture modes, protocol metadata and traffic](preview.png)
 
 Plugin id: `io.github.nayvok.omahomo`. Built for **Omarchy 4.5 / 4.6+** and
 [Quickshell](https://quickshell.org/).
