@@ -292,39 +292,78 @@ def set_rule_mode():
     api().patch_configs({"mode": "rule"})
 
 
-def select_node(name):
-    api().select("PROXY", name)
+GROUP_TYPES = ("Selector", "URLTest", "Fallback", "LoadBalance", "Relay")
+RESERVED_NODES = ("DIRECT", "REJECT", "PASS", "COMPATIBLE", "GLOBAL")
+
+
+def proxies_map():
+    return api().proxies().get("proxies", {})
+
+
+def groups():
+    proxies = proxies_map()
+    result = []
+    for name, value in proxies.items():
+        if not isinstance(value, dict) or value.get("type") not in GROUP_TYPES:
+            continue
+        members = value.get("all") or []
+        result.append(
+            {
+                "name": name,
+                "type": value.get("type") or "",
+                "now": value.get("now") or "",
+                "count": len(members),
+                "selectable": value.get("type") == "Selector",
+                "hidden": bool(value.get("hidden")),
+            }
+        )
+    return result
+
+
+def group_names():
+    return [item["name"] for item in groups()]
+
+
+def select_node(name, group_name="PROXY"):
+    api().select(group_name, name)
 
 
 def group(name):
-    proxies = api().proxies().get("proxies", {})
+    proxies = proxies_map()
     return proxies.get(name) or {}
 
 
-def current_node():
-    proxy = group("PROXY")
+def current_node(group_name="PROXY"):
+    proxy = group(group_name)
     now = proxy.get("now") or ""
     if now == "AUTO":
         auto = group("AUTO")
         return "AUTO", auto.get("now") or ""
+    if now in group_names():
+        nested = group(now)
+        return now, nested.get("now") or ""
     return now, now
 
 
-def node_names():
-    proxy = group("PROXY")
+def node_names(group_name="PROXY"):
+    proxy = group(group_name)
+    proxies = proxies_map()
     names = []
     for name in proxy.get("all", []):
-        if name in ("AUTO", "DIRECT", "REJECT", "PASS", "COMPATIBLE"):
+        if name in RESERVED_NODES or name == "AUTO":
+            continue
+        info = proxies.get(name) or {}
+        if info.get("type") in GROUP_TYPES:
             continue
         names.append(name)
     return names
 
 
 def node_delays():
-    proxies = api().proxies().get("proxies", {})
+    proxies = proxies_map()
     result = {}
     for name, value in proxies.items():
-        if not isinstance(value, dict) or value.get("type") in ("Selector", "URLTest", "Fallback", "LoadBalance"):
+        if not isinstance(value, dict) or value.get("type") in GROUP_TYPES:
             continue
         history = value.get("history") or []
         delay = 0
@@ -340,8 +379,15 @@ def node_delays():
     return result
 
 
-def test_all():
-    api().group_delay("PROXY")
+def test_all(group_name="PROXY"):
+    try:
+        api().group_delay(group_name)
+    except Exception:
+        for name in node_names(group_name):
+            try:
+                api().node_delay(name)
+            except Exception:
+                continue
     return node_delays()
 
 

@@ -26,36 +26,72 @@ def _validate_url(url):
     return url
 
 
-def fetch(url, timeout=30, attempts=2):
+def fetch(
+    url,
+    timeout=30,
+    attempts=2,
+    etag="",
+    last_modified="",
+    via_proxy=None,
+):
     last = None
     for attempt in range(attempts):
         try:
-            return _fetch_once(url, timeout)
+            return _fetch_once(
+                url,
+                timeout,
+                etag=etag,
+                last_modified=last_modified,
+                via_proxy=via_proxy,
+            )
         except SubscriptionError as exc:
             last = exc
             if attempt + 1 < attempts:
-                import time
                 time.sleep(1.0)
     raise last
 
 
-def _fetch_once(url, timeout=30):
+def _proxy_port(value):
+    if value in (None, "", 0, "0", False):
+        return 0
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        raise SubscriptionError("subscription proxy port is invalid") from None
+    if port < 1 or port > 65535:
+        raise SubscriptionError("subscription proxy port is invalid")
+    return port
+
+
+def _fetch_once(url, timeout=30, etag="", last_modified="", via_proxy=None):
     _validate_url(url)
     deadline = time.monotonic() + max(1.0, float(timeout))
-    request = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": USER_AGENT,
-            "Accept": "*/*",
-            "Accept-Encoding": "identity",
-        },
-    )
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "*/*",
+        "Accept-Encoding": "identity",
+    }
+    if etag:
+        headers["If-None-Match"] = str(etag)[:512]
+    if last_modified:
+        headers["If-Modified-Since"] = str(last_modified)[:128]
+    request = urllib.request.Request(url, headers=headers)
     context = ssl.create_default_context()
+    handlers = [urllib.request.HTTPSHandler(context=context)]
+    port = _proxy_port(via_proxy)
+    if port:
+        proxy = "http://127.0.0.1:%d" % port
+        handlers.insert(
+            0, urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+        )
+    opener = urllib.request.build_opener(*handlers)
     try:
-        with urllib.request.urlopen(
-            request, timeout=min(5.0, max(1.0, float(timeout))), context=context
+        with opener.open(
+            request, timeout=min(5.0, max(1.0, float(timeout)))
         ) as response:
-            headers = {key.lower(): value for key, value in response.headers.items()}
+            response_headers = {
+                key.lower(): value for key, value in response.headers.items()
+            }
             chunks = []
             total = 0
             while total <= MAX_BODY:
@@ -69,6 +105,8 @@ def _fetch_once(url, timeout=30):
             raw = b"".join(chunks)
             final_url = response.geturl()
     except urllib.error.HTTPError as exc:
+        if exc.code == 304:
+            return None, {key.lower(): value for key, value in exc.headers.items()}, exc.geturl()
         raise SubscriptionError("subscription returned HTTP %s" % exc.code) from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise SubscriptionError("subscription fetch failed: %s" % exc) from exc
@@ -81,7 +119,7 @@ def _fetch_once(url, timeout=30):
         body = raw.decode("utf-8")
     except UnicodeDecodeError:
         body = raw.decode("utf-8", errors="replace")
-    return body.lstrip("\ufeff"), headers, final_url
+    return body.lstrip("\ufeff"), response_headers, final_url
 
 
 def metadata(headers, body):
@@ -104,7 +142,18 @@ def metadata(headers, body):
         interval = int(headers.get("profile-update-interval", "6"))
     except ValueError:
         pass
-    interval = max(1, min(24, interval))
+    interval = max(1, min(168, interval))
+    homepage = ""
+    raw_home = str(headers.get("profile-web-page-url", "") or "").strip()
+    if raw_home:
+        parsed = urllib.parse.urlsplit(raw_home)
+        if (
+            parsed.scheme in ("http", "https")
+            and parsed.netloc
+            and not parsed.username
+            and not parsed.password
+        ):
+            homepage = raw_home[:2048]
     userinfo = parse_userinfo(headers.get("subscription-userinfo", ""))
     names = proxy_names(body)
     try:
@@ -114,6 +163,9 @@ def metadata(headers, body):
     return {
         "provider": provider,
         "interval_hours": interval,
+        "homepage": homepage,
+        "etag": str(headers.get("etag", "") or "")[:512],
+        "last_modified": str(headers.get("last-modified", "") or "")[:128],
         "userinfo": userinfo,
         "format": detect_format(body),
         "node_count": len(names),

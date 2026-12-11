@@ -46,9 +46,10 @@ def detect_format(text):
     body = str(text or "").lstrip("\ufeff").lstrip()
     if not body:
         return "empty"
-    if re.search(r"^proxies:", body, re.MULTILINE) and re.search(
-        r"^(mixed-port|proxy-groups|rules|port):", body, re.MULTILINE
-    ):
+    # A profile may legitimately contain only a proxies block.  Providers do
+    # this, and the managed renderer can still build a complete config from
+    # it.  Requiring mixed-port/proxy-groups/rules here rejected those files.
+    if re.search(r"^proxies:", body, re.MULTILINE):
         return "clash"
     if re.search(r"^vless://", body, re.MULTILINE):
         return "links"
@@ -117,6 +118,403 @@ def proxy_names(source):
 
 def count_proxies(source):
     return len(proxy_names(source))
+
+
+# ---------------------------------------------------------------------------
+# Native (provider YAML) composition
+#
+# A subscription is allowed to carry its own proxy groups, route rules and DNS.
+# We keep those blocks verbatim and only replace the keys that own Omahomo's
+# control surface.  This is deliberately block-level rather than a YAML parse:
+# the provider's formatting, comments and anchors stay intact, and mihomo
+# remains the validator.
+# ---------------------------------------------------------------------------
+
+NATIVE_ORDER = [
+    "mixed-port",
+    "port",
+    "socks-port",
+    "redir-port",
+    "tproxy-port",
+    "allow-lan",
+    "bind-address",
+    "mode",
+    "log-level",
+    "ipv6",
+    "unified-delay",
+    "tcp-concurrent",
+    "find-process-mode",
+    "external-controller-unix",
+    "secret",
+    "profile",
+    "tun",
+    "dns",
+    "sniffer",
+    "hosts",
+    "proxy-groups",
+    "rule-providers",
+    "rules",
+    "proxies",
+]
+
+NATIVE_DROP = {
+    "external-controller",
+    "external-controller-tls",
+    "external-controller-pipe",
+    "external-controller-cors",
+    "external-controller-routing-mark",
+    "external-ui",
+    "external-ui-name",
+    "external-ui-url",
+    "external-doh-server",
+    "listeners",
+    "tunnels",
+    "authentication",
+    "skip-auth-prefixes",
+    "tls",
+    "proxy-providers",
+}
+
+SNIFFER_BLOCK = (
+    "sniffer:\n"
+    "  enable: true\n"
+    "  override-destination: false\n"
+    "  parse-pure-ip: true\n"
+    "  sniff:\n"
+    "    HTTP:\n"
+    "      ports:\n"
+    "        - 80\n"
+    "        - 8080-8880\n"
+    "    TLS:\n"
+    "      ports:\n"
+    "        - 443\n"
+    "        - 8443\n"
+    "  skip-dst-address:\n"
+    + "".join("    - %s\n" % item for item in SNIFF_SKIP)
+)
+
+AUTO_GROUP_BLOCK = (
+    "  - name: AUTO\n"
+    "    type: url-test\n"
+    "    include-all-proxies: true\n"
+    "    url: https://www.gstatic.com/generate_204\n"
+    "    interval: 300\n"
+    "    tolerance: 50\n"
+)
+
+
+def has_proxy_providers(source):
+    return "proxy-providers" in split_blocks(source)
+
+
+def group_entries(source):
+    """Return the provider's proxy-groups in source order.
+
+    Only the fields the panel needs are parsed: name, type and the line span
+    of the group inside the block.  The block itself is never re-serialised.
+    """
+    block = split_blocks(source).get("proxy-groups", "")
+    lines = block.splitlines()
+    starts = [
+        index
+        for index, line in enumerate(lines)
+        if re.match(r"^  - name:\s*", line)
+    ]
+    entries = []
+    for position, start in enumerate(starts):
+        end = starts[position + 1] if position + 1 < len(starts) else len(lines)
+        name = ""
+        group_type = ""
+        for line in lines[start:end]:
+            match = re.match(r"^  - name:\s*(.+?)\s*$", line)
+            if match:
+                name = unquote_yaml(match.group(1))
+                continue
+            match = re.match(r"^    type:\s*(.+?)\s*$", line)
+            if match:
+                group_type = unquote_yaml(match.group(1))
+        if name:
+            entries.append(
+                {
+                    "name": name,
+                    "type": group_type or "select",
+                    "start": start,
+                    "end": end,
+                }
+            )
+    return entries
+
+
+def group_names(source):
+    return [entry["name"] for entry in group_entries(source)]
+
+
+def last_match_target(source):
+    block = split_blocks(source).get("rules", "")
+    target = ""
+    for line in block.splitlines():
+        match = re.match(r"^  -\s*MATCH\s*,\s*(.+?)\s*$", line)
+        if match:
+            target = unquote_yaml(match.group(1))
+    return target
+
+
+def has_provider_routing(source):
+    """Whether a YAML carries routing/DNS worth preserving in native mode."""
+    blocks = split_blocks(source)
+    return any(
+        key in blocks
+        for key in ("proxy-groups", "rules", "rule-providers", "dns", "hosts", "sniffer")
+    )
+
+
+def _generated_groups(names):
+    rows = "".join("      - %s\n" % _quote(name) for name in names)
+    return (
+        "proxy-groups:\n"
+        "  - name: PROXY\n"
+        "    type: select\n"
+        "    proxies:\n"
+        "      - AUTO\n"
+        + rows
+        + AUTO_GROUP_BLOCK
+    )
+
+
+def _inject_auto(block, main_name):
+    """Add an AUTO group and make it the first member of the main selector.
+
+    Many providers ship a single select group and no latency group.  The panel
+    has always offered Auto, and dropping it in native mode would be a visible
+    regression, so native composition adds exactly one app-owned group.
+    """
+    entries = []
+    lines = block.splitlines()
+    starts = [
+        index
+        for index, line in enumerate(lines)
+        if re.match(r"^  - name:\s*", line)
+    ]
+    for position, start in enumerate(starts):
+        end = starts[position + 1] if position + 1 < len(starts) else len(lines)
+        name = ""
+        group_type = ""
+        for line in lines[start:end]:
+            match = re.match(r"^  - name:\s*(.+?)\s*$", line)
+            if match:
+                name = unquote_yaml(match.group(1))
+                continue
+            match = re.match(r"^    type:\s*(.+?)\s*$", line)
+            if match:
+                group_type = unquote_yaml(match.group(1))
+        if name:
+            entries.append(
+                {"name": name, "type": group_type, "start": start, "end": end}
+            )
+
+    if any(entry["name"] == "AUTO" for entry in entries):
+        return block
+
+    main = next((entry for entry in entries if entry["name"] == main_name), None)
+    if not main or main["type"] != "select":
+        main = next(
+            (entry for entry in entries if entry["type"] == "select"), None
+        )
+    if not main:
+        return block
+
+    start, end = main["start"], main["end"]
+    group_lines = lines[start:end]
+    inserted = False
+    for offset, line in enumerate(group_lines):
+        if re.match(r"^    proxies:\s*$", line):
+            group_lines.insert(offset + 1, "      - AUTO")
+            inserted = True
+            break
+        match = re.match(r"^    proxies:\s*\[(.*)\]\s*$", line)
+        if match:
+            values = [item.strip() for item in match.group(1).split(",") if item.strip()]
+            values.insert(0, "AUTO")
+            group_lines[offset] = "    proxies: [%s]" % ", ".join(values)
+            inserted = True
+            break
+    if not inserted:
+        group_lines.extend(["    proxies:", "      - AUTO"])
+    lines[start:end] = group_lines
+
+    lines.extend(AUTO_GROUP_BLOCK.rstrip("\n").splitlines())
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _force_dns_enabled(block):
+    lines = block.splitlines()
+    if not lines or lines[0].strip() != "dns:":
+        return ""
+    output = []
+    seen = False
+    skip_listen = False
+    for line in lines:
+        if re.match(r"^  listen\s*:", line):
+            skip_listen = True
+            continue
+        if skip_listen:
+            if line.startswith("    ") or not line.strip():
+                continue
+            skip_listen = False
+        if re.match(r"^  enable\s*:", line):
+            output.append("  enable: true")
+            seen = True
+        else:
+            output.append(line)
+    if not seen:
+        output.insert(1, "  enable: true")
+    return "\n".join(output).rstrip() + "\n"
+
+
+def _tun_block(settings):
+    settings = settings if isinstance(settings, dict) else {}
+    stack = str(settings.get("tun_stack") or "gvisor").strip().lower()
+    if stack not in ("gvisor", "mixed", "system", "mips"):
+        stack = "gvisor"
+    try:
+        mtu = int(settings.get("tun_mtu") or 1500)
+    except (TypeError, ValueError):
+        mtu = 1500
+    mtu = max(1280, min(9000, mtu))
+    strict = settings.get("tun_strict_route", True)
+    strict = bool(strict) if isinstance(strict, (bool, int)) else True
+    return (
+        "tun:\n"
+        "  enable: false\n"
+        "  stack: %s\n"
+        "  device: Meta\n"
+        "  mtu: %d\n"
+        "  auto-route: true\n"
+        "  auto-detect-interface: true\n"
+        "  strict-route: %s\n"
+        "  dns-hijack:\n"
+        "    - any:53\n"
+        "  route-exclude-address:\n"
+        % (stack, mtu, "true" if strict else "false")
+        + "".join("    - %s\n" % item for item in ROUTE_EXCLUDE)
+    )
+
+
+def compose_native(source, secret, socket_path, settings=None, profile=None):
+    """Render a provider YAML into a safe runtime config.
+
+    Provider-owned blocks are kept verbatim.  Only Omahomo's control surface
+    (ports, controller, TUN, mode, DNS toggle) is replaced.
+    """
+    settings = settings if isinstance(settings, dict) else {}
+    blocks = split_blocks(source)
+    if "proxy-providers" in blocks:
+        raise ValueError("profile uses proxy-providers; native mode is unavailable")
+    if not blocks.get("proxies"):
+        raise ValueError("profile has no proxies block")
+    names = validate_proxy_names(proxy_names(source))
+    if not names:
+        raise ValueError("profile has no proxies")
+
+    for key in NATIVE_DROP:
+        blocks.pop(key, None)
+
+    blocks["mixed-port"] = "mixed-port: 0\n"
+    blocks["port"] = "port: 0\n"
+    blocks["socks-port"] = "socks-port: 0\n"
+    blocks["redir-port"] = "redir-port: 0\n"
+    blocks["tproxy-port"] = "tproxy-port: 0\n"
+    blocks["allow-lan"] = "allow-lan: false\n"
+    blocks["bind-address"] = "bind-address: 127.0.0.1\n"
+    blocks["mode"] = "mode: rule\n"
+    blocks["log-level"] = "log-level: warning\n"
+    blocks["ipv6"] = "ipv6: true\n"
+    blocks["unified-delay"] = "unified-delay: true\n"
+    blocks["tcp-concurrent"] = "tcp-concurrent: true\n"
+    blocks["find-process-mode"] = "find-process-mode: strict\n"
+    blocks["external-controller-unix"] = "external-controller-unix: %s\n" % _quote(socket_path)
+    blocks["secret"] = "secret: %s\n" % _quote(secret)
+    blocks["profile"] = (
+        "profile:\n"
+        "  store-selected: true\n"
+        "  store-fake-ip: true\n"
+    )
+    blocks["tun"] = _tun_block(settings)
+
+    groups = blocks.get("proxy-groups", "")
+    main_name = last_match_target(source)
+    if not groups:
+        groups = _generated_groups(names)
+        main_name = "PROXY"
+    else:
+        groups = _inject_auto(groups, main_name)
+        entries = group_entries(groups)
+        names_set = {entry["name"] for entry in entries}
+        if main_name not in names_set:
+            main_name = next(
+                (entry["name"] for entry in entries if entry["type"] == "select"),
+                entries[0]["name"] if entries else "",
+            )
+        if not main_name:
+            raise ValueError("profile has no usable proxy group")
+    blocks["proxy-groups"] = groups
+
+    rules = blocks.get("rules", "")
+    if not rules:
+        blocks["rules"] = "rules:\n  - MATCH,%s\n" % main_name
+    else:
+        blocks["rules"] = rules
+
+    if settings.get("use_provider_dns", True) and blocks.get("dns"):
+        dns = _force_dns_enabled(blocks["dns"])
+        blocks["dns"] = dns or _dns_block({})
+    else:
+        blocks["dns"] = _dns_block({})
+
+    if not blocks.get("sniffer"):
+        blocks["sniffer"] = SNIFFER_BLOCK
+
+    ordered = []
+    for key in NATIVE_ORDER:
+        if key in blocks:
+            ordered.append(blocks.pop(key))
+    for key in list(blocks):
+        ordered.append(blocks.pop(key))
+    return "".join(ordered)
+
+
+def compose_check_native(source, secret, socket_path, settings=None, profile=None):
+    text = compose_native(source, secret, socket_path, settings=settings, profile=profile)
+    blocks = split_blocks(text)
+    for key in ("tun", "external-controller-unix", "secret"):
+        blocks.pop(key, None)
+    blocks["tun"] = "tun:\n  enable: false\n"
+    blocks["mixed-port"] = "mixed-port: 0\n"
+    order = [
+        "mixed-port",
+        "port",
+        "socks-port",
+        "redir-port",
+        "tproxy-port",
+        "allow-lan",
+        "bind-address",
+        "mode",
+        "log-level",
+        "ipv6",
+        "unified-delay",
+        "tcp-concurrent",
+        "find-process-mode",
+        "profile",
+        "tun",
+        "dns",
+        "sniffer",
+        "hosts",
+        "proxy-groups",
+        "rule-providers",
+        "rules",
+        "proxies",
+    ]
+    return "".join(blocks[key] for key in order if key in blocks)
 
 
 def _quote(value):
@@ -246,7 +644,9 @@ def validate_proxy_names(names):
     return names
 
 
-def build_from_proxies(proxies, secret, socket_path, mixed_port=0, routing_plan=None):
+def build_from_proxies(
+    proxies, secret, socket_path, mixed_port=0, routing_plan=None, settings=None
+):
     """Render a full mihomo profile around an existing ``proxies:`` block.
 
     ``routing_plan`` comes from :mod:`omahomo.routing`; the built-in RoscomVPN
@@ -283,39 +683,11 @@ def build_from_proxies(proxies, secret, socket_path, mixed_port=0, routing_plan=
         "  store-fake-ip: true\n"
     )
 
-    chunks.append(
-        "tun:\n"
-        "  enable: false\n"
-        "  stack: gvisor\n"
-        "  device: Meta\n"
-        "  auto-route: true\n"
-        "  auto-detect-interface: true\n"
-        "  strict-route: true\n"
-        "  dns-hijack:\n"
-        "    - any:53\n"
-        "  route-exclude-address:\n"
-        + "".join("    - %s\n" % item for item in ROUTE_EXCLUDE)
-    )
+    chunks.append(_tun_block(settings))
 
     chunks.append(_dns_block(plan.get("dns") or {}))
 
-    chunks.append(
-        "sniffer:\n"
-        "  enable: true\n"
-        "  override-destination: false\n"
-        "  parse-pure-ip: true\n"
-        "  sniff:\n"
-        "    HTTP:\n"
-        "      ports:\n"
-        "        - 80\n"
-        "        - 8080-8880\n"
-        "    TLS:\n"
-        "      ports:\n"
-        "        - 443\n"
-        "        - 8443\n"
-        "  skip-dst-address:\n"
-        + "".join("    - %s\n" % item for item in SNIFF_SKIP)
-    )
+    chunks.append(SNIFFER_BLOCK)
 
     # List the proxies explicitly in source order. include-all-proxies would
     # let mihomo order them itself (alphabetically), and providers often put
@@ -345,7 +717,7 @@ def build_from_proxies(proxies, secret, socket_path, mixed_port=0, routing_plan=
     return "".join(chunks)
 
 
-def build(source, secret, socket_path, mixed_port=0, routing_plan=None):
+def build(source, secret, socket_path, mixed_port=0, routing_plan=None, settings=None):
     blocks = split_blocks(source)
     proxies = blocks.get("proxies")
     if not proxies:
@@ -353,14 +725,23 @@ def build(source, secret, socket_path, mixed_port=0, routing_plan=None):
     names = validate_proxy_names(proxy_names(source))
     if not names:
         raise ValueError("subscription has no proxies")
-    return build_from_proxies(proxies, secret, socket_path, mixed_port, routing_plan)
+    return build_from_proxies(
+        proxies, secret, socket_path, mixed_port, routing_plan, settings=settings
+    )
 
 
-def build_check(source, secret, socket_path, routing_plan=None):
+def build_check(source, secret, socket_path, routing_plan=None, settings=None):
     """A variant safe to run through ``mihomo -t`` while the daemon owns ports."""
     blocks = split_blocks(source)
     proxies = blocks.get("proxies", "")
-    text = build(source, secret, socket_path, mixed_port=0, routing_plan=routing_plan)
+    text = build(
+        source,
+        secret,
+        socket_path,
+        mixed_port=0,
+        routing_plan=routing_plan,
+        settings=settings,
+    )
     blocks = split_blocks(text)
     for key in ("tun", "external-controller-unix", "secret"):
         blocks.pop(key, None)
@@ -392,22 +773,71 @@ def build_check(source, secret, socket_path, routing_plan=None):
     return "".join(blocks[key] for key in order if key in blocks)
 
 
-def write(source, secret, socket_path, target=None, routing_plan=None):
+def render(source, secret, socket_path, profile=None, settings=None, routing_plan=None):
+    """Return ``(runtime_text, check_text)`` for the profile's config mode."""
+    mode = str((profile or {}).get("config_mode") or "managed")
+    if mode == "native":
+        return (
+            compose_native(source, secret, socket_path, settings=settings, profile=profile),
+            compose_check_native(source, secret, socket_path, settings=settings, profile=profile),
+        )
+    return (
+        build(source, secret, socket_path, mixed_port=0, routing_plan=routing_plan, settings=settings),
+        build_check(source, secret, socket_path, routing_plan=routing_plan, settings=settings),
+    )
+
+
+def write_text(text, check_text, target=None):
+    """Write an already rendered config pair without invoking mihomo."""
     target = Path(target or paths.config_file())
-    text = build(source, secret, socket_path, mixed_port=0, routing_plan=routing_plan)
     atomic_write(target, text, 0o600)
-    atomic_write(paths.check_file(), build_check(source, secret, socket_path, routing_plan=routing_plan), 0o600)
+    atomic_write(paths.check_file(), check_text, 0o600)
     return target
 
 
-def commit(source, secret, socket_path, mihomo_bin, target=None, routing_plan=None):
-    """Validate the candidate first, then replace the runtime config."""
+def commit_text(text, check_text, mihomo_bin, target=None):
+    """Validate a rendered config first, then replace the runtime config."""
     target = Path(target or paths.config_file())
-    atomic_write(paths.check_file(), build_check(source, secret, socket_path, routing_plan=routing_plan), 0o600)
+    atomic_write(paths.check_file(), check_text, 0o600)
     ok, output = validate(mihomo_bin, paths.check_file())
     if not ok:
         raise ValueError("mihomo rejected the generated config: %s" % tail(output, lines=6))
-    atomic_write(target, build(source, secret, socket_path, mixed_port=0, routing_plan=routing_plan), 0o600)
+    atomic_write(target, text, 0o600)
+    return target
+
+
+def write(source, secret, socket_path, target=None, routing_plan=None, settings=None):
+    target = Path(target or paths.config_file())
+    text = build(
+        source, secret, socket_path, mixed_port=0, routing_plan=routing_plan, settings=settings
+    )
+    atomic_write(target, text, 0o600)
+    atomic_write(
+        paths.check_file(),
+        build_check(source, secret, socket_path, routing_plan=routing_plan, settings=settings),
+        0o600,
+    )
+    return target
+
+
+def commit(
+    source, secret, socket_path, mihomo_bin, target=None, routing_plan=None, settings=None
+):
+    """Validate the candidate first, then replace the runtime config."""
+    target = Path(target or paths.config_file())
+    atomic_write(
+        paths.check_file(),
+        build_check(source, secret, socket_path, routing_plan=routing_plan, settings=settings),
+        0o600,
+    )
+    ok, output = validate(mihomo_bin, paths.check_file())
+    if not ok:
+        raise ValueError("mihomo rejected the generated config: %s" % tail(output, lines=6))
+    atomic_write(
+        target,
+        build(source, secret, socket_path, mixed_port=0, routing_plan=routing_plan, settings=settings),
+        0o600,
+    )
     return target
 
 

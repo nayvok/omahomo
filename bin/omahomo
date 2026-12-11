@@ -70,12 +70,16 @@ def main(argv=None):
     capture_toggle.add_argument("layer", choices=commands.CAPTURE_KEYS)
 
     select = sub.add_parser("select")
+    select.add_argument("--group")
     select.add_argument("name")
     sub.add_parser("restore-selection")
+    sub.add_parser("groups")
 
     profile = sub.add_parser("profile")
     profile_sub = profile.add_subparsers(dest="profile_command")
     profile_sub.add_parser("list")
+    profile_source = profile_sub.add_parser("source")
+    profile_source.add_argument("id")
     profile_use = profile_sub.add_parser("use")
     profile_use.add_argument("id")
     profile_remove = profile_sub.add_parser("remove")
@@ -83,8 +87,26 @@ def main(argv=None):
     profile_refresh = profile_sub.add_parser("refresh")
     profile_refresh.add_argument("id", nargs="?")
     profile_sub.add_parser("refresh-all")
+    profile_sub.add_parser("refresh-due")
     profile_add_url = profile_sub.add_parser("add-url")
     profile_add_url.add_argument("--stdin", action="store_true", help="read the URL from stdin")
+    profile_add_url.add_argument("--name", default="")
+    profile_add_url.add_argument("--use-proxy", action="store_true")
+    profile_add_url.add_argument("--no-auto-update", action="store_true")
+    profile_add_url.add_argument("--interval", type=int)
+    profile_add_url.add_argument("--activate", action="store_true")
+    profile_add_yaml = profile_sub.add_parser("add-yaml")
+    profile_add_yaml.add_argument("--stdin", action="store_true")
+    profile_add_yaml.add_argument("--name", default="")
+    profile_set_source = profile_sub.add_parser("set-source")
+    profile_set_source.add_argument("id")
+    profile_set_source.add_argument("--stdin", action="store_true")
+    profile_rename = profile_sub.add_parser("rename")
+    profile_rename.add_argument("id")
+    profile_rename.add_argument("name")
+    profile_set_options = profile_sub.add_parser("set-options")
+    profile_set_options.add_argument("id")
+    profile_set_options.add_argument("--stdin", action="store_true")
     profile_add_link = profile_sub.add_parser("add-link")
     profile_add_link.add_argument("--stdin", action="store_true")
     profile_remove_node = profile_sub.add_parser("remove-node")
@@ -161,7 +183,9 @@ def main(argv=None):
                 parser.error("capture subcommand required")
                 return 2
         elif args.command == "select":
-            result = commands.select(args.name)
+            result = commands.select(args.name, args.group)
+        elif args.command == "groups":
+            result = commands.groups()
         elif args.command == "restore-selection":
             result = commands.restore_selection()
         elif args.command == "test":
@@ -180,6 +204,8 @@ def main(argv=None):
         elif args.command == "profile":
             if args.profile_command == "list":
                 result = commands.profile_list()
+            elif args.profile_command == "source":
+                result = commands.profile_source(args.id)
             elif args.profile_command == "use":
                 result = commands.profile_use(args.id)
             elif args.profile_command == "remove":
@@ -188,9 +214,37 @@ def main(argv=None):
                 result = commands.profile_refresh(args.id)
             elif args.profile_command == "refresh-all":
                 result = commands.profile_refresh_all()
+            elif args.profile_command == "refresh-due":
+                result = commands.profile_refresh_due()
             elif args.profile_command == "add-url":
                 url = read_stdin_text().strip()
-                result = commands.profile_add_subscription(url)
+                result = commands.profile_add_subscription(
+                    url,
+                    use_proxy=args.use_proxy,
+                    name=args.name,
+                    auto_update=not args.no_auto_update,
+                    interval_hours=args.interval,
+                    activate=True if args.activate else None,
+                )
+            elif args.profile_command == "add-yaml":
+                body = read_stdin_text(quiet=0.5)
+                result = commands.profile_add_yaml(body, name=args.name)
+            elif args.profile_command == "set-source":
+                body = read_stdin_text(quiet=0.5)
+                result = commands.profile_set_source(args.id, body)
+            elif args.profile_command == "rename":
+                result = commands.profile_rename(args.id, args.name)
+            elif args.profile_command == "set-options":
+                raw = read_stdin_text().strip()
+                try:
+                    options = json.loads(raw)
+                except ValueError:
+                    parser.error("profile set-options expects a JSON object on stdin")
+                    return 2
+                if not isinstance(options, dict):
+                    parser.error("profile set-options expects a JSON object on stdin")
+                    return 2
+                result = commands.profile_set_options(args.id, options)
             elif args.profile_command == "add-link":
                 text = read_stdin_text() if (args.stdin or not sys.stdin.isatty()) else ""
                 result = commands.profile_add_links(text)

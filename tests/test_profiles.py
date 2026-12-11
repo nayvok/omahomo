@@ -56,7 +56,7 @@ class ProfileMigrationTests(IsolatedCase):
         self.assertEqual(profile["provider"], "TestVPN")
         self.assertEqual(profile["node_count"], 2)
         self.assertEqual(result["active_profile"], profile["id"])
-        self.assertEqual(self.read_state()["version"], 3)
+        self.assertEqual(self.read_state()["version"], 4)
         cache = paths.profile_file(profile["id"]).read_text()
         self.assertIn("Alpha", cache)
         self.assertEqual(self.backups(), ["state.json.v1.bak", "state.json.v2.bak"])
@@ -80,7 +80,7 @@ class ProfileMigrationTests(IsolatedCase):
         result = commands.profile_list()
 
         self.assertEqual(result["profiles"], [])
-        self.assertEqual(self.read_state()["version"], 3)
+        self.assertEqual(self.read_state()["version"], 4)
         self.assertEqual(self.backups(), ["state.json.v2.bak"])
 
     def test_legacy_source_is_reused_when_cache_is_missing(self):
@@ -160,7 +160,7 @@ class ProfileSubscriptionTests(IsolatedCase):
         def reject(*_args, **_kwargs):
             raise ValueError("mihomo rejected the generated config")
 
-        with mock.patch.object(commands.config, "commit", side_effect=reject):
+        with mock.patch.object(commands.config, "commit_text", side_effect=reject):
             with self.assertRaises(ValueError):
                 commands.profile_refresh(first["profile"]["id"])
 

@@ -137,6 +137,9 @@ class FakeEnvironment:
         self.manager.ensure_running.return_value = "process"
         self.manager.node_names.return_value = ["Alpha", "Beta"]
         self.manager.current_node.return_value = ("AUTO", "")
+        self.manager.groups.return_value = []
+        self.manager.group.return_value = {}
+        self.manager.proxies_map.return_value = {}
         self.manager.node_delays.return_value = {}
         self.manager.unit_active.return_value = False
         self.manager.unit_enabled.return_value = False
@@ -146,7 +149,9 @@ class FakeEnvironment:
         self.manager.set_mixed_port.side_effect = self._mixed
         self.manager.set_tun.side_effect = self._tun
         self.manager.set_rule_mode.side_effect = lambda: self.calls.append(("rule", None))
-        self.manager.select_node.side_effect = lambda name: self.calls.append(("select", name))
+        self.manager.select_node.side_effect = lambda name, group="PROXY": self.calls.append(
+            ("select", name)
+        )
         self.manager.reload_config.side_effect = lambda: self.calls.append(("reload", None))
         self.sysproxy = mock.Mock(name="sysproxy")
         self.sysproxy.state.side_effect = self._sys_state

@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "io.github.nayvok.omahomo",
   "name": "Omahomo",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "author": "nayvok",
   "license": "MIT",
-  "description": "VLESS and subscription VPN for the Omarchy bar, powered by mihomo: independent SOCKS5, system proxy and TUN capture, multiple profiles, subscription routing profiles and fast server switching.",
+  "description": "VLESS and YAML VPN profiles for the Omarchy bar, powered by mihomo: provider routing, independent SOCKS5, system proxy and TUN capture, multiple profiles and fast server switching.",
   "kinds": [
     "bar-widget"
   ],

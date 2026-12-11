@@ -1,0 +1,176 @@
+import unittest
+
+from support import FakeEnvironment, IsolatedCase, modern_state
+
+from omahomo import commands, config, paths, state
+
+NATIVE = """\
+mixed-port: 7890
+allow-lan: true
+mode: global
+external-controller: 0.0.0.0:9090
+listeners:
+  - name: bad
+    type: http
+    port: 9999
+dns:
+  enable: true
+  listen: 0.0.0.0:1053
+  nameserver:
+    - 1.1.1.1
+proxies:
+  - name: "A"
+    type: vless
+    server: a.example
+    port: 443
+    uuid: 11111111-1111-1111-1111-111111111111
+  - name: "B"
+    type: vless
+    server: b.example
+    port: 443
+    uuid: 11111111-1111-1111-1111-111111111112
+proxy-groups:
+  - name: "→ Main"
+    type: select
+    proxies:
+      - "A"
+      - "B"
+rules:
+  - DOMAIN-SUFFIX,example.com,DIRECT
+  - MATCH,→ Main
+"""
+
+
+class NativeConfigTests(unittest.TestCase):
+    def test_native_keeps_provider_routing_and_forces_control_surface(self):
+        text = config.compose_native(
+            NATIVE,
+            "secret",
+            "/tmp/ctrl.sock",
+            settings={"tun_stack": "mixed", "tun_mtu": 1400},
+        )
+        self.assertIn('name: "→ Main"', text)
+        self.assertIn("DOMAIN-SUFFIX,example.com,DIRECT", text)
+        self.assertIn("      - AUTO", text)
+        self.assertIn("  - name: AUTO", text)
+        self.assertIn("allow-lan: false", text)
+        self.assertIn("bind-address: 127.0.0.1", text)
+        self.assertIn("stack: mixed", text)
+        self.assertIn("mtu: 1400", text)
+        self.assertNotIn("external-controller:", text)
+        self.assertNotIn("listeners:", text)
+        self.assertNotIn("listen:", text)
+        self.assertIn("external-controller-unix: \"/tmp/ctrl.sock\"", text)
+
+        check = config.compose_check_native(NATIVE, "secret", "/tmp/ctrl.sock")
+        self.assertNotIn("external-controller-unix", check)
+        self.assertNotIn("secret:", check)
+        self.assertNotIn("listeners:", check)
+
+    def test_native_without_groups_generates_proxy(self):
+        text = config.compose_native(
+            'proxies:\n  - name: "A"\n    type: vless\n    server: a.example\n    port: 443\n    uuid: 11111111-1111-1111-1111-111111111111\n',
+            "s",
+            "/tmp/c.sock",
+        )
+        self.assertIn("name: PROXY", text)
+        self.assertIn("MATCH,PROXY", text)
+
+    def test_proxy_providers_are_rejected(self):
+        with self.assertRaises(ValueError):
+            config.compose_native(
+                "proxy-providers:\n  p:\n    type: http\n    url: https://example.test/x\n"
+                "proxies:\n  - name: A\n    type: vless\n    server: a.example\n    port: 443\n    uuid: 11111111-1111-1111-1111-111111111111\n",
+                "s",
+                "/tmp/c.sock",
+            )
+
+
+class NativeProfileTests(IsolatedCase):
+    def setUp(self):
+        super().setUp()
+        self.env = FakeEnvironment()
+        self.patch_environment(self.env)
+        self.write_state(modern_state())
+
+    def test_add_local_yaml_and_switch_modes(self):
+        added = commands.profile_add_yaml(NATIVE, name="Local")
+        self.assertEqual(added["profile"]["kind"], "local")
+        self.assertEqual(added["profile"]["config_mode"], "native")
+        text = self.read_config()
+        self.assertIn("DOMAIN-SUFFIX,example.com,DIRECT", text)
+        self.assertIn('name: "→ Main"', text)
+
+        source = commands.profile_source(added["profile"]["id"])
+        self.assertIn("proxy-groups:", source["source"])
+
+        changed = commands.profile_set_options(
+            added["profile"]["id"], {"config_mode": "managed"}
+        )
+        self.assertEqual(changed["profile"]["config_mode"], "managed")
+        text = self.read_config()
+        self.assertIn("name: PROXY", text)
+        self.assertNotIn('name: "→ Main"', text)
+
+    def test_local_only_proxies_stays_managed(self):
+        added = commands.profile_add_yaml(
+            'proxies:\n  - name: "A"\n    type: vless\n    server: a.example\n    port: 443\n    uuid: 11111111-1111-1111-1111-111111111111\n',
+            name="Small",
+        )
+        self.assertEqual(added["profile"]["config_mode"], "managed")
+        self.assertIn("name: PROXY", self.read_config())
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class NativeSubscriptionTests(IsolatedCase):
+    def setUp(self):
+        super().setUp()
+        self.env = FakeEnvironment()
+        self.patch_environment(self.env)
+        self.write_state(modern_state())
+
+    def test_subscription_can_opt_into_native(self):
+        from support import headers_for
+
+        fetch = self.patch_fetch((NATIVE, headers_for("Provider"), "u"))
+        added = commands.profile_add_subscription("https://example.test/native")
+        self.assertEqual(added["profile"]["config_mode"], "managed")
+        self.assertNotIn('name: "→ Main"', self.read_config())
+
+        changed = commands.profile_set_options(
+            added["profile"]["id"], {"config_mode": "native"}
+        )
+        self.assertEqual(changed["profile"]["config_mode"], "native")
+        self.assertIn('name: "→ Main"', self.read_config())
+        self.assertIn("DOMAIN-SUFFIX,example.com,DIRECT", self.read_config())
+
+    def test_refresh_due_updates_only_due_subscription(self):
+        from support import headers_for
+
+        fetch = self.patch_fetch((NATIVE, headers_for("Provider"), "u"))
+        added = commands.profile_add_subscription("https://example.test/due")
+        state_data = state.load()
+        for profile in state_data["profiles"]:
+            profile["last_checked"] = 0
+            profile["auto_update"] = True
+            profile["interval_hours"] = 1
+        state.save(state_data)
+        fetch.side_effect = [(NATIVE, headers_for("Provider"), "u2")]
+        result = commands.profile_refresh_due()
+        self.assertEqual(result["summary"]["updated"], [added["profile"]["id"]])
+        self.assertEqual(result["summary"]["failed"], [])
+
+    def test_not_modified_keeps_cache(self):
+        from support import headers_for
+
+        fetch = self.patch_fetch((NATIVE, headers_for("Provider"), "u"))
+        added = commands.profile_add_subscription("https://example.test/304")
+        cache = paths.profile_file(added["profile"]["id"])
+        before = cache.read_text()
+        fetch.side_effect = [(None, {}, "u")]
+        result = commands.profile_refresh(added["profile"]["id"])
+        self.assertTrue(result["not_modified"])
+        self.assertEqual(cache.read_text(), before)

@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.3.0
+
+- Full YAML profiles: add a local Clash/Mihomo profile, view subscription YAML,
+  edit local profiles, and keep provider `proxy-groups`, `rules`,
+  `rule-providers` and DNS with a single **Use the subscription's own rules**
+  switch in the profile details.
+- Subscription defaults stay managed: existing routing profiles and generated
+  `PROXY`/`AUTO` groups keep working exactly as before.
+- Provider mode adds the usual `AUTO` group only when the provider has no
+  latency group, and restores the selected node after restart.
+- Per-profile auto-update with a 1–168 hour interval, background `refresh-due`
+  from the bar, ETag/Last-Modified and 304 handling.
+- Local YAML paste, profile details (name, routing, auto-update, YAML
+  view/editor) and an Advanced settings section for TUN stack/MTU.
+- Schema version 4 with a `state.json.v3.bak` backup.
+
 ## 1.2.2
 
 - README rewritten around what the plugin does, with install, first-run,

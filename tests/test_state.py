@@ -73,7 +73,7 @@ class StateRobustnessTests(IsolatedCase):
         self.assertTrue(profiles.needs_migration(data))
         self.assertTrue(profiles.migrate(data))
         self.assertEqual(data["profiles"], [])
-        self.assertEqual(data["version"], 3)
+        self.assertEqual(data["version"], 4)
 
 
 class NodeNamePersistenceTests(IsolatedCase):

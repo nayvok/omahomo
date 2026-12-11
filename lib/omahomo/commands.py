@@ -182,16 +182,18 @@ def _clean_label(name):
     return str(name or "").strip()
 
 
-def _node_rows(names, delays, selected, selected_kind, auto_now=""):
-    rows = [
-        {
-            "name": "AUTO",
-            "label": "Auto",
-            "kind": "auto",
-            "delay": int(delays.get(auto_now, 0) or 0) if selected_kind == "auto" else 0,
-            "current": selected_kind == "auto",
-        }
-    ]
+def _node_rows(names, delays, selected, selected_kind, auto_now="", include_auto=True):
+    rows = []
+    if include_auto:
+        rows.append(
+            {
+                "name": "AUTO",
+                "label": "Auto",
+                "kind": "auto",
+                "delay": int(delays.get(auto_now, 0) or 0) if selected_kind == "auto" else 0,
+                "current": selected_kind == "auto",
+            }
+        )
     for name in names:
         if name == "AUTO":
             continue
@@ -207,15 +209,84 @@ def _node_rows(names, delays, selected, selected_kind, auto_now=""):
     return rows
 
 
+def _main_group(st, groups=None):
+    profile = profiles.active(st)
+    if not profile or profile.get("config_mode") != "native":
+        return "PROXY"
+    groups = [
+        item for item in groups if isinstance(item, dict)
+    ] if isinstance(groups, list) else []
+    source = profiles.source(st, profile)
+    target = config.last_match_target(source)
+    names = [item.get("name") for item in groups if item.get("name")]
+    if target and (not names or target in names):
+        return target
+    if groups:
+        if any(item.get("name") == "PROXY" for item in groups):
+            return "PROXY"
+        for item in groups:
+            if item.get("selectable") and item.get("name") != "GLOBAL":
+                return item["name"]
+        if groups:
+            return groups[0]["name"]
+    return "PROXY"
+
+
+def _group_members(group_name):
+    info = manager.group(group_name)
+    if not isinstance(info, dict):
+        return []
+    members = info.get("all")
+    return list(members) if isinstance(members, list) else []
+
+
 def _select_existing(st, api_obj):
-    wanted = str(_settings(st).get("last_node") or "AUTO")
-    names = manager.node_names() if api_obj else []
-    if wanted != "AUTO" and wanted not in names:
-        wanted = "AUTO"
-    manager.select_node(wanted)
+    if not api_obj:
+        return str(_settings(st).get("last_node") or "AUTO")
+    groups = manager.groups()
+    main = _main_group(st, groups if isinstance(groups, list) else [])
+    members = _group_members(main)
+    names = manager.node_names(main)
+    if not isinstance(names, list):
+        names = []
+    profile = profiles.active(st)
+    selected_map = profile.get("selected") if isinstance(profile, dict) else {}
+    selected_map = selected_map if isinstance(selected_map, dict) else {}
+    wanted = str(selected_map.get(main) or _settings(st).get("last_node") or "AUTO")
+    if wanted == "AUTO" and "AUTO" not in members:
+        wanted = names[0] if names else ""
+    if wanted not in names and wanted != "AUTO":
+        wanted = "AUTO" if ("AUTO" in members or not members) else (names[0] if names else "")
+    if wanted:
+        try:
+            manager.select_node(wanted, main)
+        except Exception:
+            pass
     _settings(st)["last_node"] = wanted
     _runtime(st)["selected"] = wanted
-    profiles.set_last_node(st, wanted)
+    if isinstance(profile, dict):
+        profile["last_group"] = main
+        profile["last_node"] = wanted
+        if wanted:
+            selected_map[main] = wanted
+        profile["selected"] = selected_map
+    # Restore the other selector groups as well. A provider may route some
+    # rules into a separate media/region group; those choices are part of the
+    # profile too.
+    proxies = manager.proxies_map()
+    if not isinstance(proxies, dict):
+        proxies = {}
+    for group_name, node in list(selected_map.items()):
+        if group_name == main:
+            continue
+        info = proxies.get(group_name) or {}
+        if info.get("type") != "Selector" or node not in (info.get("all") or []):
+            selected_map.pop(group_name, None)
+            continue
+        try:
+            manager.select_node(node, group_name)
+        except Exception:
+            continue
     return wanted
 
 
@@ -361,12 +432,25 @@ def _reapply_runtime(st):
     _apply_capture(st, _layers(st))
 
 
-def _ensure_config(source, st=None):
+def _render_pair(source, st=None):
     secret = state.secret()
     socket_path = paths.socket_file()
-    binary = manager.mihomo_bin()
+    profile = profiles.active(st) if st is not None else None
     plan = routing.plan(st) if st is not None else routing.builtin_plan()
-    expected = config.build(source, secret, socket_path, routing_plan=plan)
+    settings = _settings(st) if st is not None else {}
+    return config.render(
+        source,
+        secret,
+        socket_path,
+        profile=profile,
+        settings=settings,
+        routing_plan=plan,
+    )
+
+
+def _ensure_config(source, st=None):
+    binary = manager.mihomo_bin()
+    expected, check_text = _render_pair(source, st)
     try:
         current = read_text(paths.config_file())
     except OSError:
@@ -374,9 +458,9 @@ def _ensure_config(source, st=None):
     if current == expected:
         return False
     if binary:
-        config.commit(source, secret, socket_path, binary, routing_plan=plan)
+        config.commit_text(expected, check_text, binary)
     else:
-        config.write(source, secret, socket_path, routing_plan=plan)
+        config.write_text(expected, check_text)
     return True
 
 
@@ -402,7 +486,7 @@ def _ensure_ready(st):
         groups = manager.api().proxies().get("proxies", {})
     except Exception:
         groups = {}
-    if changed or "PROXY" not in groups:
+    if changed or not groups:
         manager.reload_config()
 
 
@@ -457,16 +541,16 @@ def _restore_config(text):
 
 
 def _commit_source(source, st=None):
-    secret = state.secret()
-    socket_path = paths.socket_file()
     binary = manager.mihomo_bin()
-    plan = routing.plan(st) if st is not None else routing.builtin_plan()
     if source:
+        text, check_text = _render_pair(source, st)
         if binary:
-            config.commit(source, secret, socket_path, binary, routing_plan=plan)
+            config.commit_text(text, check_text, binary)
         else:
-            config.write(source, secret, socket_path, routing_plan=plan)
+            config.write_text(text, check_text)
     else:
+        secret = state.secret()
+        socket_path = paths.socket_file()
         if binary:
             config.commit_idle(secret, socket_path, binary)
         else:
@@ -530,6 +614,9 @@ def _status(st=None):
     configs = {}
     delays = {}
     names = []
+    groups = []
+    main_group = "PROXY"
+    include_auto = True
     selected = str(runtime.get("selected") or settings.get("last_node") or "AUTO")
     selected_kind = "auto" if selected == "AUTO" else "node"
     auto_now = ""
@@ -537,8 +624,16 @@ def _status(st=None):
         try:
             configs = manager.api().configs()
             delays = manager.node_delays()
-            names = manager.node_names()
-            now, auto_now = manager.current_node()
+            groups = manager.groups()
+            if not isinstance(groups, list):
+                groups = []
+            main_group = _main_group(st, groups)
+            members = _group_members(main_group)
+            include_auto = "AUTO" in members or not groups
+            names = manager.node_names(main_group)
+            if not isinstance(names, list):
+                names = []
+            now, auto_now = manager.current_node(main_group)
             if now == "AUTO":
                 selected_kind = "auto"
                 selected = "AUTO"
@@ -551,6 +646,12 @@ def _status(st=None):
         source = _source(st)
         if source:
             names = [name for name in config.proxy_names(source) if name != "AUTO"]
+    for item in groups:
+        item["main"] = item.get("name") == main_group
+    main_group_selectable = next(
+        (bool(item.get("selectable")) for item in groups if item.get("name") == main_group),
+        True,
+    )
     try:
         mixed_port = int(configs.get("mixed-port", 0) or 0)
     except (TypeError, ValueError):
@@ -561,7 +662,15 @@ def _status(st=None):
         sys_state = {"mode": "", "host": "", "port": 0, "active": False}
     active = _capture_active(st, configs if api_up else None, sys_state)
     enabled = bool(runtime.get("enabled")) and api_up and any(active.values())
-    rows = _node_rows(names, delays, selected, selected_kind, auto_now)
+    rows = _node_rows(
+        names, delays, selected, selected_kind, auto_now, include_auto=include_auto
+    )
+    routing_status = routing.status(st)
+    routing_status["source"] = (
+        "provider"
+        if active_profile and active_profile.get("config_mode") == "native"
+        else "managed"
+    )
     caps = manager.cap_effective() if api_up else False
     unit_active = manager.unit_active()
     unit_enabled = manager.unit_enabled()
@@ -591,15 +700,20 @@ def _status(st=None):
             "mode": configs.get("mode") or "rule",
             "selected": selected,
             "selected_kind": selected_kind,
+            "selected_group": main_group,
             "auto_now": auto_now,
             "exit_ip": _meta(st).get("exit_ip", ""),
             "system_proxy": sys_state,
         },
         "profile": active_public,
         "profiles": profiles.listings(st),
-        "routing": routing.status(st),
+        "routing": routing_status,
         "subscription": _sub_public(active_profile),
         "nodes": rows,
+        "groups": groups,
+        "main_group": main_group,
+        "main_group_selectable": main_group_selectable,
+        "group_count": len(names) + (1 if include_auto else 0),
         "settings": {
             "port": port,
             "capture": desired,
@@ -607,6 +721,10 @@ def _status(st=None):
             "connect_on_login": bool(settings.get("connect_on_login")),
             "routing": routing.selected(st),
             "last_node": settings.get("last_node") or "AUTO",
+            "tun_stack": settings.get("tun_stack") or "gvisor",
+            "tun_mtu": int(settings.get("tun_mtu") or 1500),
+            "tun_strict_route": bool(settings.get("tun_strict_route", True)),
+            "use_provider_dns": bool(settings.get("use_provider_dns", True)),
         },
         "error": _meta(st).get("last_error", ""),
         "error_at": _meta(st).get("last_error_at", 0),
@@ -615,6 +733,22 @@ def _status(st=None):
 
 def status():
     return _status(_load())
+
+
+def groups():
+    st = _load()
+    if not manager.controller_up():
+        return {"ok": True, "groups": [], "main_group": "PROXY", "nodes": []}
+    items = manager.groups()
+    main = _main_group(st, items)
+    for item in items:
+        item["main"] = item.get("name") == main
+    return {
+        "ok": True,
+        "groups": items,
+        "main_group": main,
+        "nodes": manager.node_names(main),
+    }
 
 
 @mutating
@@ -713,21 +847,45 @@ def set_mode(mode):
 
 
 @mutating
-def select(name):
+def select(name, group_name=None):
     # Provider node names may carry a meaningful leading or trailing space
     # ("🇬🇧 Великобритания "). Keep the exact name; only reject an empty one.
     name = str(name or "")
     if not name.strip():
         raise CommandFailure("empty node name")
     st = _load()
+    profile = profiles.active(st)
+    main = "PROXY"
+    groups = []
     if manager.controller_up():
-        names = manager.node_names()
-        if name != "AUTO" and name not in names:
+        groups = manager.groups()
+        main = _main_group(st, groups)
+    chosen_group = str(group_name or main)
+    if manager.controller_up():
+        info = manager.group(chosen_group)
+        info = info if isinstance(info, dict) else {}
+        all_members = info.get("all")
+        members = list(all_members) if isinstance(all_members, list) else []
+        if not members:
+            fallback_names = manager.node_names(chosen_group)
+            members = list(fallback_names) if isinstance(fallback_names, list) else []
+        if name != "AUTO" and name not in members:
             raise CommandFailure("unknown node")
-        manager.select_node(name)
+        if info.get("type") and info.get("type") != "Selector":
+            raise CommandFailure("this group selects a server automatically")
+        manager.select_node(name, chosen_group)
+    if chosen_group == main:
         _runtime(st)["selected"] = name
-    _settings(st)["last_node"] = name
-    profiles.set_last_node(st, name)
+        _settings(st)["last_node"] = name
+    if isinstance(profile, dict):
+        selected = profile.get("selected")
+        if not isinstance(selected, dict):
+            selected = {}
+        selected[chosen_group] = name
+        profile["selected"] = selected
+        if chosen_group == main:
+            profile["last_group"] = main
+            profile["last_node"] = name
     _meta(st)["exit_ip"] = ""
     _meta(st)["exit_ip_at"] = 0
     _clear(st)
@@ -758,11 +916,13 @@ def restore_selection():
 def test_all():
     if not manager.controller_up():
         raise CommandFailure("mihomo is not running")
+    st = _load()
+    main = _main_group(st, manager.groups())
     try:
-        delays = manager.test_all()
+        delays = manager.test_all(main)
     except Exception:
         delays = {}
-        names = manager.node_names()
+        names = manager.node_names(main)
         for name in names[:80]:
             try:
                 delays.update(manager.api().node_delay(name))
@@ -850,22 +1010,97 @@ def profile_list():
     }
 
 
+def profile_source(profile_id):
+    st = _load()
+    profile = profiles.find(st, profile_id)
+    if not profile:
+        raise CommandFailure("unknown profile")
+    source = profiles.source(st, profile)
+    if not source:
+        raise CommandFailure("profile cache is missing")
+    return {
+        "ok": True,
+        "profile": profiles.public(profile),
+        "source": source,
+    }
+
+
+def _fetch_subscription(st, profile):
+    use_proxy = bool(profile.get("use_proxy"))
+    port = _port(st) if use_proxy and manager.controller_up() else None
+    return subscription.fetch(
+        profile.get("url") or "",
+        etag=str(profile.get("etag") or ""),
+        last_modified=str(profile.get("last_modified") or ""),
+        via_proxy=port,
+    )
+
+
 @mutating
-def profile_add_subscription(url):
+def profile_add_subscription(
+    url,
+    use_proxy=False,
+    name="",
+    auto_update=True,
+    interval_hours=None,
+    activate=True,
+):
     url = str(url or "").strip()
     if not url:
         raise CommandFailure("empty subscription url")
-    body, headers, _final_url = subscription.fetch(url)
+    st = _load()
+    port = _port(st) if use_proxy and manager.controller_up() else None
+    body, headers, _final_url = subscription.fetch(url, via_proxy=port)
+    if body is None:
+        raise CommandFailure("subscription returned no content")
     meta = subscription.metadata(headers, body)
     if meta["format"] != "clash":
         raise CommandFailure("unsupported subscription format: %s" % meta["format"])
-    st = _load()
     before_state = copy.deepcopy(st)
     before_config = _snapshot_config()
     cache_before = _cache_snapshot(profiles.id_for_url(url))
     try:
         profile = profiles.upsert_subscription(st, url, body, headers, meta)
+        profile["use_proxy"] = bool(use_proxy)
+        profile["auto_update"] = bool(auto_update)
+        if str(name or "").strip():
+            profiles.rename(st, profile["id"], name)
+        if interval_hours is not None:
+            profiles.set_options(st, profile["id"], {"interval_hours": interval_hours})
         _import_subscription_routing(st, headers, body, profile)
+        should_activate = bool(activate)
+        if should_activate:
+            previous_state, previous_config = _activate(st, profile)
+            _clear(st)
+            if manager.controller_up():
+                _commit_and_reload(st, previous_state, previous_config)
+            else:
+                state.save(st)
+        else:
+            _clear(st)
+            state.save(st)
+    except Exception:
+        state.save(before_state)
+        _restore_config(before_config)
+        _restore_cache(profiles.id_for_url(url), cache_before)
+        raise
+    result = _status(st)
+    result["summary"] = {
+        "added": profile["id"],
+        "activated": bool(st.get("active_profile") == profile["id"]),
+    }
+    return result
+
+
+@mutating
+def profile_add_yaml(body, name=""):
+    st = _load()
+    before_state = copy.deepcopy(st)
+    before_config = _snapshot_config()
+    before_profiles = copy.deepcopy(st.get("profiles") or [])
+    cache_before = _cache_snapshot(profiles.id_for_yaml(str(body or "")))
+    try:
+        profile = profiles.add_yaml(st, body, name=name)
         previous_state, previous_config = _activate(st, profile)
         _clear(st)
         if manager.controller_up():
@@ -873,9 +1108,82 @@ def profile_add_subscription(url):
         else:
             state.save(st)
     except Exception:
+        st["profiles"] = before_profiles
         state.save(before_state)
         _restore_config(before_config)
-        _restore_cache(profiles.id_for_url(url), cache_before)
+        _restore_cache(profiles.id_for_yaml(str(body or "")), cache_before)
+        raise
+    result = _status(st)
+    result["summary"] = {
+        "added": profile["id"],
+        "activated": bool(st.get("active_profile") == profile["id"]),
+    }
+    return result
+
+
+@mutating
+def profile_set_source(profile_id, body):
+    st = _load()
+    profile = profiles.find(st, profile_id)
+    if not profile:
+        raise CommandFailure("unknown profile")
+    if profile.get("kind") != "local":
+        raise CommandFailure("only local profiles can be edited")
+    before_state = copy.deepcopy(st)
+    before_config = _snapshot_config()
+    cache_before = _cache_snapshot(profile_id)
+    try:
+        updated = profiles.set_source(st, profile_id, body)
+        if st.get("active_profile") == profile_id:
+            previous_state, previous_config = _activate(st, updated)
+            _clear(st)
+            if manager.controller_up():
+                _commit_and_reload(st, previous_state, previous_config)
+            else:
+                state.save(st)
+        else:
+            _clear(st)
+            state.save(st)
+    except Exception:
+        state.save(before_state)
+        _restore_config(before_config)
+        _restore_cache(profile_id, cache_before)
+        raise
+    return _status(st)
+
+
+@mutating
+def profile_rename(profile_id, name):
+    st = _load()
+    before = copy.deepcopy(st)
+    try:
+        profiles.rename(st, profile_id, name)
+        state.save(st)
+    except Exception:
+        state.save(before)
+        raise
+    return _status(st)
+
+
+@mutating
+def profile_set_options(profile_id, options):
+    st = _load()
+    before_state = copy.deepcopy(st)
+    before_config = _snapshot_config()
+    try:
+        updated = profiles.set_options(st, profile_id, options)
+        if st.get("active_profile") == profile_id and "config_mode" in (options or {}):
+            previous_state, previous_config = _activate(st, updated)
+            _clear(st)
+            if manager.controller_up():
+                _commit_and_reload(st, previous_state, previous_config)
+            else:
+                state.save(st)
+        else:
+            state.save(st)
+    except Exception:
+        state.save(before_state)
+        _restore_config(before_config)
         raise
     return _status(st)
 
@@ -951,7 +1259,14 @@ def profile_refresh(profile_id=None):
         raise CommandFailure("unknown profile")
     if profile.get("kind") != "subscription":
         raise CommandFailure("only subscriptions can be refreshed")
-    body, headers, _final_url = subscription.fetch(profile["url"])
+    body, headers, _final_url = _fetch_subscription(st, profile)
+    if body is None:
+        profile["last_checked"] = int(time.time())
+        state.save(st)
+        result = _status(st)
+        result["refreshed"] = profile["id"]
+        result["not_modified"] = True
+        return result
     meta = subscription.metadata(headers, body)
     if meta["format"] != "clash":
         raise CommandFailure("unsupported subscription format: %s" % meta["format"])
@@ -1000,7 +1315,10 @@ def profile_refresh_all():
     routing_changed = False
     for profile in subs:
         try:
-            body, headers, _final_url = subscription.fetch(profile["url"])
+            body, headers, _final_url = _fetch_subscription(st, profile)
+            if body is None:
+                profile["last_checked"] = int(time.time())
+                continue
             meta = subscription.metadata(headers, body)
             if meta["format"] != "clash":
                 raise CommandFailure("unsupported subscription format: %s" % meta["format"])
@@ -1029,6 +1347,68 @@ def profile_refresh_all():
             failed.append({"id": active_id, "error": str(exc)})
     result = _status(st)
     result["summary"] = {"updated": updated, "failed": failed}
+    return result
+
+
+@mutating
+def profile_refresh_due():
+    st = _load()
+    now = int(time.time())
+    subs = [
+        profile
+        for profile in st.get("profiles", [])
+        if profile.get("kind") == "subscription"
+        and profile.get("auto_update")
+        and str(profile.get("url") or "")
+        and int(profile.get("interval_hours") or 0) > 0
+    ]
+    due = []
+    for profile in subs:
+        stamp = int(profile.get("last_checked") or 0)
+        if stamp <= 0 or now - stamp >= int(profile.get("interval_hours") or 6) * 3600:
+            due.append(profile)
+    if not due:
+        return _status(st)
+    before_state = copy.deepcopy(st)
+    before_config = _snapshot_config()
+    caches_before = {item["id"]: _cache_snapshot(item["id"]) for item in due}
+    updated = []
+    failed = []
+    routing_changed = False
+    for profile in due:
+        try:
+            body, headers, _final_url = _fetch_subscription(st, profile)
+            if body is None:
+                profile["last_checked"] = now
+                continue
+            meta = subscription.metadata(headers, body)
+            if meta["format"] != "clash":
+                raise CommandFailure("unsupported subscription format: %s" % meta["format"])
+        except Exception as exc:
+            failed.append({"id": profile["id"], "error": str(exc)})
+            continue
+        profiles.upsert_subscription(st, profile["url"], body, headers, meta)
+        outcome = _import_subscription_routing(st, headers, body, profile)
+        if routing.selected(st) in outcome["changed"]:
+            routing_changed = True
+        updated.append(profile["id"])
+    active_id = st.get("active_profile") or ""
+    state.save(st)
+    if ((bool(updated) and active_id in updated) or routing_changed) and manager.controller_up():
+        try:
+            _commit_source(_source(st), st)
+            manager.reload_config()
+            _reapply_runtime(st)
+            state.save(st)
+        except Exception as exc:
+            state.save(before_state)
+            _restore_config(before_config)
+            for profile_id, cached in caches_before.items():
+                _restore_cache(profile_id, cached)
+            st = copy.deepcopy(before_state)
+            failed.append({"id": active_id, "error": str(exc)})
+    result = _status(st)
+    result["summary"] = {"updated": updated, "failed": failed, "skipped": ""}
     return result
 
 
@@ -1336,6 +1716,9 @@ def settings_get():
 @mutating
 def settings_set(key, value):
     st = _load()
+    before_state = copy.deepcopy(st)
+    before_config = _snapshot_config()
+    config_key = key in ("tun_stack", "tun_mtu", "tun_strict_route", "use_provider_dns")
     if key == "port":
         try:
             port = int(value)
@@ -1371,8 +1754,34 @@ def settings_set(key, value):
         return set_capture(value)
     elif key == "mode":
         return set_mode(value)
+    elif key == "tun_stack":
+        stack = str(value or "").strip().lower()
+        if stack not in ("gvisor", "mixed", "system", "mips"):
+            raise CommandFailure("unknown tun stack")
+        _settings(st)["tun_stack"] = stack
+    elif key == "tun_mtu":
+        try:
+            mtu = int(value)
+        except (TypeError, ValueError):
+            raise CommandFailure("invalid tun mtu") from None
+        if mtu < 1280 or mtu > 9000:
+            raise CommandFailure("invalid tun mtu")
+        _settings(st)["tun_mtu"] = mtu
+    elif key == "tun_strict_route":
+        _settings(st)["tun_strict_route"] = str(value).lower() in ("1", "true", "yes", "on")
+    elif key == "use_provider_dns":
+        _settings(st)["use_provider_dns"] = str(value).lower() in ("1", "true", "yes", "on")
     else:
         raise CommandFailure("unknown setting")
+    if config_key and st.get("active_profile") and manager.controller_up():
+        try:
+            _commit_source(_source(st), st)
+            manager.reload_config()
+            _reapply_runtime(st)
+        except Exception:
+            state.save(before_state)
+            _restore_config(before_config)
+            raise
     state.save(st)
     return _status(st)
 

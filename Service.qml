@@ -24,6 +24,7 @@ Item {
   property var profile: null
   property var profiles: []
   property var routingState: ({})
+  property bool mainGroupSelectable: true
   property string exitIp: ""
   property var nodes: []
   property var settingsState: ({})
@@ -65,6 +66,7 @@ Item {
   readonly property bool hasProfiles: profiles.length > 0
   readonly property var routingProfiles: routingState && Array.isArray(routingState.profiles) ? routingState.profiles : []
   readonly property string routingId: routingState ? String(routingState.selected || "") : ""
+  readonly property string routingSource: routingState ? String(routingState.source || "managed") : "managed"
   readonly property string routingError: routingState ? String(routingState.error || "") : ""
   readonly property string profileId: profile ? String(profile.id || "") : ""
   readonly property string profileName: profile ? String(profile.name || profile.provider || "") : ""
@@ -208,6 +210,7 @@ Item {
     if (data.profile !== undefined) profile = data.profile && typeof data.profile === "object" ? data.profile : null
     if (Array.isArray(data.profiles)) profiles = data.profiles
     if (Array.isArray(data.nodes)) nodes = data.nodes
+    if (data.main_group_selectable !== undefined) mainGroupSelectable = data.main_group_selectable !== false
     if (data.routing && typeof data.routing === "object") routingState = data.routing
     if (data.settings && typeof data.settings === "object") settingsState = data.settings
     if (data.error !== undefined) lastError = String(data.error || "").slice(0, 400)
@@ -268,18 +271,13 @@ Item {
 
   Timer {
     id: subscriptionPoll
-    interval: 30 * 60 * 1000
+    // Runs even when the panel is closed; the helper checks the per-profile
+    // interval and returns immediately when nothing is due.
+    interval: 15 * 60 * 1000
     repeat: true
-    running: root.panelOpen && root.installed && !!root.subscription && !root.busy
+    running: root.installed && root.hasProfiles
     triggeredOnStart: true
-    onTriggered: root.maybeRefreshSubscription()
-  }
-
-  function maybeRefreshSubscription() {
-    if (!profile || profile.kind !== "subscription" || busy) return
-    var updated = intValue(profile.updated_at, 0)
-    var hours = Math.max(1, intValue(profile.interval_hours, 6))
-    if (updated > 0 && (Date.now() / 1000 - updated) >= hours * 3600) refreshProfile(profile.id)
+    onTriggered: root.refreshDue()
   }
 
   Timer {
@@ -342,7 +340,7 @@ Item {
   function startAction(args, inputText, name) {
     if (actionProcess.running) return false
     actionName = name || ""
-    if (name === "profile" || name === "routing" || name === "select") lastSummary = null
+    if (name === "profile" || name === "routing" || name === "select" || name === "refresh-due") lastSummary = null
     busy = true
     if (name === "test") testing = true
     if (name === "subscription" || name === "profile") subscribing = true
@@ -416,13 +414,13 @@ Item {
       try { payload = JSON.parse(String(actionOut.text || "")) } catch (error) { payload = null }
       var applied = false
       if (payload && typeof payload === "object") {
-        if (payload.summary && typeof payload.summary === "object") {
+        if (payload.summary && typeof payload.summary === "object" && root.actionName !== "refresh-due") {
           root.lastSummary = payload.summary
         }
         if (payload.ok === false) {
           // Another bar instance winning the shared helper lock is transient;
           // do not paint the widget red for it.
-          if (payload.code !== "busy") {
+          if (payload.code !== "busy" && root.actionName !== "refresh-due") {
             root.lastError = String(payload.error || root.t("vpn.actionFailed", "Action failed")).slice(0, 400)
           }
         } else if (root.actionName === "doctor") {
@@ -490,10 +488,58 @@ Item {
     return startAction(["test"], "", "test")
   }
 
-  function addSubscription(url) {
+  function addSubscription(url, options) {
     var value = String(url || "").trim()
     if (value === "" || busy || subscribing) return false
-    return startAction(["profile", "add-url", "--stdin"], value + "\n", "profile")
+    var opts = options && typeof options === "object" ? options : {}
+    var args = ["profile", "add-url", "--stdin"]
+    if (String(opts.name || "").trim() !== "") args.push("--name", String(opts.name).trim())
+    if (opts.useProxy === true) args.push("--use-proxy")
+    if (opts.autoUpdate === false) args.push("--no-auto-update")
+    if (opts.interval !== undefined && opts.interval !== null && String(opts.interval) !== "") {
+      args.push("--interval", String(opts.interval))
+    }
+    return startAction(args, value + "\n", "profile")
+  }
+
+  function addYaml(text, name) {
+    var value = String(text || "")
+    if (value.trim() === "" || busy || subscribing) return false
+    var args = ["profile", "add-yaml", "--stdin"]
+    if (String(name || "").trim() !== "") args.push("--name", String(name).trim())
+    return startAction(args, value + "\n", "profile")
+  }
+
+  function setProfileSource(id, text) {
+    var value = String(id || "")
+    var body = String(text || "")
+    if (value === "" || body.trim() === "" || busy) return false
+    return startAction(["profile", "set-source", value, "--stdin"], body + "\n", "profile")
+  }
+
+  function renameProfile(id, name) {
+    var value = String(id || "")
+    if (value === "" || String(name || "").trim() === "" || busy) return false
+    return startAction(["profile", "rename", value, String(name).trim()], "", "profile")
+  }
+
+  function setProfileOptions(id, options) {
+    var value = String(id || "")
+    if (value === "" || busy || !options || typeof options !== "object") return false
+    return startAction(
+      ["profile", "set-options", value, "--stdin"],
+      JSON.stringify(options) + "\n",
+      "profile"
+    )
+  }
+
+  function setConfigMode(id, mode) {
+    return setProfileOptions(id, { config_mode: String(mode || "") })
+  }
+
+  function refreshDue() {
+    if (busy || !installed || !hasProfiles) return false
+    return startAction(["profile", "refresh-due"], "", "refresh-due")
   }
 
   function addVless(text) {

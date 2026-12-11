@@ -13,7 +13,7 @@ CAPTURE_KEYS = ("socks", "system", "tun")
 DEFAULT_LAYERS = {"socks": True, "system": False, "tun": False}
 
 DEFAULT_STATE = {
-    "version": 3,
+    "version": 4,
     "subscription": None,
     "profiles": [],
     "active_profile": "",
@@ -25,6 +25,10 @@ DEFAULT_STATE = {
         "connect_on_login": False,
         "routing": "builtin:global",
         "last_node": "AUTO",
+        "tun_stack": "gvisor",
+        "tun_mtu": 1500,
+        "tun_strict_route": True,
+        "use_provider_dns": True,
     },
     "runtime": {
         "enabled": False,
@@ -117,6 +121,11 @@ def normalize_state(st):
     settings["connect_on_login"] = _bool(settings.get("connect_on_login"))
     settings["routing"] = _text(settings.get("routing"), "builtin:global", 80) or "builtin:global"
     settings["last_node"] = _node_text(settings.get("last_node"), "AUTO", 300)
+    stack = _text(settings.get("tun_stack"), "gvisor", 16).lower()
+    settings["tun_stack"] = stack if stack in ("gvisor", "mixed", "system", "mips") else "gvisor"
+    settings["tun_mtu"] = _int(settings.get("tun_mtu"), 1500, 1280, 9000)
+    settings["tun_strict_route"] = _bool(settings.get("tun_strict_route"), True)
+    settings["use_provider_dns"] = _bool(settings.get("use_provider_dns"), True)
     st["settings"] = settings
 
     runtime = _dict(st.get("runtime"))

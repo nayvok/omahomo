@@ -34,6 +34,13 @@ still serve a proxy configuration that routes traffic differently; only add
 providers you trust. Provider-supplied routing URLs are fetched and imported;
 they are data, not code, but they do change the routing policy.
 
+**Provider YAML mode** keeps the provider's proxy groups, rules and DNS but
+still forces Omahomo's control surface: localhost binding, `allow-lan: false`,
+zero public ports, a Unix-socket controller, no external UI, no listeners or
+tunnels, and TUN disabled in the base config. `proxy-providers` are rejected in
+native mode in this release because they can write remote files; use managed
+mode or a profile with inline `proxies`.
+
 ## Supported versions
 
 Security fixes target the latest release tag. The marketplace listing records

@@ -1,9 +1,9 @@
 # Omahomo
 
-A VPN control panel for the Omarchy bar. Keep Clash/Mihomo subscriptions and
-standalone VLESS servers in one panel, switch servers without restarting the
-core, and choose how traffic is captured — SOCKS5, the desktop proxy, TUN, or
-any combination.
+A VPN control panel for the Omarchy bar. Keep Clash/Mihomo subscriptions,
+local YAML profiles and standalone VLESS servers in one panel, switch servers
+without restarting the core, and choose how traffic is captured — SOCKS5, the
+desktop proxy, TUN, or any combination.
 
 ![The Omahomo panel connected to a VPN, showing the exit IP, capture modes and selected server](preview.png)
 
@@ -60,8 +60,8 @@ Then click the shield in the bar. If you do not see it, see
 
 ## First connect
 
-1. **Add a profile.** Open Settings → Add profile and paste either a
-   Clash/Mihomo subscription URL or one `vless://` link per line.
+1. **Add a profile.** Open Settings → Add profile and paste a Clash/Mihomo
+   subscription URL, a YAML profile, or one `vless://` link per line.
 2. **Connect** with the switch in the panel header. The first connect starts
    the core; if `omarchy-vpn.service` exists it is used, otherwise a per-user
    mihomo process starts.
@@ -96,6 +96,18 @@ proxy, or SOCKS5 + TUN.
 base64 payloads are rejected with a clear message. Each subscription remembers
 its own last server, update interval and traffic/expiry metadata.
 
+A subscription is **managed** by default: Omahomo uses its servers, but builds
+its own `PROXY`/`AUTO` groups and route rules. Existing profiles keep this
+behaviour after the upgrade. Open the profile's details and
+enable **Use the subscription's own rules** to keep the provider's proxy
+groups, rules, rule-providers and DNS instead. Omahomo still overrides ports,
+TUN, the controller and other security-sensitive keys.
+
+**Local YAML** can be added from the YAML tab in Settings. A full profile
+(`proxies` + groups/rules/DNS) starts in provider mode; a file with only
+`proxies:` starts managed. Local profiles can be edited later; subscription
+YAML is read-only because a refresh replaces it.
+
 **My servers** collects standalone `vless://` links. mihomo can speak VLESS as
 an outbound protocol but does not import share links itself, so Omahomo parses
 each link into the equivalent mihomo YAML. Reality, TLS, WS, gRPC and H2
@@ -113,13 +125,18 @@ left. “Refresh all” updates every subscription and reports partial failures.
 
 ## Routing
 
-The generated config has two built-in policies:
+By default Omahomo keeps the simple, predictable setup. There are two
+built-in policies: **Through VPN** (everything through the selected server,
+private ranges stay local) and **Direct** (everything direct, private ranges
+stay local), plus imported routing profiles.
 
-- **Through VPN** — every connection goes through the selected server; private
-  ranges stay local.
-- **Direct** — every connection goes direct; private ranges stay local.
+Enable **Use the subscription's own rules** in a profile's details to use the
+provider's proxy groups and rules instead. This is the right choice when the
+provider ships region groups, streaming groups or its own rule set. The panel
+still forces `allow-lan: false`, a localhost controller, TUN ownership and safe
+ports.
 
-Imported routing profiles are listed underneath. Add one from Settings →
+Imported routing profiles apply only in Omahomo mode. Add one from Settings →
 Routing with a URL, a Happ/INCY deeplink, base64, or the JSON itself. GitHub
 blob links are converted to raw URLs. A subscription can ship its own routing
 profile through the usual `routing`, `autorouting` or
@@ -128,8 +145,14 @@ and update timestamp, and selects it when the current choice is still the
 neutral default. A route delivered again by the same subscription is updated
 in place; removing a subscription removes the routes that came with it.
 
-Adding a routing profile does not switch the active policy. Click its row to
-use it. Profiles with an update URL can be refreshed from the list.
+## Settings
+
+The settings page stays a single scrolling column, with the everyday controls
+first and an **Advanced** section collapsed at the bottom. Advanced holds the
+TUN stack and MTU; changing them restarts the core and briefly drops the
+connection. Subscription auto-update, per-profile interval, the provider page
+and the YAML viewer live in the profile's details. Provider routing is a single
+switch there, not a separate settings section.
 
 ## At system login
 
@@ -182,9 +205,10 @@ happens only for features you use:
 - **Subscriptions and routing links** — the URL you paste, with TLS
   verification, a 30-second total deadline, an 8 MiB body cap and a 512 KiB
   routing-profile cap. Plain HTTP is accepted for compatibility. Downloaded
-  bodies are parsed, never executed. Subscriptions refresh in the background
-  only while the panel is open and the profile is older than its
-  `profile-update-interval`.
+  bodies are parsed, never executed. The bar checks for due subscriptions every
+  15 minutes even while the panel is closed; each profile keeps its own
+  interval. ETag/Last-Modified are sent when the provider supplies them, and a
+  `304` leaves the cached profile untouched.
 - **Exit IP** — `https://ipinfo.io/ip`, requested through the tunnel while the
   panel is open and connected.
 - **Latency tests** — `https://www.gstatic.com/generate_204` from mihomo.
@@ -201,8 +225,8 @@ State, profiles, generated configs and the controller socket stay local:
 ## Files and permissions
 
 - `~/.config/omarchy-vpn/state.json` — profiles, settings and runtime state.
-  Schema version 3; upgrades from version 1 create `state.json.v1.bak` /
-  `state.json.v2.bak`.
+  Schema version 4; upgrades create `state.json.v1.bak`, `.v2.bak` or
+  `.v3.bak` as needed.
 - `~/.cache/omarchy-vpn/profiles/<profile>.yaml` — one YAML source per
   profile.
 - `~/.config/omarchy-vpn/mihomo/config.yaml` — generated mihomo config,
