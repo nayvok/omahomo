@@ -2872,7 +2872,7 @@ Panel {
                 bordered: true
                 selected: root.routingOptionSelected(root.routingDetailId)
                 enabled: !!root.vpn && !root.vpn.busy && !root.routingOptionSelected(root.routingDetailId)
-                  && !root.routingDetailLoading()
+                  && !root.routingDetailLoading() && root.routingDetailError() === ""
                 onClicked: root.useRoutingDetail()
               }
 
@@ -2893,6 +2893,7 @@ Panel {
 
             Button {
               visible: !root.routingDetailBuiltin() && !root.routingDetailLoading()
+                && root.routingDetailError() === ""
               width: parent.width
               text: root.t("vpn.routingDelete", "Delete profile")
               iconText: "󰆴"
@@ -3002,7 +3003,8 @@ Panel {
             }
 
             Text {
-              visible: !root.routingDetailLoading() && root.routingDetailRuleTotal() === 0
+              visible: !root.routingDetailLoading() && root.routingDetailError() === ""
+                && root.routingDetailRuleTotal() === 0
               width: parent.width
               textFormat: Text.PlainText
               text: root.t("vpn.routingNoRules", "No rules in this profile.")
