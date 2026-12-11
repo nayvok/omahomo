@@ -1,4 +1,10 @@
 __pycache__/
 *.py[cod]
+.pytest_cache/
+.coverage
+.venv/
+node_modules/
 .dsh/
 *.swp
+*.log
+.DS_Store

@@ -3,6 +3,9 @@ contact_links:
   - name: Security report
     url: https://github.com/nayvok/omahomo/security/advisories/new
     about: Report an exploitable vulnerability privately.
+  - name: Support and contributing
+    url: https://github.com/nayvok/omahomo/blob/main/SUPPORT.md
+    about: Where to ask for help, report a bug or contribute a fix.
   - name: Omarchy manual
     url: https://omarchy.org/manual/shell-plugins/
     about: Plugin installation and shell behavior.

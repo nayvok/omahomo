@@ -54,3 +54,12 @@ body:
         - TUN
         - More than one
         - Not connected
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Pre-flight checks
+      options:
+        - label: I read the README troubleshooting section.
+          required: true
+        - label: I removed subscription URLs, share links and personal data from this report.
+          required: true

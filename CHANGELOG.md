@@ -1,5 +1,20 @@
 # Changelog
 
+All notable changes to Omahomo are documented here. The format is based on
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## Unreleased
+
+- Contributor documentation: `AGENTS.md`, a Contributor Covenant code of
+  conduct, a support guide, a pull request template, a documentation issue
+  form, issue-template links and repository ownership.
+- Repository defaults: EditorConfig, Git line-ending rules, Dependabot for
+  GitHub Actions, and CI checks for shell syntax, JSON validity, duplicate
+  workflow runs and job timeouts.
+- README's contributor section now points to `CONTRIBUTING.md` instead of
+  duplicating machine-specific paths.
+
 ## 1.7.0
 
 - Routing details show the rule-data source: MetaCubeX, RoscomVPN or a mix,

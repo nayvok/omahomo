@@ -21,3 +21,10 @@ body:
     attributes:
       label: Provider or protocol (optional)
       placeholder: "Happ/INCY, XHTTP, TUIC, ..."
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Pre-flight check
+      options:
+        - label: I searched existing issues and this is not a duplicate.
+          required: true

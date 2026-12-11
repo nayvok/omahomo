@@ -287,36 +287,16 @@ rm -rf ~/.config/omarchy-vpn ~/.cache/omarchy-vpn ~/.local/state/omarchy-vpn
 The user files contain subscriptions, links and profiles. mihomo itself is not
 removed.
 
-## Development
+## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the working-copy setup, checks and
-code notes. In short: install the repository as a symlink, restart the shell
-after QML edits, and run the test suite plus `omarchy plugin validate .` before
-a pull request.
-
-```bash
-omarchy plugin remove nayvok.vpn --yes   # only when migrating from the old id
-ln -s ~/Projects/omahomo ~/.config/omarchy/plugins/io.github.nayvok.omahomo
-omarchy plugin enable io.github.nayvok.omahomo --after omarchy.audio
-```
-
-Quickshell's inotify watcher does not follow symlinks, so restart the shell
-after edits:
-
-```bash
-omarchy restart shell
-```
-
-Checks:
-
-```bash
-omarchy plugin validate ~/Projects/omahomo
-/usr/lib/qt6/bin/qmllint -I /usr/share/omarchy/shell BarWidget.qml Service.qml
-# qmllint cannot load the shell's singleton modules, so import warnings are
-# expected; syntax errors and missing local types are not.
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
-node tests/model.test.js
-```
+Bug reports, feature requests, documentation fixes and pull requests are
+welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the working-copy setup,
+checks, code notes and release process, and
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community expectations. For setup
+help and the right place to ask, see [SUPPORT.md](SUPPORT.md). Security
+issues go through
+[GitHub Security Advisories](https://github.com/nayvok/omahomo/security/advisories/new),
+not a public issue.
 
 The helper is stdlib-only Python. `bin/omahomo --help` lists the commands;
 `bin/omarchy-vpnctl` is a compatibility shim for older scripts and unit files.
