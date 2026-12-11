@@ -188,7 +188,7 @@ The main page is keyboard-friendly.
 | `r` / `t` | Refresh status / test every server |
 | `c` / `d` | Copy the exit IP / disconnect |
 | `s` / `a` | Settings / add profile |
-| `PageUp` / `PageDown` | Scroll the settings page |
+| `PageUp` / `PageDown` | Scroll the current page |
 | `Esc` | Close the list, leave settings, or close the panel |
 
 Right-click the bar icon connects or disconnects; middle-click tests latency.
@@ -209,9 +209,8 @@ Omahomo has no telemetry. Network access happens only for features you use:
 
 - **Subscriptions and routing links** — the URL you paste, with TLS
   verification, a 30-second deadline per attempt (two attempts), an 8 MiB body
-  cap and a 512 KiB
-  routing-profile cap. Plain HTTP is accepted for compatibility. Bodies are
-  parsed, never executed.
+  cap and a 512 KiB routing-profile cap. Plain HTTP is accepted for
+  compatibility. Bodies are parsed, never executed.
 - **Exit IP** — `https://ipinfo.io/ip` through the tunnel while the panel is
   open and connected.
 - **Latency** — `https://www.gstatic.com/generate_204` from mihomo.
