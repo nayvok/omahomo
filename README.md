@@ -179,9 +179,10 @@ connection that was already on. A file lock makes concurrent bar instances
 harmless, an already connected core is left alone, and the last server is
 restored even if the core came up on `AUTO`.
 
-Server latency is cached across core restarts. When the panel opens, Omahomo
-measures the visible server once and updates that row, rather than testing all
-servers after every login.
+Server latency is never carried over from an earlier session. When the panel
+opens, Omahomo measures the visible server once and updates that row, so a
+reboot briefly shows an em dash instead of a stale number and then the current
+latency. Testing all servers is still a manual action.
 
 ## Keyboard and IPC
 

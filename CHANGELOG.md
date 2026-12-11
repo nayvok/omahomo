@@ -11,9 +11,9 @@ All notable changes to Omahomo are documented here. The format is based on
   system service may still start mihomo for TUN capabilities, but it stays
   idle; a service restart inside the same boot still restores a connection
   that was already on.
-- Server latency is cached across core restarts, and the visible server is
-  measured once when the panel opens. A reboot no longer leaves the selected
-  server with an empty ping until a manual test.
+- Server latency is measured for the visible server whenever the panel opens,
+  and old values are not reused as if they were current. A reboot no longer
+  leaves the selected server with an empty ping until a manual test.
 - Auto-updating subscriptions are fetched once after a reboot, even when their
   normal interval has not elapsed, and then continue on their configured
   interval.

@@ -78,10 +78,6 @@ def source_file() -> Path:
     return cache_root() / "subscription.yaml"
 
 
-def delays_file() -> Path:
-    return cache_root() / "delays.json"
-
-
 def ensure_dirs() -> None:
     for path in (config_root(), runtime_dir(), state_root(), cache_root(), profiles_dir()):
         path.mkdir(parents=True, exist_ok=True)

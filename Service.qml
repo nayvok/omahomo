@@ -645,7 +645,14 @@ Item {
     return true
   }
 
-  onPanelOpenChanged: if (panelOpen) latencyProbeTimer.restart()
+  onPanelOpenChanged: {
+    if (!panelOpen) return
+    // Measure again on every open: a number from an earlier session is not a
+    // current latency, so it should never be shown as one. If a probe is
+    // already in flight, that request is current enough.
+    if (!latencyProbeRunning) latencyProbeKey = ""
+    latencyProbeTimer.restart()
+  }
   onBusyChanged: if (!busy) { startupRefreshTimer.restart(); latencyProbeTimer.restart() }
   onConnectedChanged: {
     if (connected && panelOpen) latencyProbeTimer.restart()

@@ -196,8 +196,8 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class DelayCacheTests(IsolatedCase):
-    def _profile(self, sha="a" * 64):
+class LatencyProbeTests(IsolatedCase):
+    def _profile(self):
         return {
             "id": "sub-test",
             "kind": "subscription",
@@ -208,47 +208,15 @@ class DelayCacheTests(IsolatedCase):
             "interval_hours": 3,
             "node_count": 2,
             "updated_at": 1700000000,
-            "sha256": sha,
+            "sha256": "a" * 64,
             "last_node": "AUTO",
         }
 
-    def _state(self, sha="a" * 64):
-        profile = self._profile(sha)
+    def _state(self):
+        profile = self._profile()
         return modern_state(enabled=True, profiles_list=[profile], active=profile["id"])
 
-    def test_cached_delays_survive_a_core_restart(self):
-        env = FakeEnvironment(mixed_port=7890)
-        self.patch_environment(env)
-        self.write_state(self._state())
-        env.manager.test_all.return_value = {"Alpha": 12, "Beta": 0, "Broken": "x"}
-
-        commands.test_all()
-
-        cached = paths.delays_file().read_text()
-        self.assertIn('"Alpha": 12', cached)
-        self.assertNotIn("Beta", cached)
-        env.manager.node_delays.return_value = {}
-        result = commands.status()
-        rows = {row["name"]: row["delay"] for row in result["nodes"]}
-        self.assertEqual(rows["Alpha"], 12)
-        self.assertEqual(rows["Beta"], 0)
-
-    def test_cache_is_ignored_when_the_subscription_changes(self):
-        env = FakeEnvironment(mixed_port=7890)
-        self.patch_environment(env)
-        self.write_state(self._state())
-        env.manager.test_all.return_value = {"Alpha": 12}
-        commands.test_all()
-
-        changed = self._state(sha="b" * 64)
-        changed["runtime"]["boot_id"] = state.boot_id()
-        self.write_state(changed)
-        env.manager.node_delays.return_value = {}
-        result = commands.status()
-        rows = {row["name"]: row["delay"] for row in result["nodes"]}
-        self.assertEqual(rows["Alpha"], 0)
-
-    def test_probe_measures_the_visible_node_and_persists_it(self):
+    def test_probe_measures_the_visible_node(self):
         env = FakeEnvironment(mixed_port=7890)
         self.patch_environment(env)
         self.write_state(self._state())
@@ -259,7 +227,8 @@ class DelayCacheTests(IsolatedCase):
 
         env.api.node_delay.assert_called_once_with("Alpha")
         self.assertEqual(result["probed"], "Alpha")
-        self.assertIn('"Alpha": 44', paths.delays_file().read_text())
+        rows = {row["name"]: row["delay"] for row in result["nodes"]}
+        self.assertEqual(rows["Alpha"], 44)
 
 
 class SessionRestoreTests(IsolatedCase):

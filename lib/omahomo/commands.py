@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from functools import wraps
 
 from . import config, manager, nodes, paths, profiles, routing, state, subscription, sysproxy
-from .util import atomic_write, load_json, read_text, run, save_json, tail
+from .util import atomic_write, read_text, run, tail
 
 VALID_MODES = ("socks", "system", "tun")
 CAPTURE_KEYS = state.CAPTURE_KEYS
@@ -637,71 +637,6 @@ def _commit_and_reload(st, previous_state, previous_config):
         raise
 
 
-DELAY_CACHE_VERSION = 1
-MAX_DELAY_ENTRIES = 500
-MAX_DELAY_MS = 600000
-
-
-def _clean_delays(value):
-    result = {}
-    if not isinstance(value, dict):
-        return result
-    for name, raw in list(value.items())[:MAX_DELAY_ENTRIES]:
-        if not isinstance(name, str) or not name or len(name) > 300:
-            continue
-        try:
-            delay = int(raw)
-        except (TypeError, ValueError, OverflowError):
-            continue
-        if 0 < delay <= MAX_DELAY_MS:
-            result[name] = delay
-    return result
-
-
-def _delay_cache(st):
-    """Return last measured delays for the active profile, if still valid.
-
-    mihomo keeps node latency in memory only, so a core restart would otherwise
-    replace every number in the panel with an em dash until the user manually
-    runs a test.
-    """
-    raw = load_json(paths.delays_file(), {})
-    if not isinstance(raw, dict):
-        return {}
-    try:
-        version = int(raw.get("version") or 0)
-    except (TypeError, ValueError, OverflowError):
-        return {}
-    if version != DELAY_CACHE_VERSION:
-        return {}
-    profile = profiles.active(st)
-    if not profile:
-        return {}
-    if str(raw.get("profile") or "") != str(profile.get("id") or ""):
-        return {}
-    if str(raw.get("sha256") or "") != str(profile.get("sha256") or ""):
-        return {}
-    return _clean_delays(raw.get("delays"))
-
-
-def _save_delay_cache(st, delays):
-    profile = profiles.active(st)
-    clean = _clean_delays(delays)
-    if not profile or not clean:
-        return
-    save_json(
-        paths.delays_file(),
-        {
-            "version": DELAY_CACHE_VERSION,
-            "profile": str(profile.get("id") or ""),
-            "sha256": str(profile.get("sha256") or ""),
-            "updated_at": int(time.time()),
-            "delays": clean,
-        },
-        0o600,
-    )
-
-
 def _status(st=None):
     st = st or _load()
     settings = _settings(st)
@@ -712,7 +647,7 @@ def _status(st=None):
     active_public = profiles.public(active_profile)
     api_up = manager.controller_up()
     configs = {}
-    delays = _delay_cache(st)
+    delays = {}
     names = []
     groups = []
     main_group = "PROXY"
@@ -724,7 +659,7 @@ def _status(st=None):
     if api_up:
         try:
             configs = manager.api().configs()
-            delays.update(_clean_delays(manager.node_delays()))
+            delays = manager.node_delays()
             groups = manager.groups()
             if not isinstance(groups, list):
                 groups = []
@@ -1038,7 +973,6 @@ def test_all():
                 continue
             if delay > 0:
                 delays[name] = delay
-    _save_delay_cache(st, delays)
     result = _status(st)
     result["delays"] = {k: int(v) for k, v in delays.items() if str(v).isdigit()}
     return result
@@ -1070,12 +1004,6 @@ def probe():
             manager.api().node_delay(target)
         except Exception:
             pass
-    delays = _delay_cache(st)
-    try:
-        delays.update(_clean_delays(manager.node_delays()))
-    except Exception:
-        pass
-    _save_delay_cache(st, delays)
     result = _status(st)
     result["probed"] = target
     return result
