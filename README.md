@@ -5,7 +5,7 @@ standalone VLESS servers in one panel, switch servers without restarting the
 core, and choose how traffic is captured — SOCKS5, the desktop proxy, TUN, or
 any combination.
 
-![Omahomo connected in the Omarchy bar, with the panel and settings](preview.png)
+![The Omahomo panel connected to a VPN, showing the exit IP, capture modes and selected server](preview.png)
 
 The plugin adds a **VPN** shield to the right side of the bar. Plugin id:
 `io.github.nayvok.omahomo`. Built for **Omarchy 4.5 / 4.6+** and
