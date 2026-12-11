@@ -1,6 +1,7 @@
 # Omahomo — VPN for the Omarchy bar
 
 [![tests](https://github.com/nayvok/omahomo/actions/workflows/tests.yml/badge.svg)](https://github.com/nayvok/omahomo/actions/workflows/tests.yml)
+[![release](https://img.shields.io/github/v/release/nayvok/omahomo)](https://github.com/nayvok/omahomo/releases)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Omarchy 4.5+](https://img.shields.io/badge/Omarchy-4.5%2B-6f42c1)](https://omarchy.org)
 
