@@ -70,6 +70,7 @@
   "vpn.systemProxyFailed": "Не удалось включить системный прокси",
   "vpn.subscriptionFailed": "Не удалось скачать подписку",
   "vpn.subscriptionFormatFailed": "Неподдерживаемый формат подписки",
+  "vpn.subscriptionLinksFailed": "В подписке нет серверов, которые можно добавить",
   "vpn.captureLocked": "Сначала выключи системный прокси — он работает через SOCKS5",
   "vpn.captureLast": "Нужен хотя бы один режим",
   "vpn.captureHintSocksTun": "SOCKS5/HTTP для приложений, TUN для остального",

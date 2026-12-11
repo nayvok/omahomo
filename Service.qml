@@ -135,6 +135,7 @@ Item {
     if (value.indexOf("system proxy could not be enabled") !== -1) return t("vpn.systemProxyFailed", "System proxy could not be enabled")
     if (value.indexOf("subscription fetch failed") !== -1 || value.indexOf("subscription returned HTTP") !== -1 || value.indexOf("subscription is larger") !== -1 || value.indexOf("subscription returned no content") !== -1 || value.indexOf("subscription proxy port") !== -1 || value.indexOf("redirected to an unsupported") !== -1) return t("vpn.subscriptionFailed", "Subscription download failed")
     if (value.indexOf("unsupported subscription format") !== -1) return t("vpn.subscriptionFormatFailed", "Unsupported subscription format")
+    if (value.indexOf("subscription links") !== -1) return t("vpn.subscriptionLinksFailed", "The subscription has no servers this app can add")
     if (value.indexOf("subscription has too many servers") !== -1 || value.indexOf("profile has too many servers") !== -1) return t("vpn.subscriptionTooMany", "The subscription has too many servers")
     if (value.indexOf("profile server name is too long") !== -1 || value.indexOf("profile server name contains control") !== -1 || value.indexOf("duplicate server names") !== -1 || value.indexOf("reserved server name") !== -1 || value.indexOf("empty server name") !== -1) return t("vpn.subscriptionInvalid", "The subscription contains invalid server names")
     if (value.indexOf("unknown routing profile") !== -1) return t("vpn.routingUnknown", "Routing profile not found")

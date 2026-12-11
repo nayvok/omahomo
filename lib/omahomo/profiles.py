@@ -542,6 +542,8 @@ def set_options(st, profile_id, options):
         if mode not in ("managed", "native"):
             raise ProfileError("unknown config mode")
         if mode == "native":
+            if profile.get("format") == "links":
+                raise ProfileError("native mode is unavailable for link subscriptions")
             text = source(st, profile)
             if config.has_proxy_providers(text):
                 raise ProfileError("native mode is unavailable for proxy-providers")
@@ -591,6 +593,7 @@ def upsert_subscription(st, url, body, headers, meta):
         "name": provider,
         "provider": provider,
         "format": meta.get("format") or "clash",
+        "fetch_mode": meta.get("fetch_mode") or meta.get("format") or "clash",
         "userinfo": meta.get("userinfo") or {},
         "node_count": meta.get("node_count") or 0,
         "updated_at": meta.get("fetched_at") or int(time.time()),

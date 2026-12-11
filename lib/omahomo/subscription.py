@@ -10,7 +10,9 @@ from .config import detect_format, proxy_names, validate_proxy_names
 from .util import decode_b64_text, now_ts, parse_userinfo
 
 MAX_BODY = 8 * 1024 * 1024
-USER_AGENT = "mihomo/1.19.34"
+MIHOMO_USER_AGENT = "mihomo/1.19.34"
+LINK_USER_AGENT = "v2rayN/6.31"
+USER_AGENT = MIHOMO_USER_AGENT
 
 
 class SubscriptionError(RuntimeError):
@@ -33,6 +35,7 @@ def fetch(
     etag="",
     last_modified="",
     via_proxy=None,
+    user_agent=None,
 ):
     last = None
     for attempt in range(attempts):
@@ -43,6 +46,7 @@ def fetch(
                 etag=etag,
                 last_modified=last_modified,
                 via_proxy=via_proxy,
+                user_agent=user_agent,
             )
         except SubscriptionError as exc:
             last = exc
@@ -63,11 +67,11 @@ def _proxy_port(value):
     return port
 
 
-def _fetch_once(url, timeout=30, etag="", last_modified="", via_proxy=None):
+def _fetch_once(url, timeout=30, etag="", last_modified="", via_proxy=None, user_agent=None):
     _validate_url(url)
     deadline = time.monotonic() + max(1.0, float(timeout))
     headers = {
-        "User-Agent": USER_AGENT,
+        "User-Agent": str(user_agent or USER_AGENT)[:128],
         "Accept": "*/*",
         "Accept-Encoding": "identity",
     }

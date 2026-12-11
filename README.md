@@ -19,9 +19,10 @@ own: mihomo is the core, and the helper only tells it what to do.
 
 - **Profiles, not loose links.** Keep several subscriptions and one “My
   servers” profile for manual server links. Exactly one profile is active.
-- **Any link your provider gives you.** Subscriptions stay Clash/Mihomo YAML;
-  the manual profile accepts VLESS, VMess, Trojan, Shadowsocks, Hysteria2 and
-  TUIC share links.
+- **Any link your provider gives you.** Subscriptions use the provider's full
+  Xray link list when it is available and fall back to Clash/Mihomo YAML; the
+  manual profile accepts VLESS, VMess, Trojan, Shadowsocks, Hysteria2 and TUIC
+  share links.
 - **Three capture layers, independently.** SOCKS5, the desktop system proxy
   and a transparent TUN interface can be combined or turned off one by one.
 - **Server switching without a restart.** Search, test latency, and pick a
@@ -98,11 +99,15 @@ proxy, or SOCKS5 + TUN.
 
 ## Profiles
 
-**Subscriptions** must return a Clash/Mihomo YAML profile. Link lists and
-base64 payloads are rejected with a clear message. Each subscription remembers
-its own last server, update interval and traffic/expiry metadata. The interval
-comes from the provider's `profile-update-interval` header when it is valid;
-otherwise Omahomo uses 6 hours.
+**Subscriptions** may return a Clash/Mihomo YAML profile or an Xray link list,
+plain or base64. Omahomo asks for the link list first because some providers
+only include transports such as XHTTP there, and falls back to the mihomo YAML
+when the list cannot be parsed. Both become the same local mihomo source, so
+the rest of the app does not care which one the provider chose. Each
+subscription remembers its own last server, update interval and
+traffic/expiry metadata. The interval comes from the provider's
+`profile-update-interval` header when it is valid; otherwise Omahomo uses 6
+hours.
 
 A subscription is **managed** by default: Omahomo uses its servers, but builds
 its own `PROXY`/`AUTO` groups and route rules. The provider's YAML may contain
@@ -122,7 +127,8 @@ details page shows traffic and expiry instead of a read-only copy.
 **My servers** collects standalone share links. mihomo can speak these
 protocols but does not import share links itself, so Omahomo parses each link
 into the equivalent mihomo YAML. Supported: VLESS (Reality, TLS, WS, gRPC, H2,
-`xtls-rprx-vision`), VMess (WS/gRPC/H2/TLS), Trojan (WS/gRPC/H2), Shadowsocks
+XHTTP, `xtls-rprx-vision`), VMess (WS/gRPC/H2/TLS), Trojan (WS/gRPC/H2/XHTTP),
+Shadowsocks
 (SIP002 and legacy, without plugins), Hysteria2 and TUIC v5. Malformed lines
 are reported without discarding the valid ones; duplicates are ignored,
 duplicate names get a numeric suffix, and names are capped at 64 characters.
@@ -285,7 +291,13 @@ happens only for features you use:
   panel is open and connected.
 - **Latency tests** — `https://www.gstatic.com/generate_204` from mihomo.
 - **Routing data** — MRS catalogues from `cdn.jsdelivr.net`; imported profiles
-  may name their own sources.
+  may name their own sources. `geosite:` and `geoip:` tokens become one
+  mihomo rule-provider per category, not a monolithic `.dat` file. MetaCubeX
+  is the default catalogue; profiles that point at RoscomVPN switch to its
+  Russian rule sets, with a per-name fallback to MetaCubeX. mihomo downloads
+  each category on first use, caches it under
+  `~/.config/omarchy-vpn/mihomo/ruleset/` and refreshes it on the provider's
+  interval.
 - **DNS** — the generated config uses 77.88.8.8 / 8.8.8.8 for bootstrap,
   `https://77.88.8.8/dns-query` for direct lookups and
   `https://8.8.8.8/dns-query#PROXY` for proxied lookups.
@@ -330,10 +342,10 @@ the panel.
 opens a terminal for the one-time `sudo` setup; the button disappears when TUN
 is ready.
 
-**A subscription is rejected.** It must be a Clash/Mihomo YAML profile.
-Provider link lists and base64 lists are not subscriptions — paste the
-individual share links into the same field instead and they go to **My
-servers**.
+**A subscription is rejected.** Check that the provider returns a Clash/Mihomo
+YAML profile or a plain/base64 Xray link list. A link list with an unsupported
+transport is rejected as a whole; add its individual supported links to **My
+servers** instead.
 
 **The local port is busy.** Change it under Settings → Advanced → Local port.
 Ports below 1024 are not accepted.

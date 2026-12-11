@@ -1,3 +1,4 @@
+import base64
 import json
 import unittest
 
@@ -22,6 +23,11 @@ LINK_REALITY = (
 LINK_WS = (
     "vless://22222222-2222-2222-2222-222222222222@ws.example:8443"
     "?type=ws&security=tls&sni=ws.example&path=%2Fws&host=cdn.ws.example#Test%20WS"
+)
+LINK_XHTTP = (
+    "vless://33333333-3333-3333-3333-333333333333@xhttp.example:443"
+    "?type=xhttp&security=tls&sni=xhttp.example&mode=packet-up"
+    "&path=%2Fapi%2Fupdate&host=cdn.xhttp.example#XHTTP"
 )
 
 
@@ -141,6 +147,31 @@ class ProfileSubscriptionTests(IsolatedCase):
         self.assertEqual(len(second["profiles"]), 1)
         self.assertEqual(first["profile"]["id"], second["profile"]["id"])
         self.assertEqual(second["profile"]["node_count"], 1)
+
+    def test_link_subscription_keeps_xhttp_servers(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        self.write_state(modern_state())
+        body = base64.b64encode((LINK_REALITY + "\n" + LINK_XHTTP).encode()).decode()
+        self.patch_fetch(
+            (body, headers_for("LinkVPN"), "u1"),
+            (body, headers_for("LinkVPN"), "u2"),
+        )
+
+        result = commands.profile_add_subscription("https://example.test/links")
+        profile = result["profiles"][0]
+        self.assertEqual(profile["format"], "links")
+        self.assertEqual(profile["node_count"], 2)
+        cache = paths.profile_file(profile["id"]).read_text()
+        self.assertIn('network: "xhttp"', cache)
+        self.assertIn("xhttp-opts:", cache)
+        self.assertIn('mode: "packet-up"', cache)
+        self.assertIn('network: "xhttp"', self.read_config())
+
+        refreshed = commands.profile_refresh(profile["id"])
+        self.assertEqual(refreshed["profiles"][0]["format"], "links")
+        self.assertEqual(refreshed["profiles"][0]["node_count"], 2)
+        self.assertIn('network: "xhttp"', paths.profile_file(profile["id"]).read_text())
 
     def test_failed_refresh_keeps_the_last_good_cache(self):
         env = FakeEnvironment()

@@ -5,9 +5,9 @@ every string scalar is quoted with :func:`json.dumps` and nested option
 mappings are emitted by hand.
 
 Supported share links: VLESS, VMess, Trojan, Shadowsocks (SIP002 and the
-legacy form without an ``@``), Hysteria2 and TUIC v5.  A subscription is a
-Clash/Mihomo YAML document and never goes through this parser; this module is
-only for the "one link per line" path.
+legacy form without an ``@``), Hysteria2 and TUIC v5.  A subscription may be a
+Clash/Mihomo YAML document or a plain/base64 link list; :func:`parse_links`
+handles the latter and converts it to the same mihomo YAML source.
 """
 
 import base64
@@ -36,13 +36,14 @@ _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _SPACE_RE = re.compile(r"\s+")
 _CIPHER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
-_NETWORKS = ("tcp", "ws", "grpc", "h2")
+_NETWORKS = ("tcp", "ws", "grpc", "h2", "xhttp")
 _SECURITY = ("none", "tls", "reality")
 _VMESS_NETWORKS = ("tcp", "ws", "grpc", "h2")
 _VMESS_CIPHERS = ("auto", "aes-128-gcm", "chacha20-poly1305", "none")
 _TUIC_CONGESTION = ("cubic", "new_reno", "bbr")
 _TUIC_RELAY = ("native", "quic")
 _HY2_OBFS = ("salamander", "gecko")
+_XHTTP_MODES = ("stream-one", "stream-up", "packet-up")
 
 _SCALAR_ORDER = (
     "type",
@@ -285,7 +286,98 @@ def _network(params, allowed=_NETWORKS):
     return raw
 
 
-def _transport(proxy, network, host_header, path, service_name):
+def _xhttp_scalar(value, label, limit=64):
+    text = str(value).strip()
+    if not text or len(text) > limit or any(char in text for char in "\r\n"):
+        raise NodeError("invalid xhttp %s" % label)
+    return text
+
+
+def _xhttp_opts(params, host_header, path):
+    """Map Xray's xhttp link parameters onto mihomo's ``xhttp-opts``."""
+    mode = _first(params, "mode").strip().lower()
+    if mode and mode not in _XHTTP_MODES:
+        raise NodeError("unsupported xhttp mode")
+
+    opts = {"path": path or "/"}
+    if host_header:
+        opts["host"] = host_header
+    if mode:
+        opts["mode"] = mode
+
+    raw_extra = _first(params, "extra").strip()
+    if not raw_extra:
+        return opts
+    if len(raw_extra) > MAX_JSON:
+        raise NodeError("xhttp extra is too large")
+    try:
+        extra = json.loads(raw_extra)
+    except ValueError:
+        raise NodeError("invalid xhttp extra") from None
+    if not isinstance(extra, dict):
+        raise NodeError("invalid xhttp extra")
+
+    headers = extra.get("headers")
+    if isinstance(headers, dict):
+        clean = {}
+        for key, value in list(headers.items())[:8]:
+            name = str(key).strip()
+            text = str(value).strip()
+            if not re.fullmatch(r"[A-Za-z0-9-]{1,64}", name):
+                continue
+            if len(text) > 512 or any(char in text for char in "\r\n"):
+                continue
+            clean[name] = text
+        if clean:
+            opts["headers"] = clean
+
+    if _truthy(extra.get("noGRPCHeader")):
+        opts["no-grpc-header"] = True
+
+    padding = _first(params, "xPaddingBytes").strip() or str(extra.get("xPaddingBytes") or "").strip()
+    if padding:
+        if not re.fullmatch(r"\d{1,7}(?:-\d{1,7})?", padding):
+            raise NodeError("invalid xhttp padding")
+        opts["x-padding-bytes"] = padding
+
+    for source, target, limit in (
+        ("scMaxEachPostBytes", "sc-max-each-post-bytes", 100_000_000),
+        ("scMinPostsIntervalMs", "sc-min-posts-interval-ms", 3_600_000),
+    ):
+        number = _int(extra.get(source), "xhttp %s" % source, 0, limit)
+        if number is not None:
+            opts[target] = number
+
+    xmux = extra.get("xmux")
+    if isinstance(xmux, dict):
+        reuse = {}
+        for source, target in (
+            ("maxConcurrency", "max-concurrency"),
+            ("maxConnections", "max-connections"),
+            ("cMaxReuseTimes", "c-max-reuse-times"),
+            ("hMaxRequestTimes", "h-max-request-times"),
+            ("hMaxReusableSecs", "h-max-reusable-secs"),
+            ("hKeepAlivePeriod", "h-keep-alive-period"),
+        ):
+            value = xmux.get(source)
+            if value is None or value == "":
+                continue
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, int):
+                if 0 <= value <= 1_000_000:
+                    reuse[target] = value
+                continue
+            text = _xhttp_scalar(value, source, 32)
+            if not re.fullmatch(r"\d{1,7}(?:-\d{1,7})?", text):
+                raise NodeError("invalid xhttp %s" % source)
+            reuse[target] = text
+        if reuse:
+            opts["reuse-settings"] = reuse
+    return opts
+
+
+def _transport(proxy, network, host_header, path, service_name, xhttp_opts=None):
     proxy["network"] = network
     if network == "ws":
         ws_opts = {"path": path or "/"}
@@ -299,6 +391,8 @@ def _transport(proxy, network, host_header, path, service_name):
         if host_header:
             opts["host"] = [host_header]
         proxy["h2-opts"] = opts
+    elif network == "xhttp":
+        proxy["xhttp-opts"] = xhttp_opts or {"path": path or "/"}
 
 
 def parse_link(link: str) -> dict:
@@ -431,7 +525,10 @@ def _parse_vless(raw):
     if flow and network == "tcp":
         proxy["flow"] = flow
 
-    _transport(proxy, network, host_header, path, service_name)
+    xhttp_opts = _xhttp_opts(params, host_header, path) if network == "xhttp" else None
+    _transport(proxy, network, host_header, path, service_name, xhttp_opts)
+    if network == "xhttp" and not alpn:
+        alpn = ["h2"]
     if alpn:
         proxy["alpn"] = alpn
 
@@ -573,8 +670,11 @@ def _parse_trojan(raw):
     if flow:
         proxy["flow"] = flow
 
-    _transport(proxy, network, host_header, path, service_name)
+    xhttp_opts = _xhttp_opts(params, host_header, path) if network == "xhttp" else None
+    _transport(proxy, network, host_header, path, service_name, xhttp_opts)
     alpn = _alpn(params)
+    if network == "xhttp" and not alpn:
+        alpn = ["h2"]
     if alpn:
         proxy["alpn"] = alpn
     return {"name": name, "link": raw, "proxy": proxy}
@@ -744,6 +844,51 @@ def _parse_tuic(raw):
 # ------------------------------------------------------------------ rendering
 
 
+def _link_body(text):
+    body = str(text or "").strip()
+    if "://" in body or len(body) < 80:
+        return body
+    if not re.fullmatch(r"[A-Za-z0-9+/=_\-\s]+", body):
+        return body
+    compact = "".join(body.split()).replace("-", "+").replace("_", "/")
+    compact += "=" * (-len(compact) % 4)
+    try:
+        decoded = base64.b64decode(compact, validate=False).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return body
+    return decoded if "://" in decoded else body
+
+
+def parse_links(text, limit=1000):
+    """Parse a plain or base64 ``one link per line`` subscription.
+
+    Returns ``(nodes, errors)``.  Names are made unique, so the result can be
+    rendered with :func:`proxies_block` directly.
+    """
+    body = _link_body(text)
+    result = []
+    errors = []
+    names = set()
+    for raw in body.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if len(result) >= limit:
+            errors.append("too many links")
+            break
+        try:
+            parsed = parse_link(line)
+        except NodeError as exc:
+            errors.append(str(exc))
+            continue
+        name = unique_name(parsed["name"], names)
+        proxy = dict(parsed["proxy"])
+        proxy["name"] = name
+        names.add(name)
+        result.append({"name": name, "link": line, "proxy": proxy})
+    return result, errors
+
+
 def unique_name(name: str, taken) -> str:
     """Return ``name`` unless it is already taken, then append " 2", " 3"..."""
     names = set(taken or ())
@@ -827,6 +972,41 @@ def proxy_lines(proxy: dict) -> list[str]:
             nested.append("      path: %s" % _quote(path))
         if nested:
             lines.append("    h2-opts:")
+            lines.extend(nested)
+
+    xhttp_opts = proxy.get("xhttp-opts")
+    if isinstance(xhttp_opts, dict):
+        nested = []
+        path = xhttp_opts.get("path")
+        if not _empty(path):
+            nested.append("      path: %s" % _quote(path))
+        host = xhttp_opts.get("host")
+        if not _empty(host):
+            nested.append("      host: %s" % _quote(host))
+        mode = xhttp_opts.get("mode")
+        if not _empty(mode):
+            nested.append("      mode: %s" % _quote(mode))
+        if xhttp_opts.get("no-grpc-header") is True:
+            nested.append("      no-grpc-header: true")
+        padding = xhttp_opts.get("x-padding-bytes")
+        if not _empty(padding):
+            nested.append("      x-padding-bytes: %s" % _quote(padding))
+        for key in ("sc-max-each-post-bytes", "sc-min-posts-interval-ms"):
+            number = xhttp_opts.get(key)
+            if isinstance(number, int) and not isinstance(number, bool):
+                nested.append("      %s: %d" % (key, number))
+        headers = xhttp_opts.get("headers")
+        if isinstance(headers, dict) and headers:
+            nested.append("      headers:")
+            for name, value in headers.items():
+                nested.append("        %s: %s" % (name, _quote(value)))
+        reuse = xhttp_opts.get("reuse-settings")
+        if isinstance(reuse, dict) and reuse:
+            nested.append("      reuse-settings:")
+            for key, value in reuse.items():
+                nested.append("        %s: %s" % (key, _scalar(value)))
+        if nested:
+            lines.append("    xhttp-opts:")
             lines.extend(nested)
 
     alpn = proxy.get("alpn")

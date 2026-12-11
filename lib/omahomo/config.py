@@ -55,11 +55,13 @@ def detect_format(text):
         r"^(?:vless|vmess|trojan|ss|hysteria2|hy2|tuic)://", body, re.MULTILINE | re.IGNORECASE
     ):
         return "links"
-    if re.search(r"^[A-Za-z0-9+/=\s]{80,}$", body) and len(body) < 4 * 1024 * 1024:
+    if re.search(r"^[A-Za-z0-9+/=_\-\s]{80,}$", body) and len(body) < 4 * 1024 * 1024:
         import base64
 
         try:
-            decoded = base64.b64decode(body, validate=False).decode("utf-8", errors="replace")
+            compact = "".join(body.split()).replace("-", "+").replace("_", "/")
+            compact += "=" * (-len(compact) % 4)
+            decoded = base64.b64decode(compact, validate=False).decode("utf-8", errors="replace")
             if "://" in decoded:
                 return "links"
         except Exception:

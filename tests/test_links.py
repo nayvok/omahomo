@@ -58,9 +58,49 @@ TUIC = (
 VLESS = (
     "vless://%s@vless.example.com:443?type=tcp&security=tls&sni=vless.example.com#VLESS" % UUID2
 )
+XHTTP = (
+    "vless://%s@xhttp.example.com:443?type=xhttp&security=reality"
+    "&sni=xhttp.example.com&fp=firefox&pbk=urG7cl-X5IkihCYFCySLh2vUsocEEbMFbDdAQUUXEXk"
+    "&sid=abcd&mode=packet-up&path=%%2Fapi%%2Fclient%%2Fupdate&host=cdn.xhttp.example"
+    "&extra=%s#XHTTP" % (UUID, urllib.parse.quote(json.dumps({
+        "headers": {"X-Forwarded-For": "203.0.113.1"},
+        "noGRPCHeader": False,
+        "xPaddingBytes": "100-1000",
+        "scMaxEachPostBytes": 1000000,
+        "scMinPostsIntervalMs": 30,
+        "xmux": {
+            "maxConnections": 2,
+            "cMaxReuseTimes": 0,
+            "hMaxReusableSecs": "1800-3000",
+        },
+    }, separators=(",", ":"))))
+)
 
 
 class LinkParserTests(unittest.TestCase):
+    def test_vless_xhttp(self):
+        proxy = nodes.parse_link(XHTTP)["proxy"]
+        self.assertEqual(proxy["network"], "xhttp")
+        self.assertEqual(proxy["xhttp-opts"]["path"], "/api/client/update")
+        self.assertEqual(proxy["xhttp-opts"]["host"], "cdn.xhttp.example")
+        self.assertEqual(proxy["xhttp-opts"]["mode"], "packet-up")
+        self.assertEqual(proxy["xhttp-opts"]["x-padding-bytes"], "100-1000")
+        self.assertEqual(proxy["xhttp-opts"]["sc-max-each-post-bytes"], 1000000)
+        self.assertEqual(proxy["xhttp-opts"]["reuse-settings"]["max-connections"], 2)
+        self.assertEqual(proxy["alpn"], ["h2"])
+        block = nodes.proxies_block([{"proxy": proxy}])
+        self.assertIn('    network: "xhttp"\n', block)
+        self.assertIn("    xhttp-opts:\n", block)
+        self.assertIn('      mode: "packet-up"\n', block)
+        self.assertIn("      reuse-settings:\n", block)
+
+    def test_parse_base64_link_list(self):
+        body = base64.b64encode((VLESS + "\n" + XHTTP).encode()).decode()
+        parsed, errors = nodes.parse_links(body)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(parsed[1]["proxy"]["network"], "xhttp")
+
     def test_vmess(self):
         proxy = nodes.parse_link(vmess_link())["proxy"]
         self.assertEqual(proxy["type"], "vmess")
@@ -195,6 +235,7 @@ class LinkParserTests(unittest.TestCase):
             nodes.parse_link(ss_link()),
             nodes.parse_link(HY2),
             nodes.parse_link(TUIC),
+            nodes.parse_link(XHTTP),
         ]
         block = nodes.proxies_block(parsed)
         for expected in (
@@ -220,6 +261,7 @@ class LinkParserTests(unittest.TestCase):
             nodes.parse_link(ss_link()),
             nodes.parse_link(HY2),
             nodes.parse_link(TUIC),
+            nodes.parse_link(XHTTP),
         ]
         names = ", ".join(json.dumps(item["name"]) for item in parsed)
         text = (

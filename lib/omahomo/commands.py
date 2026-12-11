@@ -5,7 +5,7 @@ import time
 from contextlib import contextmanager
 from functools import wraps
 
-from . import config, manager, paths, profiles, routing, state, subscription, sysproxy
+from . import config, manager, nodes, paths, profiles, routing, state, subscription, sysproxy
 from .util import atomic_write, read_text, run, tail
 
 VALID_MODES = ("socks", "system", "tun")
@@ -1033,15 +1033,90 @@ def profile_source(profile_id):
     }
 
 
-def _fetch_subscription(st, profile):
-    use_proxy = bool(profile.get("use_proxy"))
+def _prepare_subscription(body):
+    """Return a mihomo YAML source, its format and node count.
+
+    Some providers only include transports such as XHTTP in their Xray link
+    response, while their mihomo YAML silently omits those servers.  The link
+    response is therefore preferred; a YAML response still works unchanged.
+    """
+    fmt = config.detect_format(body)
+    if fmt == "links":
+        parsed, errors = nodes.parse_links(body)
+        if not parsed:
+            raise CommandFailure("subscription links have no usable servers")
+        if errors:
+            raise CommandFailure("subscription links could not be parsed: %s" % errors[0])
+        return nodes.proxies_block(parsed), "links", len(parsed)
+    if fmt == "clash":
+        return body, "clash", len(config.proxy_names(body))
+    raise CommandFailure("unsupported subscription format: %s" % fmt)
+
+
+def _subscription_request(st, url, use_proxy, user_agent, etag="", last_modified=""):
     port = _port(st) if use_proxy and manager.controller_up() else None
-    return subscription.fetch(
-        profile.get("url") or "",
-        etag=str(profile.get("etag") or ""),
-        last_modified=str(profile.get("last_modified") or ""),
+    body, headers, final_url = subscription.fetch(
+        url,
+        etag=etag,
+        last_modified=last_modified,
         via_proxy=port,
+        user_agent=user_agent,
     )
+    if body is None:
+        return None
+    source, fmt, count = _prepare_subscription(body)
+    meta = subscription.metadata(headers, body)
+    meta["format"] = fmt
+    meta["node_count"] = count
+    meta["fetch_mode"] = fmt
+    return {
+        "body": body,
+        "source": source,
+        "headers": headers,
+        "final_url": final_url,
+        "meta": meta,
+        "format": fmt,
+        "count": count,
+    }
+
+
+def _fetch_subscription_source(st, profile):
+    """Fetch a subscription, preferring the complete Xray link list.
+
+    Some providers serve a reduced mihomo YAML and only include transports
+    such as XHTTP in their link response.  If the link list cannot be parsed,
+    the provider's mihomo YAML is still accepted.
+    """
+    url = str(profile.get("url") or "")
+    use_proxy = bool(profile.get("use_proxy"))
+    stored_mode = str(profile.get("fetch_mode") or "")
+    format_name = str(profile.get("format") or "")
+    mode = stored_mode or "links"
+    user_agent = (
+        subscription.MIHOMO_USER_AGENT
+        if mode == "clash"
+        else subscription.LINK_USER_AGENT
+    )
+    same_mode = format_name == mode
+    try:
+        result = _subscription_request(
+            st,
+            url,
+            use_proxy,
+            user_agent,
+            str(profile.get("etag") or "") if same_mode else "",
+            str(profile.get("last_modified") or "") if same_mode else "",
+        )
+    except CommandFailure:
+        if user_agent == subscription.LINK_USER_AGENT:
+            result = _subscription_request(
+                st, url, use_proxy, subscription.MIHOMO_USER_AGENT
+            )
+        else:
+            raise
+    if result is None:
+        return None, None, {}, "", None
+    return result["body"], result["source"], result["headers"], result["final_url"], result["meta"]
 
 
 @mutating
@@ -1057,18 +1132,16 @@ def profile_add_subscription(
     if not url:
         raise CommandFailure("empty subscription url")
     st = _load()
-    port = _port(st) if use_proxy and manager.controller_up() else None
-    body, headers, _final_url = subscription.fetch(url, via_proxy=port)
-    if body is None:
+    body, source, headers, _final_url, meta = _fetch_subscription_source(
+        st, {"url": url, "use_proxy": use_proxy}
+    )
+    if source is None:
         raise CommandFailure("subscription returned no content")
-    meta = subscription.metadata(headers, body)
-    if meta["format"] != "clash":
-        raise CommandFailure("unsupported subscription format: %s" % meta["format"])
     before_state = copy.deepcopy(st)
     before_config = _snapshot_config()
     cache_before = _cache_snapshot(profiles.id_for_url(url))
     try:
-        profile = profiles.upsert_subscription(st, url, body, headers, meta)
+        profile = profiles.upsert_subscription(st, url, source, headers, meta)
         profile["use_proxy"] = bool(use_proxy)
         profile["auto_update"] = bool(auto_update)
         if str(name or "").strip():
@@ -1291,23 +1364,20 @@ def profile_refresh(profile_id=None):
         raise CommandFailure("unknown profile")
     if profile.get("kind") != "subscription":
         raise CommandFailure("only subscriptions can be refreshed")
-    body, headers, _final_url = _fetch_subscription(st, profile)
-    if body is None:
+    body, source, headers, _final_url, meta = _fetch_subscription_source(st, profile)
+    if source is None:
         profile["last_checked"] = int(time.time())
         state.save(st)
         result = _status(st)
         result["refreshed"] = profile["id"]
         result["not_modified"] = True
         return result
-    meta = subscription.metadata(headers, body)
-    if meta["format"] != "clash":
-        raise CommandFailure("unsupported subscription format: %s" % meta["format"])
     before_state = copy.deepcopy(st)
     before_config = _snapshot_config()
     cache_before = _cache_snapshot(profile["id"])
     active_id = st.get("active_profile") or ""
     try:
-        updated = profiles.upsert_subscription(st, profile["url"], body, headers, meta)
+        updated = profiles.upsert_subscription(st, profile["url"], source, headers, meta)
         routing_outcome = _import_subscription_routing(st, headers, body, updated)
         routing_changed = routing.selected(st) in routing_outcome["changed"]
         if updated["id"] == active_id:
@@ -1347,17 +1417,14 @@ def profile_refresh_all():
     routing_changed = False
     for profile in subs:
         try:
-            body, headers, _final_url = _fetch_subscription(st, profile)
-            if body is None:
+            body, source, headers, _final_url, meta = _fetch_subscription_source(st, profile)
+            if source is None:
                 profile["last_checked"] = int(time.time())
                 continue
-            meta = subscription.metadata(headers, body)
-            if meta["format"] != "clash":
-                raise CommandFailure("unsupported subscription format: %s" % meta["format"])
         except Exception as exc:
             failed.append({"id": profile["id"], "error": str(exc)})
             continue
-        profiles.upsert_subscription(st, profile["url"], body, headers, meta)
+        profiles.upsert_subscription(st, profile["url"], source, headers, meta)
         outcome = _import_subscription_routing(st, headers, body, profile)
         if routing.selected(st) in outcome["changed"]:
             routing_changed = True
@@ -1409,17 +1476,14 @@ def profile_refresh_due():
     routing_changed = False
     for profile in due:
         try:
-            body, headers, _final_url = _fetch_subscription(st, profile)
-            if body is None:
+            body, source, headers, _final_url, meta = _fetch_subscription_source(st, profile)
+            if source is None:
                 profile["last_checked"] = now
                 continue
-            meta = subscription.metadata(headers, body)
-            if meta["format"] != "clash":
-                raise CommandFailure("unsupported subscription format: %s" % meta["format"])
         except Exception as exc:
             failed.append({"id": profile["id"], "error": str(exc)})
             continue
-        profiles.upsert_subscription(st, profile["url"], body, headers, meta)
+        profiles.upsert_subscription(st, profile["url"], source, headers, meta)
         outcome = _import_subscription_routing(st, headers, body, profile)
         if routing.selected(st) in outcome["changed"]:
             routing_changed = True

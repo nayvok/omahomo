@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.6.1
+
+- XHTTP servers from subscriptions are kept. Omahomo now asks providers for
+  their Xray link list first, parses it (including `xhttp` options and XMUX
+  reuse settings) and falls back to Clash/Mihomo YAML when the list is not
+  usable. Link-list subscriptions are accepted as plain or base64 text.
+- The routing profile editor has one **Save** action at the top; the duplicate
+  button at the bottom is gone.
+- Routing details open after the profile is loaded, so the panel no longer
+  shrinks to a loading row and then jumps back to full height when the
+  response arrives.
+
 ## 1.6.0
 
 - Routing profiles are selected directly in the Routing list with a radio

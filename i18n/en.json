@@ -68,6 +68,7 @@
   "vpn.systemProxyFailed": "System proxy could not be enabled",
   "vpn.subscriptionFailed": "Subscription download failed",
   "vpn.subscriptionFormatFailed": "Unsupported subscription format",
+  "vpn.subscriptionLinksFailed": "The subscription has no servers this app can add",
   "vpn.captureLocked": "Turn off the system proxy first — it relies on SOCKS5",
   "vpn.captureLast": "At least one mode must stay on",
   "vpn.captureHintSocksTun": "SOCKS5/HTTP for apps, TUN for the rest",

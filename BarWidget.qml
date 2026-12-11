@@ -20,6 +20,18 @@ Panel {
   Service { id: vpnService; settings: root.settings }
   readonly property var vpn: vpnService
 
+  Connections {
+    target: vpnService
+    function onRoutingDetailChanged() {
+      if (root.routingDetailPendingId === "") return
+      if (String(vpnService.routingDetailFor || "") !== root.routingDetailPendingId) return
+      if (!vpnService.routingDetail) return
+      root.routingDetailPendingId = ""
+      root.page = 6
+      root.focusContent()
+    }
+  }
+
   readonly property color foreground: root.barForeground
   readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property color dim: Qt.darker(foreground, 1.55)
@@ -64,6 +76,7 @@ Panel {
   property string profileNotice: ""
   property string routingNotice: ""
   property string routingDetailId: ""
+  property string routingDetailPendingId: ""
   property bool routingDetailDeletePrompt: false
   property bool routingDetailDirectOpen: false
   property bool routingDetailProxyOpen: false
@@ -604,17 +617,18 @@ Panel {
   function openRoutingDetails(id) {
     if (!vpn || String(id || "") === "") return
     routingDetailId = String(id || "")
+    routingDetailPendingId = routingDetailId
     routingDetailDeletePrompt = false
     routingDetailDirectOpen = false
     routingDetailProxyOpen = false
     routingDetailBlockOpen = false
-    page = 6
     vpn.loadRoutingDetail(routingDetailId)
   }
 
   function closeRoutingDetails() {
     page = 5
     routingDetailId = ""
+    routingDetailPendingId = ""
     routingDetailDeletePrompt = false
     routingDetailDirectOpen = false
     routingDetailProxyOpen = false
@@ -1060,6 +1074,7 @@ Panel {
       routingDraft = ""
       routingPending = false
       routingDetailId = ""
+      routingDetailPendingId = ""
       routingDetailDeletePrompt = false
       routingDetailDirectOpen = false
       routingDetailProxyOpen = false
@@ -1082,6 +1097,7 @@ Panel {
 
 
   onPageChanged: {
+    if (page !== 5 && page !== 6) routingDetailPendingId = ""
     if (page === 1) {
       routingDraft = ""
       portDraft = vpn ? String(vpn.port) : ""
@@ -3833,21 +3849,6 @@ Panel {
                   }
                 }
               }
-            }
-
-            Button {
-              width: parent.width
-              text: root.routingEditPending
-                ? root.t("vpn.saving", "Saving…")
-                : root.t("vpn.save", "Save")
-              foreground: root.accent
-              accent: root.accent
-              fontFamily: root.fontFamily
-              fontSize: Style.font.bodySmall
-              verticalPadding: Style.space(8)
-              bordered: true
-              enabled: !!root.vpn && !root.vpn.busy && !root.routingEditPending
-              onClicked: root.saveRoutingEditor()
             }
           }
         }
