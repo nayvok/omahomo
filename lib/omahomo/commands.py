@@ -643,9 +643,9 @@ def _status(st=None):
         except Exception:
             api_up = False
     if not names:
-        source = _source(st)
-        if source:
-            names = [name for name in config.proxy_names(source) if name != "AUTO"]
+        source_text = _source(st) if active_profile else ""
+        if source_text:
+            names = [name for name in config.proxy_names(source_text) if name != "AUTO"]
     for item in groups:
         item["main"] = item.get("name") == main_group
     main_group_selectable = next(
@@ -1086,7 +1086,11 @@ def profile_add_subscription(
         raise
     result = _status(st)
     result["summary"] = {
-        "added": profile["id"],
+        "kind": "subscription",
+        "id": profile["id"],
+        "added": 1,
+        "errors": [],
+        "name": profile.get("name") or "",
         "activated": bool(st.get("active_profile") == profile["id"]),
     }
     return result
@@ -1115,10 +1119,30 @@ def profile_add_yaml(body, name=""):
         raise
     result = _status(st)
     result["summary"] = {
-        "added": profile["id"],
+        "kind": "yaml",
+        "id": profile["id"],
+        "added": 1,
+        "errors": [],
+        "name": profile.get("name") or "",
         "activated": bool(st.get("active_profile") == profile["id"]),
     }
     return result
+
+
+@mutating
+def profile_add_auto(body):
+    """Add whatever the user pasted: a subscription, links or a YAML profile."""
+    text = str(body or "").strip()
+    if not text:
+        raise CommandFailure("empty input")
+    kind = profiles.detect_input(text)
+    if kind == "subscription":
+        return profile_add_subscription(text)
+    if kind == "yaml":
+        return profile_add_yaml(text)
+    if kind == "links":
+        return profile_add_links(text)
+    raise CommandFailure("input is neither a subscription, a server link, nor a YAML profile")
 
 
 @mutating
@@ -1415,14 +1439,23 @@ def profile_refresh_due():
 @mutating
 def profile_add_links(text):
     if not str(text or "").strip():
-        raise CommandFailure("empty vless link")
+        raise CommandFailure("empty link")
     st = _load()
     before_state = copy.deepcopy(st)
     before_config = _snapshot_config()
     cache_before = _cache_snapshot(profiles.MANUAL_ID)
     outcome = profiles.add_links(st, text)
     if outcome["added"] == 0:
-        message = "; ".join(outcome["errors"]) or "no valid vless links"
+        if outcome.get("duplicates") and not outcome["errors"]:
+            result = _status(st)
+            result["summary"] = {
+                "kind": "links",
+                "added": 0,
+                "duplicates": outcome["duplicates"],
+                "errors": [],
+            }
+            return result
+        message = "; ".join(outcome["errors"]) or "no valid links"
         raise CommandFailure(message[:400])
     try:
         previous_state, previous_config = _activate(st, outcome["profile"])
@@ -1437,7 +1470,11 @@ def profile_add_links(text):
         _restore_cache(profiles.MANUAL_ID, cache_before)
         raise
     result = _status(st)
-    result["summary"] = {"added": outcome["added"], "errors": outcome["errors"]}
+    result["summary"] = {
+        "kind": "links",
+        "added": outcome["added"],
+        "errors": outcome["errors"],
+    }
     return result
 
 
@@ -1537,10 +1574,67 @@ def routing_set(profile_id):
     value = _routing_selection(st, profile_id)
     before_state = copy.deepcopy(st)
     before_config = _snapshot_config()
+    active = profiles.active(st)
+    if active is not None:
+        active["config_mode"] = "managed"
     _settings(st)["routing"] = value
+    _settings(st)["routing_explicit"] = True
     _meta(st)["routing_error"] = ""
     _routing_apply(st, before_state, before_config)
     return _status(st)
+
+
+@mutating
+def routing_use(value):
+    """Select a routing policy for the active profile in one step.
+
+    ``provider`` keeps the profile's own groups/rules/DNS; every other value
+    switches the profile back to managed mode and selects a built-in or
+    imported routing profile.
+    """
+    st = _load()
+    active = profiles.active(st)
+    if not active:
+        raise CommandFailure("no profiles configured")
+    value = str(value or "").strip()
+    if value != "provider":
+        value = _routing_selection(st, value)
+    before_state = copy.deepcopy(st)
+    before_config = _snapshot_config()
+    cache_before = _cache_snapshot(active["id"])
+    try:
+        if value == "provider":
+            if active.get("kind") == "manual":
+                raise CommandFailure("provider rules are unavailable for this profile")
+            source = profiles.source(st, active)
+            if config.has_proxy_providers(source):
+                raise CommandFailure("native mode is unavailable for proxy-providers")
+            active["config_mode"] = "native"
+            _settings(st)["routing_explicit"] = True
+        else:
+            active["config_mode"] = "managed"
+            _settings(st)["routing"] = value
+            _settings(st)["routing_explicit"] = True
+        _meta(st)["routing_error"] = ""
+        previous_state, previous_config = _activate(st, active)
+        _clear(st)
+        if manager.controller_up():
+            _commit_and_reload(st, previous_state, previous_config)
+        else:
+            state.save(st)
+    except Exception:
+        state.save(before_state)
+        _restore_config(before_config)
+        _restore_cache(active["id"], cache_before)
+        try:
+            if manager.controller_up():
+                manager.reload_config()
+        except Exception:
+            pass
+        raise
+    result = _status(st)
+    result["summary"] = {"routing": value, "profile": active["id"]}
+    return result
 
 
 @mutating
@@ -1552,7 +1646,7 @@ def routing_import(value):
     before_state = copy.deepcopy(st)
     before_config = _snapshot_config()
     try:
-        profile, changed = routing.import_value(st, value, source="manual")
+        profile, changed = routing.import_value(st, value, source="manual", auto=False)
     except routing.RoutingError as exc:
         raise CommandFailure(str(exc)) from exc
     _meta(st)["routing_error"] = ""
@@ -1580,6 +1674,7 @@ def routing_remove(profile_id):
     before_config = _snapshot_config()
     if not routing.remove(st, profile_id):
         raise CommandFailure("unknown routing profile")
+    _settings(st)["routing_explicit"] = True
     _meta(st)["routing_error"] = ""
     _routing_apply(st, before_state, before_config)
     return _status(st)
@@ -1619,8 +1714,26 @@ def _import_subscription_routing(st, headers, body, profile):
         _meta(st)["routing_error"] = ""
     installed = [item for item, _changed in outcome["installed"]]
     changed = [item["id"] for item, updated in outcome["installed"] if updated]
-    if installed and before == routing.BUILTIN_DEFAULT:
-        _settings(st)["routing"] = installed[-1]["id"]
+    if not outcome["errors"]:
+        keep = {item["id"] for item in installed}
+        replaced_selection = False
+        for stale in routing.for_source(st, profile.get("id") or ""):
+            if stale["id"] in keep:
+                continue
+            was_selected = routing.selected(st) == stale["id"]
+            if routing.remove(st, stale["id"]) and was_selected:
+                replaced_selection = True
+        if replaced_selection:
+            if installed:
+                _settings(st)["routing"] = installed[-1]["id"]
+                changed.append(installed[-1]["id"])
+            else:
+                _settings(st)["routing_explicit"] = False
+                changed.append(routing.BUILTIN_DEFAULT)
+    settings = _settings(st)
+    if installed and before == routing.BUILTIN_DEFAULT and not settings.get("routing_explicit"):
+        settings["routing"] = installed[-1]["id"]
+        settings["routing_explicit"] = True
     return {"installed": installed, "changed": changed, "errors": outcome["errors"]}
 
 

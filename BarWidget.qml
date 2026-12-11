@@ -30,8 +30,10 @@ Panel {
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
-  // 0 = main, 1 = settings. The panel is keyboard driven on the main page;
-  // settings focuses its fields directly.
+  // 0 = main, 1 = settings, 2 = profile details, 3 = add profile,
+  // 4 = advanced settings, 5 = routing.
+  // The panel is keyboard driven on the main page; the other pages focus
+  // their fields directly.
   property int page: 0
   property bool cursorActive: false
   // 0 header, 1 modes, 2 server row, 3 server list
@@ -41,26 +43,23 @@ Panel {
   property int nodeCursor: 0
   property bool serverListOpen: false
   property string search: ""
-  property string addMode: "subscription"
-  property string subscriptionDraft: ""
-  property string vlessDraft: ""
-  property string yamlDraft: ""
-  property string yamlName: ""
-  property bool advancedOpen: false
+  property string addDraft: ""
+  property bool addFromMain: false
   property string detailsProfileId: ""
   property string detailsName: ""
   property string detailsYaml: ""
   property string detailsIntervalDraft: "6"
   property string detailsNotice: ""
   property bool detailsDirty: false
+  property bool detailsYamlOpen: false
+  property bool detailsDeletePrompt: false
   property string routingDraft: ""
   property bool routingPending: false
   property string portDraft: ""
   property string tunMtuDraft: "1500"
   property bool profilePending: false
-  property string removeProfilePrompt: ""
-  property string expandedProfile: ""
   property string profileNotice: ""
+  property string routingNotice: ""
   property string captureNotice: ""
   property string hoveredProfile: ""
   property string hoveredRoute: ""
@@ -122,6 +121,7 @@ Panel {
   function profileDisplayName(profile) {
     if (!profile) return ""
     if (profile.kind === "manual") return t("vpn.manualTitle", String(profile.name || "My servers"))
+    if (profile.kind === "local" && String(profile.name || "") === "Local config") return t("vpn.localProfile", "Local profile")
     return String(profile.name || profile.provider || "")
   }
 
@@ -139,17 +139,15 @@ Panel {
     var profile = profileById(id)
     if (!profile) return
     detailsProfileId = String(id || "")
-    detailsName = String(profile.name || "")
+    detailsName = root.profileDisplayName(profile)
     detailsIntervalDraft = String(profile.interval_hours || 6)
     detailsYaml = ""
     detailsNotice = ""
     detailsDirty = false
+    detailsYamlOpen = false
+    detailsDeletePrompt = false
     page = 2
-    var content = contentItem()
-    if (!content || !content.sourceProcess) return
-    if (content.sourceProcess.running) content.sourceProcess.running = false
-    content.sourceProcess.command = [vpn.helper, "profile", "source", detailsProfileId]
-    content.sourceProcess.running = true
+    Qt.callLater(function() { root.reloadProfileSource() })
   }
 
   function reloadProfileSource() {
@@ -161,41 +159,32 @@ Panel {
     content.sourceProcess.running = true
   }
 
-  function saveYamlDraft() {
-    if (!vpn || yamlDraft.trim() === "") return
-    profilePending = vpn.addYaml(yamlDraft, yamlName)
-  }
-
   function saveDetailsName() {
-    if (!vpn || !detailProfile || detailsName.trim() === "") return
-    if (detailsName.trim() === String(detailProfile.name || "")) return
+    if (!vpn || !detailProfile || detailsName.trim() === "" || vpn.busy) return
+    if (detailsName.trim() === root.profileDisplayName(detailProfile)) return
     vpn.renameProfile(detailsProfileId, detailsName.trim())
   }
 
   function saveDetailsYaml() {
-    if (!vpn || !detailProfile || detailsDirty === false) return
+    if (!vpn || !detailProfile || detailsDirty === false || vpn.busy) return
     if (detailProfile.kind !== "local") return
     vpn.setProfileSource(detailsProfileId, detailsYaml)
     detailsDirty = false
   }
 
-  function setDetailsMode(mode) {
-    if (!vpn || !detailProfile) return
-    vpn.setConfigMode(detailsProfileId, String(mode))
-  }
-
   function setDetailsAutoUpdate(value) {
-    if (!vpn || !detailProfile) return
+    if (!vpn || !detailProfile || vpn.busy) return
     vpn.setProfileOptions(detailsProfileId, { auto_update: value === true })
   }
 
   function applyDetailsInterval() {
-    if (!vpn || !detailProfile) return
+    if (!vpn || !detailProfile || vpn.busy) return
     var hours = parseInt(detailsIntervalDraft, 10)
     if (!isFinite(hours) || hours < 1 || hours > 168) {
       detailsNotice = t("vpn.updateIntervalInvalid", "Interval must be 1–168 hours")
       return
     }
+    detailsNotice = ""
     vpn.setProfileOptions(detailsProfileId, { interval_hours: hours })
   }
 
@@ -364,7 +353,15 @@ Panel {
   }
 
   function closeOrBack() {
-    if (page === 2) {
+    if (page === 3) {
+      page = addFromMain ? 0 : 1
+      addDraft = ""
+      addFromMain = false
+      focusContent()
+    } else if (page === 4 || page === 5) {
+      page = 1
+      focusContent()
+    } else if (page === 2) {
       page = 1
       detailsProfileId = ""
       focusContent()
@@ -391,7 +388,7 @@ Panel {
       }
     } else if (text === "d" || text === "D") vpn.disconnect()
     else if (text === "s" || text === "S") page = 1
-    else if (text === "a" || text === "A") root.openProfilesPage("subscription")
+    else if (text === "a" || text === "A") root.openAddPage(true)
     else if (text === "/") {
       if (!showServers) return
       root.openServerList()
@@ -401,20 +398,132 @@ Panel {
     }
   }
 
-  function openProfilesPage(field) {
-    addMode = field === "vless" ? "vless" : field === "yaml" ? "yaml" : "subscription"
-    page = 1
-    removeProfilePrompt = ""
-    focusAddField()
+  function openAddPage(fromMain) {
+    addDraft = ""
+    addFromMain = fromMain === true
+    page = 3
+    Qt.callLater(function() {
+      if (panel.loadedContent && panel.loadedContent.addInput) {
+        panel.loadedContent.addInput.forceActiveFocus()
+      }
+    })
   }
 
-  function focusAddField() {
-    Qt.callLater(function() {
-      if (!panel.loadedContent) return
-      if (addMode === "vless" && panel.loadedContent.vlessField) panel.loadedContent.vlessField.forceActiveFocus()
-      else if (addMode === "yaml" && panel.loadedContent.yamlField) panel.loadedContent.yamlField.forceActiveFocus()
-      else if (panel.loadedContent.subscriptionField) panel.loadedContent.subscriptionField.forceActiveFocus()
+  function addInputKind(text) {
+    var value = String(text || "").trim()
+    if (value === "") return "empty"
+    var lines = value.split(/\r?\n/)
+    var meaningful = []
+    for (var i = 0; i < lines.length; i++) {
+      var line = String(lines[i] || "").trim()
+      if (line !== "" && line.charAt(0) !== "#") meaningful.push(line)
+    }
+    if (/(^|\n)\s*(proxies|mixed-port|port|socks-port|redir-port|tproxy-port|allow-lan|bind-address|mode|proxy-groups|proxy-providers|rules|dns|sniffer|rule-providers)\s*:/i.test(value)) return "yaml"
+    if (meaningful.length === 1 && /^https?:\/\/\S+$/i.test(meaningful[0])) return "subscription"
+    var count = 0
+    var scheme = ""
+    var known = ["vless", "vmess", "trojan", "ss", "hysteria2", "hy2", "tuic"]
+    for (var j = 0; j < meaningful.length; j++) {
+      var match = meaningful[j].match(/^([A-Za-z][A-Za-z0-9+.-]*):\/\//)
+      if (!match) continue
+      var candidate = match[1].toLowerCase()
+      if (known.indexOf(candidate) >= 0) {
+        count += 1
+        scheme = candidate
+      }
+    }
+    if (count === 1) return "server:" + scheme
+    if (count > 1) return "servers:" + String(count)
+    return "unknown"
+  }
+
+  function schemeLabel(scheme) {
+    if (scheme === "vmess") return "VMess"
+    if (scheme === "trojan") return "Trojan"
+    if (scheme === "ss") return "Shadowsocks"
+    if (scheme === "hysteria2" || scheme === "hy2") return "Hysteria2"
+    if (scheme === "tuic") return "TUIC"
+    return "VLESS"
+  }
+
+  function addKindLabel(text) {
+    var kind = root.addInputKind(text)
+    if (kind === "empty") return root.t("vpn.kindEmpty", "Вставь ссылку или YAML")
+    if (kind === "subscription") return root.t("vpn.kindSubscription", "Подписка")
+    if (kind === "yaml") return root.t("vpn.kindYaml", "YAML-конфиг")
+    if (kind === "unknown") return root.t("vpn.kindUnknown", "Не распознано")
+    if (kind.indexOf("server:") === 0) {
+      return root.t("vpn.kindServer", "Сервер") + " · " + root.schemeLabel(kind.slice(7))
+    }
+    var count = parseInt(kind.slice(8), 10)
+    return root.t("vpn.kindServers", "Серверы") + " · " + Commons.I18n.formatNumber(isFinite(count) ? count : 0)
+  }
+
+  function submitAdd() {
+    if (!vpn || addDraft.trim() === "" || vpn.busy) return
+    profilePending = vpn.addAuto(addDraft)
+  }
+
+  function advancedSummary() {
+    var port = vpn ? vpn.port : 7890
+    return root.t("vpn.portShort", "Port") + " " + String(port)
+  }
+
+  function routingSummary() {
+    if (!vpn) return ""
+    if (vpn.routingSource === "provider") return root.t("vpn.routingFromYaml", "Rules from YAML")
+    if (vpn.routingId === "builtin:direct") return root.t("vpn.routingDirect", "Direct")
+    if (vpn.routingId !== "builtin:global") {
+      var items = Array.isArray(vpn.routingProfiles) ? vpn.routingProfiles : []
+      for (var i = 0; i < items.length; i++) {
+        if (String(items[i].id || "") === String(vpn.routingId)) return String(items[i].name || "")
+      }
+    }
+    return root.t("vpn.routingGlobal", "Through VPN")
+  }
+
+  function routingOptionSelected(id) {
+    return !!vpn && vpn.routingSource !== "provider" && String(vpn.routingId) === String(id)
+  }
+
+  function routingOptions() {
+    var options = []
+    options.push({
+      id: "builtin:global",
+      title: root.t("vpn.routingGlobal", "Through VPN"),
+      subtitle: root.t("vpn.routingGlobalHint", "All traffic through the selected server.")
     })
+    options.push({
+      id: "builtin:direct",
+      title: root.t("vpn.routingDirect", "Direct"),
+      subtitle: root.t("vpn.routingDirectHint", "Traffic bypasses the VPN.")
+    })
+    var items = vpn && Array.isArray(vpn.routingProfiles) ? vpn.routingProfiles : []
+    for (var i = 0; i < items.length; i++) {
+      options.push({
+        id: String(items[i].id || ""),
+        title: String(items[i].name || ""),
+        subtitle: root.routingMeta(items[i]),
+        imported: true,
+        url: String(items[i].url || "")
+      })
+    }
+    return options
+  }
+
+  function applyRouting(id) {
+    if (!vpn || vpn.busy || String(id) === "") return
+    if (root.routingOptionSelected(id)) return
+    vpn.setRoutingMode(String(id))
+  }
+
+  function deleteDetailsProfile() {
+    if (!vpn || !detailProfile || vpn.busy) return
+    var id = detailsProfileId
+    detailsDeletePrompt = false
+    page = 1
+    detailsProfileId = ""
+    vpn.removeProfile(id)
   }
 
   function checkLabel(id) {
@@ -462,26 +571,6 @@ Panel {
       parts.push(root.t("vpn.routingUpdated", "updated %1").arg(stamp.toLocaleString(Qt.locale(Commons.I18n.formatLocale), "d MMM HH:mm")))
     }
     return parts.join(" · ")
-  }
-
-  function routingDescription() {
-    var id = vpn ? vpn.routingId : ""
-    if (id === "builtin:direct") return root.t("vpn.routingDirectHint", "Traffic bypasses the VPN.")
-    return root.t("vpn.routingGlobalHint", "All traffic through the selected server.")
-  }
-
-  function routingBuiltinSelected() {
-    return vpn ? String(vpn.routingId).indexOf("builtin:") === 0 : true
-  }
-
-  function saveSubscription() {
-    if (!vpn || subscriptionDraft.trim() === "" || vpn.busy) return
-    profilePending = vpn.addSubscription(subscriptionDraft)
-  }
-
-  function saveVless() {
-    if (!vpn || vlessDraft.trim() === "" || vpn.busy) return
-    profilePending = vpn.addVless(vlessDraft)
   }
 
   function showCaptureNotice(text) {
@@ -544,9 +633,20 @@ Panel {
     onTriggered: root.profileNotice = ""
   }
 
+  Timer {
+    id: routingNoticeTimer
+    interval: 5000
+    onTriggered: root.routingNotice = ""
+  }
+
   function showProfileNotice(text) {
     root.profileNotice = String(text || "")
     if (root.profileNotice !== "") profileNoticeTimer.restart()
+  }
+
+  function showRoutingNotice(text) {
+    root.routingNotice = String(text || "")
+    if (root.routingNotice !== "") routingNoticeTimer.restart()
   }
 
   onOpenedChanged: {
@@ -563,17 +663,18 @@ Panel {
       page = 0
       serverListOpen = false
       search = ""
-      addMode = "subscription"
-      subscriptionDraft = ""
-      vlessDraft = ""
-      yamlDraft = ""
-      yamlName = ""
+      addDraft = ""
+      addFromMain = false
+      detailsProfileId = ""
+      detailsYaml = ""
+      detailsDirty = false
+      detailsYamlOpen = false
+      detailsDeletePrompt = false
       routingDraft = ""
       routingPending = false
-      removeProfilePrompt = ""
-      expandedProfile = ""
       captureNotice = ""
       profileNotice = ""
+      routingNotice = ""
       if (vpn) {
         vpn.refresh()
         Qt.callLater(root.maybeReconcileOnOpen)
@@ -587,18 +688,39 @@ Panel {
 
   onPageChanged: {
     if (page === 1) {
-      subscriptionDraft = ""
-      vlessDraft = ""
       routingDraft = ""
       portDraft = vpn ? String(vpn.port) : ""
       tunMtuDraft = vpn ? String(vpn.settingsState.tun_mtu || 1500) : "1500"
       portError = ""
-      removeProfilePrompt = ""
       Qt.callLater(function() {
         var content = contentItem()
         if (content && content.settingsFlick) {
           content.settingsFlick.contentY = 0
           content.settingsFlick.forceActiveFocus()
+        }
+      })
+    } else if (page === 3) {
+      Qt.callLater(function() {
+        var content = contentItem()
+        if (content && content.addFlick) {
+          content.addFlick.contentY = 0
+          if (content.addInput) content.addInput.forceActiveFocus()
+        }
+      })
+    } else if (page === 4) {
+      Qt.callLater(function() {
+        var content = contentItem()
+        if (content && content.advancedFlick) {
+          content.advancedFlick.contentY = 0
+          content.advancedFlick.forceActiveFocus()
+        }
+      })
+    } else if (page === 5) {
+      Qt.callLater(function() {
+        var content = contentItem()
+        if (content && content.routingFlick) {
+          content.routingFlick.contentY = 0
+          content.routingFlick.forceActiveFocus()
         }
       })
     } else if (page === 2) {
@@ -621,22 +743,32 @@ Panel {
     target: root.vpn
     function onDesiredChanged() { root.maybeReconcileOnOpen() }
     function onProfileChanged() {
+      if (root.page === 2 && root.detailsProfileId !== "") {
+        if (root.profileById(root.detailsProfileId)) {
+          if (!root.detailsDirty) root.reloadProfileSource()
+        } else {
+          root.page = 1
+          root.detailsProfileId = ""
+        }
+      }
       if (root.profilePending) {
         root.profilePending = false
-        root.subscriptionDraft = ""
-        root.vlessDraft = ""
-        root.yamlDraft = ""
-        root.yamlName = ""
-        if (root.page === 2 && root.detailsProfileId !== "") root.reloadProfileSource()
+        root.addDraft = ""
+        root.addFromMain = false
+        if (root.page === 3) root.page = 1
         if (!root.vpn.lastSummary) root.showProfileNotice(root.t("vpn.profileAdded", "Profile active"))
       }
     }
     function onBusyChanged() {
+      if (root.profilePending && root.vpn && !root.vpn.busy) {
+        root.profilePending = false
+        if (root.page === 3 && root.vpn.lastError === "") root.page = 1
+      }
       if (root.routingPending && root.vpn && !root.vpn.busy) {
         root.routingPending = false
         if (root.vpn.lastError === "") {
           root.routingDraft = ""
-          root.showProfileNotice(root.t("vpn.routingAdded", "Routing profile added"))
+          root.showRoutingNotice(root.t("vpn.routingAdded", "Routing profile added"))
         }
       }
     }
@@ -646,6 +778,7 @@ Panel {
       // so the same message is not repeated under the modes.
       root.captureNotice = ""
       if (root.profilePending) root.profilePending = false
+      if (root.page === 2 && root.detailProfile && root.detailProfile.kind === "local") root.detailsDirty = true
     }
     function onLastSummaryChanged() {
       var summary = root.vpn.lastSummary
@@ -658,13 +791,19 @@ Panel {
         if (failed > 0 && Array.isArray(summary.failed) && summary.failed[0].error)
           refreshNotice += " — " + root.vpn.localizedError(String(summary.failed[0].error))
         root.showProfileNotice(refreshNotice)
-      } else if (summary.added !== undefined || Array.isArray(summary.errors)) {
+      } else if (summary.kind === "links") {
         var errors = Array.isArray(summary.errors) ? summary.errors : []
-        var notice = root.t("vpn.vlessAdded", "Added %1, errors %2")
+        if ((summary.added || 0) === 0 && (summary.duplicates || 0) > 0) {
+          root.showProfileNotice(root.t("vpn.linksDuplicate", "These servers are already added"))
+          return
+        }
+        var notice = root.t("vpn.linksAdded", "Added %1, errors %2")
           .arg(Commons.I18n.formatNumber(summary.added || 0))
           .arg(Commons.I18n.formatNumber(errors.length))
         if (errors.length > 0) notice += " — " + root.vpn.localizedError(String(errors[0]))
         root.showProfileNotice(notice)
+      } else if (summary.kind === "subscription" || summary.kind === "yaml") {
+        root.showProfileNotice(root.t("vpn.profileAdded", "Profile active"))
       }
     }
   }
@@ -686,6 +825,14 @@ Panel {
       return "ok"
     }
     function settingsPage() { root.open(); root.page = 1; return "ok" }
+    function advancedPage() { root.open(); root.page = 4; return "ok" }
+    function routingPage() { root.open(); root.page = 5; return "ok" }
+    function addPage() { root.open(); root.openAddPage(false); return "ok" }
+    function activeProfileDetails() {
+      root.open()
+      if (root.vpn && root.vpn.profileId !== "") root.openProfileDetails(root.vpn.profileId)
+      return "ok"
+    }
   }
 
   BarIconButton {
@@ -736,19 +883,20 @@ Panel {
       implicitHeight: body.implicitHeight
       property alias serverList: serverList
       property alias settingsFlick: settingsFlick
+      property alias advancedFlick: advancedFlick
+      property alias routingFlick: routingFlick
+      property alias addFlick: addFlick
       property alias detailsFlick: detailsFlick
       property alias sourceProcess: sourceProcess
       property alias searchField: searchField
-      property alias subscriptionField: subscriptionField
-      property alias vlessField: vlessField
-      property alias yamlField: yamlField
+      property alias addInput: addInput
       property alias detailsYamlField: detailsYamlField
       property alias detailsNameField: detailsNameField
       property alias detailsIntervalField: detailsIntervalField
       property alias tunMtuField: tunMtuField
       property alias routingField: routingField
       property alias portField: portField
-      blocked: subscriptionField.activeFocus || vlessField.activeFocus || yamlField.activeFocus
+      blocked: addInput.activeFocus
         || detailsYamlField.activeFocus || detailsNameField.activeFocus || detailsIntervalField.activeFocus
         || tunMtuField.activeFocus || routingField.activeFocus || portField.activeFocus || searchField.activeFocus
 
@@ -784,7 +932,11 @@ Panel {
         anchors.top: parent.top
         implicitHeight: root.page === 0
           ? mainColumn.implicitHeight
-          : root.page === 2 ? detailsFlick.height : settingsFlick.height
+          : root.page === 2 ? detailsFlick.height
+          : root.page === 3 ? addFlick.height
+          : root.page === 4 ? advancedFlick.height
+          : root.page === 5 ? routingFlick.height
+          : settingsFlick.height
 
         Column {
           id: mainColumn
@@ -927,43 +1079,16 @@ Panel {
             width: parent.width
             spacing: Style.space(6)
 
-            RowLayout {
+            Button {
               width: parent.width
-              spacing: Style.space(6)
-
-              Button {
-                Layout.fillWidth: true
-                text: root.t("vpn.addSubscription", "Add subscription")
-                iconText: "󰐕"
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                fontSize: Style.font.bodySmall
-                bordered: true
-                verticalPadding: Style.space(9)
-                onClicked: root.openProfilesPage("subscription")
-              }
-
-              Button {
-                Layout.fillWidth: true
-                text: root.t("vpn.addVless", "Add VLESS")
-                iconText: "󰐕"
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                fontSize: Style.font.bodySmall
-                bordered: true
-                verticalPadding: Style.space(9)
-                onClicked: root.openProfilesPage("vless")
-              }
-            }
-
-            Text {
-              width: parent.width
-              textFormat: Text.PlainText
-              text: root.t("vpn.noProfilesHint", "Add a subscription or a VLESS link.")
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.bodySmall
-              wrapMode: Text.Wrap
+              text: root.t("vpn.addProfile", "Add profile")
+              iconText: "󰐕"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              fontSize: Style.font.bodySmall
+              bordered: true
+              verticalPadding: Style.space(9)
+              onClicked: root.openAddPage(true)
             }
           }
 
@@ -1294,10 +1419,6 @@ Panel {
           id: settingsFlick
           visible: root.page === 1
           focus: root.page === 1
-          // Reach into the panel padding on the right, where the scroll bar
-          // sits just inside the frame. The column below gives that reach
-          // back, so the text keeps the same margin on both sides whether
-          // the page scrolls or not.
           width: parent.width + root.scrollReach
           height: visible ? Math.min(settingsColumn.implicitHeight, Style.space(640)) : 0
           contentWidth: width
@@ -1308,7 +1429,7 @@ Panel {
           interactive: contentHeight > height
           Keys.onPressed: function(event) {
             if (event.key === Qt.Key_PageDown) {
-              root.scrollSettings(root.page === 1 ? settingsFlick.height * 0.8 : 0)
+              root.scrollSettings(settingsFlick.height * 0.8)
               event.accepted = true
             } else if (event.key === Qt.Key_PageUp) {
               root.scrollSettings(-settingsFlick.height * 0.8)
@@ -1322,11 +1443,8 @@ Panel {
             }
           }
           ScrollBar.vertical: ScrollBar {
-            id: settingsScroll
             policy: ScrollBar.AsNeeded
             width: Style.space(3)
-            // A 3 px bar needs zero padding, or the stock paddings leave the
-            // handle no room at all and it disappears.
             padding: 0
             contentItem: Rectangle {
               radius: width / 2
@@ -1340,13 +1458,12 @@ Panel {
             width: settingsFlick.width - root.scrollReach
             spacing: Style.space(12)
 
-            // ---------- Settings header ----------
             Item {
               width: parent.width
-              implicitHeight: Math.max(backButton.implicitHeight, settingsTitle.implicitHeight)
+              implicitHeight: Math.max(settingsBack.implicitHeight, settingsTitle.implicitHeight)
 
               Button {
-                id: backButton
+                id: settingsBack
                 text: root.t("vpn.back", "Back")
                 iconText: "󰁍"
                 foreground: root.foreground
@@ -1356,7 +1473,7 @@ Panel {
                 verticalPadding: Style.space(6)
                 onClicked: {
                   root.page = 0
-                  focusContent()
+                  root.focusContent()
                 }
               }
 
@@ -1373,7 +1490,6 @@ Panel {
               }
             }
 
-            // ---------- Error banner ----------
             Column {
               visible: !!root.vpn && root.vpn.lastError !== ""
               width: parent.width
@@ -1392,6 +1508,7 @@ Panel {
               }
 
               Button {
+                visible: !!root.vpn && root.vpn.lastError !== ""
                 text: root.t("vpn.dismiss", "Dismiss")
                 foreground: root.foreground
                 fontFamily: root.fontFamily
@@ -1402,53 +1519,47 @@ Panel {
               }
             }
 
-            // ---------- Profiles ----------
-            PanelSeparator {
-              foreground: root.foreground
-            }
+            PanelSeparator { foreground: root.foreground }
 
             Column {
               width: parent.width
               spacing: Style.space(6)
 
-              PanelSectionHeader {
-                text: root.t("vpn.profiles", "Profiles").toUpperCase()
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-              }
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(4)
 
-              Button {
-                text: root.vpn && root.vpn.busy ? root.t("vpn.busy", "Please wait…") : root.t("vpn.refreshAll", "Refresh all")
-                iconText: "󰑐"
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                fontSize: Style.font.bodySmall
-                verticalPadding: Style.space(6)
-                bordered: true
-                enabled: !!root.vpn && root.vpn.profiles.length > 0 && !root.vpn.busy
-                opacity: enabled ? 1 : 0.55
-                onClicked: {
-                  root.profileNotice = ""
-                  if (root.vpn) root.vpn.refreshAllProfiles()
+                PanelSectionHeader {
+                  text: (root.vpn && root.vpn.profiles.length > 1
+                    ? root.t("vpn.profiles", "Profiles")
+                    : root.t("vpn.profile", "Profile")).toUpperCase()
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  Layout.alignment: Qt.AlignVCenter
+                }
+
+                Item { Layout.fillWidth: true; implicitHeight: 1 }
+
+                PanelActionButton {
+                  iconText: "󰑐"
+                  tooltipText: root.t("vpn.refreshAll", "Refresh all")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  enabled: !!root.vpn && root.vpn.profiles.length > 0 && !root.vpn.busy
+                  opacity: enabled ? 1 : 0.55
+                  Layout.alignment: Qt.AlignVCenter
+                  onClicked: {
+                    root.profileNotice = ""
+                    if (root.vpn) root.vpn.refreshAllProfiles()
+                  }
                 }
               }
 
               Text {
-                visible: root.profileNotice !== ""
+                visible: !root.vpn || root.vpn.profiles.length === 0
                 width: parent.width
                 textFormat: Text.PlainText
-                text: root.profileNotice
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.Wrap
-              }
-
-              Text {
-                visible: !!root.vpn && root.vpn.profiles.length === 0
-                width: parent.width
-                textFormat: Text.PlainText
-                text: root.t("vpn.noProfilesHint", "Add a subscription or a VLESS link.")
+                text: root.t("vpn.noProfilesHint", "Add a subscription, a server link or YAML.")
                 color: root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
@@ -1462,531 +1573,644 @@ Panel {
                 Repeater {
                   model: root.vpn ? root.vpn.profiles : []
 
-                  delegate: Column {
-                    id: profileCard
+                  delegate: CursorSurface {
+                    id: profileRow
                     required property var modelData
-                    width: parent.width
-                    spacing: Style.space(4)
-
+                    width: parent ? parent.width : 0
+                    implicitHeight: Math.max(Style.space(44), profileContent.implicitHeight + Style.space(12))
                     readonly property bool isActive: !!root.vpn && root.vpn.profileId === modelData.id
-                    readonly property bool isManual: modelData.kind === "manual"
-                    readonly property bool expanded: root.expandedProfile === modelData.id
+                    hasCursor: root.hoveredProfile === modelData.id
+                    current: isActive
+                    foreground: root.foreground
 
-                    CursorSurface {
-                      id: profileRow
-                      width: parent.width
-                      implicitHeight: Math.max(Style.space(38), profileContent.implicitHeight + Style.space(12))
-                      hasCursor: root.hoveredProfile === modelData.id
-                      current: profileCard.isActive
-                      foreground: root.foreground
-
-                      MouseArea {
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onContainsMouseChanged: {
-                          if (containsMouse) root.hoveredProfile = modelData.id
-                          else if (root.hoveredProfile === modelData.id) root.hoveredProfile = ""
-                        }
-                        onClicked: {
-                          if (!root.vpn) return
-                          if (root.vpn.busy) {
-                            root.showProfileNotice(root.t("vpn.busy", "Please wait…"))
-                            return
-                          }
-                          if (!profileCard.isActive) {
-                            root.expandedProfile = profileCard.isManual ? modelData.id : ""
-                            root.vpn.setActiveProfile(modelData.id)
-                          } else if (profileCard.isManual) {
-                            root.expandedProfile = profileCard.expanded ? "" : modelData.id
-                          }
-                        }
+                    MouseArea {
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      cursorShape: Qt.PointingHandCursor
+                      onContainsMouseChanged: {
+                        if (containsMouse) root.hoveredProfile = modelData.id
+                        else if (root.hoveredProfile === modelData.id) root.hoveredProfile = ""
                       }
-
-                      Row {
-                        id: profileContent
-                        anchors.left: parent.left
-                        anchors.leftMargin: Style.space(10)
-                        anchors.right: profileActions.left
-                        anchors.rightMargin: Style.space(4)
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: Style.space(4)
-
-                        Text {
-                          width: Style.space(12)
-                          textFormat: Text.PlainText
-                          text: profileCard.isActive ? "✓" : ""
-                          color: profileCard.isActive ? root.foreground : root.dim
-                          font.family: root.fontFamily
-                          font.pixelSize: Style.font.bodySmall
-                          font.bold: true
+                      onClicked: {
+                        if (!root.vpn) return
+                        if (root.vpn.busy) {
+                          root.showProfileNotice(root.t("vpn.busy", "Please wait…"))
+                          return
                         }
-
-                        Column {
-                          width: Math.max(0, parent.width - Style.space(12) - parent.spacing)
-                          spacing: Style.space(2)
-
-                          Text {
-                            width: parent.width
-                            textFormat: Text.PlainText
-                            text: root.profileDisplayName(modelData)
-                            color: profileCard.isActive ? root.foreground : root.dim
-                            font.family: root.fontFamily
-                            font.pixelSize: Style.font.bodySmall
-                            font.bold: profileCard.isActive
-                            elide: Text.ElideRight
-                          }
-
-                          Text {
-                            width: parent.width
-                            textFormat: Text.PlainText
-                            text: Model.profileMetaLine(modelData, root.t, Commons.I18n.formatNumber, Commons.I18n.formatLocale, root.serverCountLabel)
-                            color: root.dim
-                            font.family: root.fontFamily
-                            font.pixelSize: Style.font.caption
-                            elide: Text.ElideRight
-                          }
-                        }
-                      }
-
-                      Row {
-                        id: profileActions
-                        anchors.right: parent.right
-                        anchors.rightMargin: Style.space(6)
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: Style.space(2)
-
-                        Text {
-                          visible: profileCard.isManual
-                          textFormat: Text.PlainText
-                          text: profileCard.expanded ? "󰅃" : "󰅀"
-                          color: root.dim
-                          font.family: root.fontFamily
-                          font.pixelSize: Style.font.bodySmall
-                          anchors.verticalCenter: parent.verticalCenter
-                        }
-
-                        PanelActionButton {
-                          iconText: "󰏫"
-                          tooltipText: root.t("vpn.profileDetails", "Profile details")
-                          foreground: root.foreground
-                          fontFamily: root.fontFamily
-                          enabled: !!root.vpn && !root.vpn.busy
-                          onClicked: root.openProfileDetails(modelData.id)
-                        }
-
-                        PanelActionButton {
-                          visible: modelData.kind === "subscription"
-                          iconText: "󰑐"
-                          tooltipText: root.t("vpn.refreshNow", "Refresh now")
-                          foreground: root.foreground
-                          fontFamily: root.fontFamily
-                          enabled: !!root.vpn && !root.vpn.busy
-                          onClicked: if (root.vpn) root.vpn.refreshProfile(modelData.id)
-                        }
-
-                        PanelActionButton {
-                          iconText: "󰆴"
-                          tooltipText: root.t("vpn.deleteProfile", "Delete profile")
-                          foreground: root.foreground
-                          hoverColor: root.urgent
-                          fontFamily: root.fontFamily
-                          enabled: !!root.vpn && !root.vpn.busy
-                          onClicked: root.removeProfilePrompt = modelData.id
-                        }
+                        if (profileRow.isActive) root.openProfileDetails(modelData.id)
+                        else root.vpn.setActiveProfile(modelData.id)
                       }
                     }
 
                     RowLayout {
-                      visible: root.removeProfilePrompt === modelData.id
-                      width: parent.width
+                      id: profileContent
+                      anchors.left: parent.left
+                      anchors.leftMargin: Style.space(10)
+                      anchors.right: parent.right
+                      anchors.rightMargin: Style.space(4)
+                      anchors.verticalCenter: parent.verticalCenter
                       spacing: Style.space(6)
 
                       Text {
-                        Layout.fillWidth: true
+                        Layout.preferredWidth: Style.space(12)
                         textFormat: Text.PlainText
-                        text: root.t("vpn.confirmDeleteProfile", "Delete profile?")
-                        color: root.urgent
+                        text: profileRow.isActive ? "✓" : ""
+                        color: profileRow.isActive ? root.foreground : root.dim
                         font.family: root.fontFamily
                         font.pixelSize: Style.font.bodySmall
-                        wrapMode: Text.Wrap
+                        font.bold: true
                         Layout.alignment: Qt.AlignVCenter
                       }
 
-                      Button {
-                        text: root.t("vpn.remove", "Remove")
-                        foreground: root.urgent
-                        accent: root.urgent
-                        fontFamily: root.fontFamily
-                        fontSize: Style.font.caption
-                        verticalPadding: Style.space(5)
-                        bordered: true
-                        Layout.alignment: Qt.AlignVCenter
-                        onClicked: {
-                          root.removeProfilePrompt = ""
-                          if (root.vpn) root.vpn.removeProfile(modelData.id)
+                      Column {
+                        Layout.fillWidth: true
+                        spacing: Style.space(1)
+
+                        Text {
+                          width: parent.width
+                          textFormat: Text.PlainText
+                          text: root.profileDisplayName(modelData)
+                          color: profileRow.isActive ? root.foreground : root.dim
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.bodySmall
+                          font.bold: profileRow.isActive
+                          elide: Text.ElideRight
+                        }
+
+                        Text {
+                          width: parent.width
+                          textFormat: Text.PlainText
+                          text: Model.profileMetaLine(modelData, root.t, Commons.I18n.formatNumber, Commons.I18n.formatLocale, root.serverCountLabel)
+                          color: root.dim
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.caption
+                          elide: Text.ElideRight
                         }
                       }
 
-                      Button {
-                        text: root.t("vpn.keep", "Keep")
+                      PanelActionButton {
+                        iconText: "󰏫"
+                        tooltipText: root.t("vpn.profileDetails", "Profile details")
                         foreground: root.foreground
                         fontFamily: root.fontFamily
-                        fontSize: Style.font.caption
-                        verticalPadding: Style.space(5)
-                        bordered: true
+                        enabled: !!root.vpn && !root.vpn.busy
                         Layout.alignment: Qt.AlignVCenter
-                        onClicked: root.removeProfilePrompt = ""
-                      }
-                    }
-
-                    Column {
-                      visible: profileCard.isManual && profileCard.expanded && root.removeProfilePrompt !== modelData.id
-                      width: parent.width
-                      spacing: Style.space(2)
-
-                      Repeater {
-                        model: profileCard.modelData.nodes || []
-
-                        delegate: Item {
-                          id: manualNode
-                          required property var modelData
-                          width: parent ? parent.width : 0
-                          implicitHeight: Math.max(manualNodeRow.implicitHeight, Style.space(24))
-                          height: implicitHeight
-
-                          RowLayout {
-                            id: manualNodeRow
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.leftMargin: Style.space(26)
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: Style.space(6)
-
-                            Text {
-                              Layout.fillWidth: true
-                              textFormat: Text.PlainText
-                              text: String(manualNode.modelData.name || "")
-                              color: root.dim
-                              font.family: root.fontFamily
-                              font.pixelSize: Style.font.bodySmall
-                              elide: Text.ElideRight
-                              Layout.alignment: Qt.AlignVCenter
-                            }
-
-                            PanelActionButton {
-                              iconText: "󰆴"
-                              tooltipText: root.t("vpn.removeNode", "Remove server")
-                              foreground: root.foreground
-                              hoverColor: root.urgent
-                              fontFamily: root.fontFamily
-                              enabled: !!root.vpn && !root.vpn.busy
-                              Layout.alignment: Qt.AlignVCenter
-                              onClicked: {
-                                if (root.vpn) root.vpn.removeManualNode(profileCard.modelData.id, manualNode.modelData.id)
-                              }
-                            }
-                          }
-                        }
+                        onClicked: root.openProfileDetails(modelData.id)
                       }
                     }
                   }
                 }
               }
-            }
 
-            // ---------- Add profile ----------
-            Column {
-              width: parent.width
-              spacing: Style.space(6)
-
-              PanelSectionHeader {
-                text: root.t("vpn.addProfile", "Add profile").toUpperCase()
+              Button {
+                width: parent.width
+                text: root.vpn && root.vpn.adding
+                  ? root.t("vpn.adding", "Adding…")
+                  : root.t("vpn.addProfile", "Add profile")
+                iconText: "󰐕"
                 foreground: root.foreground
                 fontFamily: root.fontFamily
-              }
-
-              RowLayout {
-                width: parent.width
-                spacing: Style.space(4)
-
-                Button {
-                  Layout.fillWidth: true
-                  text: root.t("vpn.addSubscriptionTab", "Subscription")
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  fontSize: Style.font.bodySmall
-                  verticalPadding: Style.space(6)
-                  bordered: true
-                  selected: root.addMode === "subscription"
-                  enabled: !(root.vpn && root.vpn.busy)
-                  onClicked: {
-                    if (root.addMode === "subscription") return
-                    root.addMode = "subscription"
-                    root.focusAddField()
-                  }
-                }
-
-                Button {
-                  Layout.fillWidth: true
-                  text: root.t("vpn.addVlessTab", "VLESS")
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  fontSize: Style.font.bodySmall
-                  verticalPadding: Style.space(6)
-                  bordered: true
-                  selected: root.addMode === "vless"
-                  enabled: !(root.vpn && root.vpn.busy)
-                  onClicked: {
-                    if (root.addMode === "vless") return
-                    root.addMode = "vless"
-                    root.focusAddField()
-                  }
-                }
-
-                Button {
-                  Layout.fillWidth: true
-                  text: root.t("vpn.addYamlTab", "YAML")
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  fontSize: Style.font.bodySmall
-                  verticalPadding: Style.space(6)
-                  bordered: true
-                  selected: root.addMode === "yaml"
-                  enabled: !(root.vpn && root.vpn.busy)
-                  onClicked: {
-                    if (root.addMode === "yaml") return
-                    root.addMode = "yaml"
-                    root.focusAddField()
-                  }
-                }
+                fontSize: Style.font.bodySmall
+                bordered: true
+                verticalPadding: Style.space(8)
+                enabled: !(root.vpn && root.vpn.busy)
+                opacity: enabled ? 1 : 0.55
+                onClicked: root.openAddPage(false)
               }
 
               Text {
-                visible: root.addMode === "subscription"
+                visible: root.profileNotice !== ""
                 width: parent.width
                 textFormat: Text.PlainText
-                text: root.t("vpn.subscriptionHint", "Clash/Mihomo HTTPS link")
+                text: root.profileNotice
                 color: root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.Wrap
               }
-
-              RowLayout {
-                visible: root.addMode === "subscription"
-                width: parent.width
-                spacing: Style.space(6)
-
-                TextField {
-                  id: subscriptionField
-                  Layout.fillWidth: true
-                  Layout.fillHeight: true
-                  text: root.subscriptionDraft
-                  placeholderText: "https://…"
-                  password: true
-                  foreground: root.foreground
-                  accent: root.accent
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                  verticalPadding: Style.space(7)
-                  onTextChanged: root.subscriptionDraft = text
-                  Keys.onEscapePressed: function(event) {
-                    root.page = 0
-                    focusContent()
-                    event.accepted = true
-                  }
-                  Keys.onReturnPressed: function(event) {
-                    root.saveSubscription()
-                    event.accepted = true
-                  }
-                }
-
-                Button {
-                  text: root.vpn && root.vpn.subscribing ? root.t("vpn.busy", "Please wait…") : root.t("vpn.add", "Add")
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  fontSize: Style.font.bodySmall
-                  verticalPadding: Style.space(7)
-                  bordered: true
-                  Layout.fillHeight: true
-                  Layout.alignment: Qt.AlignVCenter
-                  enabled: root.subscriptionDraft.trim() !== "" && !(root.vpn && root.vpn.busy)
-                  opacity: enabled ? 1 : 0.55
-                  onClicked: root.saveSubscription()
-                }
-              }
-
-              Column {
-                visible: root.addMode === "vless"
-                width: parent.width
-                spacing: Style.space(6)
-
-                Text {
-                  width: parent.width
-                  textFormat: Text.PlainText
-                  text: root.t("vpn.vlessHint", "One VLESS link per line.")
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                  wrapMode: Text.Wrap
-                }
-
-                BorderSurface {
-                  width: parent.width
-                  height: Style.space(60)
-                  color: "transparent"
-                  borderSpec: Border.controlSpec(vlessField.activeFocus ? "focus" : "normal", root.foreground, root.accent)
-                  radius: Style.cornerRadius
-
-                  TextArea {
-                    id: vlessField
-                    anchors.fill: parent
-                    anchors.leftMargin: Style.space(9)
-                    anchors.rightMargin: Style.space(9)
-                    anchors.topMargin: Style.space(5)
-                    anchors.bottomMargin: Style.space(5)
-                    text: root.vlessDraft
-                    placeholderText: "vless://…"
-                    color: root.foreground
-                    selectionColor: Style.selectionFillFor(root.foreground, root.accent)
-                    selectedTextColor: root.foreground
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.bodySmall
-                    wrapMode: TextArea.Wrap
-                    selectByMouse: true
-                    background: null
-                    onTextChanged: root.vlessDraft = text
-                    Keys.onEscapePressed: function(event) {
-                      root.page = 0
-                      focusContent()
-                      event.accepted = true
-                    }
-                  }
-                }
-
-                RowLayout {
-                  width: parent.width
-                  spacing: Style.space(6)
-
-                  Item { Layout.fillWidth: true; implicitHeight: 1 }
-
-                  Button {
-                    text: root.vpn && root.vpn.subscribing ? root.t("vpn.busy", "Please wait…") : root.t("vpn.addVless", "Add VLESS")
-                    foreground: root.foreground
-                    fontFamily: root.fontFamily
-                    fontSize: Style.font.bodySmall
-                    verticalPadding: Style.space(7)
-                    bordered: true
-                    enabled: root.vlessDraft.trim() !== "" && !(root.vpn && root.vpn.busy)
-                    opacity: enabled ? 1 : 0.55
-                    onClicked: root.saveVless()
-                  }
-                }
-              }
-
-              Column {
-                visible: root.addMode === "yaml"
-                width: parent.width
-                spacing: Style.space(6)
-
-                Text {
-                  width: parent.width
-                  textFormat: Text.PlainText
-                  text: root.t("vpn.yamlHint", "Paste a Clash/Mihomo YAML profile. A full profile keeps its own groups, rules and DNS.")
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                  wrapMode: Text.Wrap
-                }
-
-                RowLayout {
-                  width: parent.width
-                  spacing: Style.space(6)
-
-                  TextField {
-                    id: yamlName
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    text: root.yamlName
-                    placeholderText: root.t("vpn.profileNameOptional", "Name (optional)")
-                    foreground: root.foreground
-                    accent: root.accent
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.bodySmall
-                    verticalPadding: Style.space(7)
-                    onTextChanged: root.yamlName = text
-                  }
-                }
-
-                BorderSurface {
-                  width: parent.width
-                  height: Style.space(150)
-                  color: "transparent"
-                  borderSpec: Border.controlSpec(yamlField.activeFocus ? "focus" : "normal", root.foreground, root.accent)
-                  radius: Style.cornerRadius
-
-                  Flickable {
-                    anchors.fill: parent
-                    anchors.margins: Style.space(7)
-                    contentWidth: width
-                    contentHeight: yamlField.implicitHeight
-                    clip: true
-                    flickableDirection: Flickable.VerticalFlick
-                    interactive: contentHeight > height
-
-                    TextArea {
-                      id: yamlField
-                      width: parent.width
-                      text: root.yamlDraft
-                      placeholderText: "proxies:\n  - name: …"
-                      color: root.foreground
-                      selectionColor: Style.selectionFillFor(root.foreground, root.accent)
-                      selectedTextColor: root.foreground
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
-                      wrapMode: TextArea.NoWrap
-                      selectByMouse: true
-                      background: null
-                      onTextChanged: root.yamlDraft = text
-                      Keys.onEscapePressed: function(event) {
-                        root.page = 0
-                        focusContent()
-                        event.accepted = true
-                      }
-                    }
-                  }
-                }
-
-                RowLayout {
-                  width: parent.width
-                  spacing: Style.space(6)
-
-                  Item { Layout.fillWidth: true; implicitHeight: 1 }
-
-                  Button {
-                    text: root.vpn && root.vpn.subscribing ? root.t("vpn.busy", "Please wait…") : root.t("vpn.addYaml", "Add YAML")
-                    foreground: root.foreground
-                    fontFamily: root.fontFamily
-                    fontSize: Style.font.bodySmall
-                    verticalPadding: Style.space(7)
-                    bordered: true
-                    enabled: root.yamlDraft.trim() !== "" && !(root.vpn && root.vpn.busy)
-                    opacity: enabled ? 1 : 0.55
-                    onClicked: root.saveYamlDraft()
-                  }
-                }
-              }
             }
 
-            // ---------- Local port ----------
-            PanelSeparator {
-              foreground: root.foreground
-            }
+            PanelSeparator { foreground: root.foreground }
 
             Column {
               width: parent.width
               spacing: Style.space(6)
+
+              PanelSectionHeader {
+                text: root.t("vpn.connection", "Connection").toUpperCase()
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
+
+              CursorSurface {
+                id: routingSettingsRow
+                width: parent.width
+                implicitHeight: Math.max(Style.space(44), routingSettingsContent.implicitHeight + Style.space(12))
+                foreground: root.foreground
+                opacity: root.vpn && root.vpn.profiles.length > 0 ? 1 : 0.55
+
+                MouseArea {
+                  anchors.fill: parent
+                  enabled: !!root.vpn && root.vpn.profiles.length > 0 && !root.vpn.busy
+                  hoverEnabled: true
+                  cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                  onClicked: {
+                    root.page = 5
+                    root.focusContent()
+                  }
+                }
+
+                RowLayout {
+                  id: routingSettingsContent
+                  anchors.left: parent.left
+                  anchors.leftMargin: Style.space(10)
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(6)
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(8)
+
+                  Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: root.t("vpn.routing", "Routing")
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    elide: Text.ElideRight
+                    Layout.alignment: Qt.AlignVCenter
+                  }
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: root.routingSummary()
+                    color: root.vpn && root.vpn.routingError !== "" ? root.urgent : root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    elide: Text.ElideRight
+                    Layout.maximumWidth: Math.max(0, routingSettingsContent.width * 0.5)
+                    Layout.alignment: Qt.AlignVCenter
+                  }
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: "󰅂"
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    Layout.alignment: Qt.AlignVCenter
+                  }
+                }
+              }
+
+              Toggle {
+                width: parent.width
+                label: root.t("vpn.connectAutomatically", "Connect automatically")
+                checked: !!root.vpn && root.vpn.settingsState.connect_on_login === true
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                titleSize: Style.font.bodySmall
+                opacity: root.vpn && root.vpn.busy ? 0.6 : 1
+                onClicked: {
+                  if (!root.vpn || root.vpn.busy) return
+                  root.vpn.setSetting("connect_on_login", !(root.vpn.settingsState.connect_on_login === true))
+                }
+              }
+            }
+
+            PanelSeparator { foreground: root.foreground }
+
+            CursorSurface {
+              id: advancedRow
+              width: parent.width
+              implicitHeight: Math.max(Style.space(44), advancedContent.implicitHeight + Style.space(12))
+              foreground: root.foreground
+
+              MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                  root.page = 4
+                  root.focusContent()
+                }
+              }
+
+              RowLayout {
+                id: advancedContent
+                anchors.left: parent.left
+                anchors.leftMargin: Style.space(10)
+                anchors.right: parent.right
+                anchors.rightMargin: Style.space(6)
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Style.space(8)
+
+                Text {
+                  textFormat: Text.PlainText
+                  text: "󰒓"
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  Layout.alignment: Qt.AlignVCenter
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  textFormat: Text.PlainText
+                  text: root.t("vpn.showAdvanced", "Advanced")
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  elide: Text.ElideRight
+                  Layout.alignment: Qt.AlignVCenter
+                }
+
+                Text {
+                  textFormat: Text.PlainText
+                  text: root.advancedSummary()
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  Layout.alignment: Qt.AlignVCenter
+                }
+
+                Text {
+                  textFormat: Text.PlainText
+                  text: "󰅂"
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  Layout.alignment: Qt.AlignVCenter
+                }
+              }
+            }
+
+          }
+        }
+
+        // ---------- Routing ----------
+        Flickable {
+          id: routingFlick
+          visible: root.page === 5
+          focus: root.page === 5
+          width: parent.width + root.scrollReach
+          height: visible ? Math.min(routingColumn.implicitHeight, Style.space(640)) : 0
+          contentWidth: width
+          contentHeight: routingColumn.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+          flickableDirection: Flickable.VerticalFlick
+          interactive: contentHeight > height
+          Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_PageDown) {
+              routingFlick.contentY = Math.min(
+                Math.max(0, routingFlick.contentHeight - routingFlick.height),
+                routingFlick.contentY + routingFlick.height * 0.8
+              )
+              event.accepted = true
+            } else if (event.key === Qt.Key_PageUp) {
+              routingFlick.contentY = Math.max(0, routingFlick.contentY - routingFlick.height * 0.8)
+              event.accepted = true
+            } else if (event.key === Qt.Key_Escape) {
+              root.page = 1
+              event.accepted = true
+            }
+          }
+          ScrollBar.vertical: ScrollBar {
+            policy: ScrollBar.AsNeeded
+            width: Style.space(3)
+            padding: 0
+            contentItem: Rectangle {
+              radius: width / 2
+              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.4)
+            }
+            background: Rectangle { color: "transparent" }
+          }
+
+          Column {
+            id: routingColumn
+            width: routingFlick.width - root.scrollReach
+            spacing: Style.space(12)
+
+            Item {
+              width: parent.width
+              implicitHeight: Math.max(routingBack.implicitHeight, routingTitle.implicitHeight)
+
+              Button {
+                id: routingBack
+                text: root.t("vpn.back", "Back")
+                iconText: "󰁍"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                bordered: true
+                verticalPadding: Style.space(6)
+                onClicked: {
+                  root.page = 1
+                  root.focusContent()
+                }
+              }
+
+              Text {
+                id: routingTitle
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: root.t("vpn.routing", "Routing").toUpperCase()
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.title
+                font.bold: true
+              }
+            }
+
+            Column {
+              visible: (!!root.vpn && root.vpn.lastError !== "") || (!!root.vpn && root.vpn.routingError !== "")
+              width: parent.width
+              spacing: Style.space(6)
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.vpn && root.vpn.lastError !== ""
+                  ? root.vpn.errorText
+                  : (root.vpn ? root.vpn.localizedError(root.vpn.routingError) : "")
+                color: root.urgent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+              }
+
+              Button {
+                visible: !!root.vpn && root.vpn.lastError !== ""
+                text: root.t("vpn.dismiss", "Dismiss")
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.caption
+                verticalPadding: Style.space(5)
+                bordered: true
+                onClicked: if (root.vpn) root.vpn.dismissError()
+              }
+            }
+
+            Text {
+              visible: !!root.vpn && root.vpn.routingSource === "provider"
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.t("vpn.routingFromYamlHint", "This profile carries its own groups and rules. Pick a routing profile below to apply its rules instead.")
+              color: root.urgent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.Wrap
+            }
+
+            PanelSeparator { foreground: root.foreground }
+
+            PanelSectionHeader {
+              text: root.t("vpn.routingRules", "Rules").toUpperCase()
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(4)
+
+              Repeater {
+                model: root.routingOptions()
+
+                delegate: CursorSurface {
+                  id: routingOption
+                  required property var modelData
+                  width: parent ? parent.width : 0
+                  implicitHeight: Math.max(Style.space(48), routingOptionContent.implicitHeight + Style.space(14))
+                  current: root.routingOptionSelected(modelData.id)
+                  foreground: root.foreground
+
+                  MouseArea {
+                    anchors.fill: parent
+                    enabled: !!root.vpn && !root.vpn.busy
+                    hoverEnabled: true
+                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: root.applyRouting(routingOption.modelData.id)
+                  }
+
+                  RowLayout {
+                    id: routingOptionContent
+                    anchors.left: parent.left
+                    anchors.leftMargin: Style.space(10)
+                    anchors.right: parent.right
+                    anchors.rightMargin: Style.space(4)
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(6)
+
+                    Text {
+                      Layout.preferredWidth: Style.space(14)
+                      textFormat: Text.PlainText
+                      text: root.routingOptionSelected(routingOption.modelData.id) ? "✓" : ""
+                      color: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.bodySmall
+                      font.bold: true
+                      Layout.alignment: Qt.AlignVCenter
+                    }
+
+                    Column {
+                      Layout.fillWidth: true
+                      spacing: Style.space(1)
+
+                      Text {
+                        width: parent.width
+                        textFormat: Text.PlainText
+                        text: String(routingOption.modelData.title || "")
+                        color: root.foreground
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.bodySmall
+                        font.bold: root.routingOptionSelected(routingOption.modelData.id)
+                        elide: Text.ElideRight
+                      }
+
+                      Text {
+                        width: parent.width
+                        textFormat: Text.PlainText
+                        text: String(routingOption.modelData.subtitle || "")
+                        color: root.dim
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.caption
+                        elide: Text.ElideRight
+                      }
+                    }
+
+                    PanelActionButton {
+                      visible: routingOption.modelData.imported === true && String(routingOption.modelData.url || "") !== ""
+                      iconText: "󰑐"
+                      tooltipText: root.t("vpn.routingRefresh", "Refresh profile")
+                      foreground: root.foreground
+                      fontFamily: root.fontFamily
+                      enabled: !!root.vpn && !root.vpn.busy
+                      Layout.alignment: Qt.AlignVCenter
+                      onClicked: if (root.vpn) root.vpn.refreshRouting(routingOption.modelData.id)
+                    }
+
+                    PanelActionButton {
+                      visible: routingOption.modelData.imported === true
+                      iconText: "󰆴"
+                      tooltipText: root.t("vpn.routingDelete", "Delete profile")
+                      foreground: root.foreground
+                      hoverColor: root.urgent
+                      fontFamily: root.fontFamily
+                      enabled: !!root.vpn && !root.vpn.busy
+                      Layout.alignment: Qt.AlignVCenter
+                      onClicked: if (root.vpn) root.vpn.removeRouting(routingOption.modelData.id)
+                    }
+                  }
+                }
+              }
+            }
+
+            PanelSeparator { foreground: root.foreground }
+
+            InfoLabel {
+              text: root.t("vpn.routingAddRules", "Add custom rules").toUpperCase()
+            }
+
+            RowLayout {
+              width: parent.width
+              spacing: Style.space(6)
+
+              TextField {
+                id: routingField
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                text: root.routingDraft
+                placeholderText: root.t("vpn.routingAddPlaceholder", "https://…, incy://… or JSON")
+                foreground: root.foreground
+                accent: root.accent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                verticalPadding: Style.space(7)
+                onTextChanged: root.routingDraft = text
+                Keys.onEscapePressed: function(event) {
+                  root.page = 1
+                  root.focusContent()
+                  event.accepted = true
+                }
+                Keys.onReturnPressed: function(event) {
+                  root.addRoutingDraft()
+                  event.accepted = true
+                }
+              }
+
+              Button {
+                text: root.t("vpn.add", "Add")
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                verticalPadding: Style.space(7)
+                bordered: true
+                Layout.fillHeight: true
+                Layout.alignment: Qt.AlignVCenter
+                enabled: root.routingDraft.trim() !== "" && !(root.vpn && root.vpn.busy)
+                opacity: enabled ? 1 : 0.55
+                onClicked: root.addRoutingDraft()
+              }
+            }
+
+            Text {
+              visible: root.routingNotice !== ""
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.routingNotice
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
+          }
+        }
+
+        // ---------- Advanced ----------
+        Flickable {
+          id: advancedFlick
+          visible: root.page === 4
+          focus: root.page === 4
+          width: parent.width + root.scrollReach
+          height: visible ? Math.min(advancedColumn.implicitHeight, Style.space(640)) : 0
+          contentWidth: width
+          contentHeight: advancedColumn.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+          flickableDirection: Flickable.VerticalFlick
+          interactive: contentHeight > height
+          Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_PageDown) {
+              advancedFlick.contentY = Math.min(
+                Math.max(0, advancedFlick.contentHeight - advancedFlick.height),
+                advancedFlick.contentY + advancedFlick.height * 0.8
+              )
+              event.accepted = true
+            } else if (event.key === Qt.Key_PageUp) {
+              advancedFlick.contentY = Math.max(0, advancedFlick.contentY - advancedFlick.height * 0.8)
+              event.accepted = true
+            } else if (event.key === Qt.Key_Escape) {
+              root.page = 1
+              event.accepted = true
+            }
+          }
+          ScrollBar.vertical: ScrollBar {
+            policy: ScrollBar.AsNeeded
+            width: Style.space(3)
+            padding: 0
+            contentItem: Rectangle {
+              radius: width / 2
+              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.4)
+            }
+            background: Rectangle { color: "transparent" }
+          }
+
+          Column {
+            id: advancedColumn
+            width: advancedFlick.width - root.scrollReach
+            spacing: Style.space(12)
+
+            Item {
+              width: parent.width
+              implicitHeight: Math.max(advancedBack.implicitHeight, advancedTitle.implicitHeight)
+
+              Button {
+                id: advancedBack
+                text: root.t("vpn.back", "Back")
+                iconText: "󰁍"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                bordered: true
+                verticalPadding: Style.space(6)
+                onClicked: {
+                  root.page = 1
+                  root.focusContent()
+                }
+              }
+
+              Text {
+                id: advancedTitle
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: root.t("vpn.showAdvanced", "Advanced").toUpperCase()
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.title
+                font.bold: true
+              }
+            }
+
+            PanelSeparator { foreground: root.foreground }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(10)
 
               PanelSectionHeader {
                 text: root.t("vpn.port", "Local port").toUpperCase()
@@ -2023,7 +2247,7 @@ Panel {
                   onTextChanged: root.portDraft = text
                   Keys.onEscapePressed: function(event) {
                     root.page = 0
-                    focusContent()
+                    root.focusContent()
                     event.accepted = true
                   }
                   Keys.onReturnPressed: function(event) {
@@ -2033,7 +2257,6 @@ Panel {
                 }
 
                 Button {
-                  id: applyButton
                   text: root.t("vpn.apply", "Apply")
                   foreground: root.foreground
                   fontFamily: root.fontFamily
@@ -2060,539 +2283,389 @@ Panel {
                 font.pixelSize: Style.font.caption
                 wrapMode: Text.Wrap
               }
-            }
 
-            // ---------- On login ----------
-            PanelSeparator {
-              foreground: root.foreground
-            }
-
-            Column {
-              width: parent.width
-              spacing: Style.space(6)
+              PanelSeparator { foreground: root.foreground }
 
               PanelSectionHeader {
-                text: root.t("vpn.onLogin", "At system login").toUpperCase()
+                text: root.t("vpn.tunStack", "TUN stack").toUpperCase()
                 foreground: root.foreground
                 fontFamily: root.fontFamily
-              }
-
-              Toggle {
-                width: parent.width
-                label: root.t("vpn.connectAutomatically", "Connect automatically")
-                checked: !!root.vpn && root.vpn.settingsState.connect_on_login === true
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                titleSize: Style.font.bodySmall
-                opacity: root.vpn && root.vpn.busy ? 0.6 : 1
-                onClicked: {
-                  if (!root.vpn || root.vpn.busy) return
-                  root.vpn.setSetting("connect_on_login", !(root.vpn.settingsState.connect_on_login === true))
-                }
-              }
-
-              Text {
-                width: parent.width
-                textFormat: Text.PlainText
-                text: root.t("vpn.loginHint", "Uses the last profile, server and modes when the Omarchy session starts.")
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.Wrap
-              }
-            }
-
-            // ---------- Routing ----------
-            PanelSeparator {
-              foreground: root.foreground
-            }
-
-            Column {
-              width: parent.width
-              spacing: Style.space(6)
-
-              PanelSectionHeader {
-                text: root.t("vpn.routing", "Routing").toUpperCase()
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-              }
-
-              Text {
-                visible: !!root.vpn && root.vpn.routingSource === "provider"
-                width: parent.width
-                textFormat: Text.PlainText
-                text: root.t("vpn.routingProviderActive", "The subscription's own rules are used. Change this in the profile details.")
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.Wrap
               }
 
               RowLayout {
-                visible: !root.vpn || root.vpn.routingSource !== "provider"
                 width: parent.width
                 spacing: Style.space(4)
 
-                Button {
-                  Layout.fillWidth: true
-                  text: root.t("vpn.routingGlobal", "Through VPN")
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  fontSize: Style.font.caption
-                  verticalPadding: Style.space(6)
-                  horizontalPadding: Style.space(2)
-                  bordered: true
-                  selected: !!root.vpn && root.vpn.routingId === "builtin:global"
-                  enabled: !(root.vpn && root.vpn.busy)
-                  onClicked: if (root.vpn) root.vpn.setRouting("builtin:global")
-                }
-
-                Button {
-                  Layout.fillWidth: true
-                  text: root.t("vpn.routingDirect", "Direct")
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  fontSize: Style.font.caption
-                  verticalPadding: Style.space(6)
-                  horizontalPadding: Style.space(2)
-                  bordered: true
-                  selected: !!root.vpn && root.vpn.routingId === "builtin:direct"
-                  enabled: !(root.vpn && root.vpn.busy)
-                  onClicked: if (root.vpn) root.vpn.setRouting("builtin:direct")
-                }
-
-              }
-
-              Text {
-                visible: (!root.vpn || root.vpn.routingSource !== "provider") && root.routingBuiltinSelected()
-                width: parent.width
-                textFormat: Text.PlainText
-                text: root.routingDescription()
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.Wrap
-              }
-
-              InfoLabel {
-                visible: !!root.vpn && root.vpn.routingSource !== "provider" && root.vpn.routingProfiles.length > 0
-                text: root.t("vpn.routingImported", "Imported").toUpperCase()
-              }
-
-              Column {
-                visible: !!root.vpn && root.vpn.routingSource !== "provider" && root.vpn.routingProfiles.length > 0
-                width: parent.width
-                spacing: Style.space(2)
-
                 Repeater {
-                  model: root.vpn ? root.vpn.routingProfiles : []
+                  model: [
+                    { key: "gvisor", label: "gVisor" },
+                    { key: "mixed", label: "Mixed" },
+                    { key: "system", label: "System" }
+                  ]
 
-                  delegate: CursorSurface {
-                    id: routeRow
+                  delegate: Button {
                     required property var modelData
-                    width: parent ? parent.width : 0
-                    implicitHeight: Math.max(Style.space(36), routeContent.implicitHeight + Style.space(10))
-                    current: !!root.vpn && root.vpn.routingId === modelData.id
-                    hasCursor: root.hoveredRoute === modelData.id
+                    Layout.fillWidth: true
+                    text: modelData.label
                     foreground: root.foreground
-
-                    MouseArea {
-                      anchors.fill: parent
-                      hoverEnabled: true
-                      cursorShape: Qt.PointingHandCursor
-                      onContainsMouseChanged: {
-                        if (containsMouse) root.hoveredRoute = modelData.id
-                        else if (root.hoveredRoute === modelData.id) root.hoveredRoute = ""
-                      }
-                      onClicked: {
-                        if (!root.vpn) return
-                        if (root.vpn.busy) {
-                          root.showProfileNotice(root.t("vpn.busy", "Please wait…"))
-                          return
-                        }
-                        root.vpn.setRouting(modelData.id)
-                      }
-                    }
-
-                    RowLayout {
-                      id: routeContent
-                      anchors.left: parent.left
-                      anchors.leftMargin: Style.space(10)
-                      anchors.right: parent.right
-                      anchors.rightMargin: Style.space(4)
-                      anchors.verticalCenter: parent.verticalCenter
-                      spacing: Style.space(4)
-
-                      Text {
-                        Layout.preferredWidth: Style.space(12)
-                        textFormat: Text.PlainText
-                        text: root.vpn && root.vpn.routingId === routeRow.modelData.id ? "✓" : ""
-                        color: root.foreground
-                        font.family: root.fontFamily
-                        font.pixelSize: Style.font.bodySmall
-                        font.bold: true
-                      }
-
-                      Column {
-                        Layout.fillWidth: true
-                        spacing: Style.space(1)
-
-                        Text {
-                          width: parent.width
-                          textFormat: Text.PlainText
-                          text: String(routeRow.modelData.name || "")
-                          color: root.foreground
-                          font.family: root.fontFamily
-                          font.pixelSize: Style.font.bodySmall
-                          font.bold: !!root.vpn && root.vpn.routingId === routeRow.modelData.id
-                          elide: Text.ElideRight
-                        }
-
-                        Text {
-                          width: parent.width
-                          textFormat: Text.PlainText
-                          text: root.routingMeta(routeRow.modelData)
-                          color: root.dim
-                          font.family: root.fontFamily
-                          font.pixelSize: Style.font.caption
-                          elide: Text.ElideRight
-                        }
-                      }
-
-                      PanelActionButton {
-                        visible: String(routeRow.modelData.url || "") !== ""
-                        iconText: "󰑐"
-                        tooltipText: root.t("vpn.routingRefresh", "Refresh profile")
-                        foreground: root.foreground
-                        fontFamily: root.fontFamily
-                        enabled: !!root.vpn && !root.vpn.busy
-                        Layout.alignment: Qt.AlignVCenter
-                        onClicked: if (root.vpn) root.vpn.refreshRouting(routeRow.modelData.id)
-                      }
-
-                      PanelActionButton {
-                        iconText: "󰆴"
-                        tooltipText: root.t("vpn.routingDelete", "Delete profile")
-                        foreground: root.foreground
-                        hoverColor: root.urgent
-                        fontFamily: root.fontFamily
-                        enabled: !!root.vpn && !root.vpn.busy
-                        Layout.alignment: Qt.AlignVCenter
-                        onClicked: if (root.vpn) root.vpn.removeRouting(routeRow.modelData.id)
-                      }
-                    }
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.caption
+                    verticalPadding: Style.space(6)
+                    horizontalPadding: Style.space(2)
+                    bordered: true
+                    selected: !!root.vpn && String(root.vpn.settingsState.tun_stack || "gvisor") === modelData.key
+                    enabled: !!root.vpn && !root.vpn.busy
+                    onClicked: root.setTunStack(modelData.key)
                   }
                 }
               }
 
-              Text {
-                visible: !!root.vpn && root.vpn.routingError !== ""
-                width: parent.width
-                textFormat: Text.PlainText
-                text: root.vpn ? root.vpn.localizedError(root.vpn.routingError) : ""
-                color: root.urgent
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.Wrap
-                maximumLineCount: 3
-                elide: Text.ElideRight
-              }
-
-              Item { width: 1; height: Style.space(4) }
-
-              InfoLabel {
-                visible: !root.vpn || root.vpn.routingSource !== "provider"
-                text: root.t("vpn.routingAddByLink", "Add by link").toUpperCase()
-              }
-
               RowLayout {
-                visible: !root.vpn || root.vpn.routingSource !== "provider"
                 width: parent.width
                 spacing: Style.space(6)
 
+                Text {
+                  textFormat: Text.PlainText
+                  text: "MTU"
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  Layout.alignment: Qt.AlignVCenter
+                }
+
                 TextField {
-                  id: routingField
-                  Layout.fillWidth: true
+                  id: tunMtuField
+                  Layout.preferredWidth: Style.space(76)
                   Layout.fillHeight: true
-                  text: root.routingDraft
-                  placeholderText: root.t("vpn.routingAddPlaceholder", "https://…, incy://… or JSON")
+                  text: root.tunMtuDraft
                   foreground: root.foreground
                   accent: root.accent
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.bodySmall
+                  horizontalAlignment: TextInput.AlignHCenter
                   verticalPadding: Style.space(7)
-                  onTextChanged: root.routingDraft = text
-                  Keys.onEscapePressed: function(event) {
-                    root.page = 0
-                    focusContent()
-                    event.accepted = true
-                  }
-                  Keys.onReturnPressed: function(event) {
-                    root.addRoutingDraft()
-                    event.accepted = true
-                  }
+                  validator: IntValidator { bottom: 1280; top: 9000 }
+                  onTextChanged: root.tunMtuDraft = text
+                  Keys.onReturnPressed: root.applyTunMtu()
                 }
 
                 Button {
-                  text: root.t("vpn.add", "Add")
+                  text: root.t("vpn.apply", "Apply")
                   foreground: root.foreground
                   fontFamily: root.fontFamily
                   fontSize: Style.font.bodySmall
                   verticalPadding: Style.space(7)
                   bordered: true
-                  Layout.fillHeight: true
-                  Layout.alignment: Qt.AlignVCenter
-                  enabled: root.routingDraft.trim() !== "" && !(root.vpn && root.vpn.busy)
+                  enabled: !!root.vpn && !root.vpn.busy
                   opacity: enabled ? 1 : 0.55
-                  onClicked: root.addRoutingDraft()
+                  onClicked: root.applyTunMtu()
                 }
+
+                Item { Layout.fillWidth: true; implicitHeight: 1 }
               }
 
-            }
-
-
-            // ---------- Advanced ----------
-            PanelSeparator {
-              foreground: root.foreground
-            }
-
-            Column {
-              width: parent.width
-              spacing: Style.space(6)
-
-              Button {
-                width: parent.width
-                text: root.advancedOpen
-                  ? root.t("vpn.hideAdvanced", "Hide advanced")
-                  : root.t("vpn.showAdvanced", "Advanced")
-                iconText: root.advancedOpen ? "󰅃" : "󰅀"
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                fontSize: Style.font.bodySmall
-                verticalPadding: Style.space(6)
-                bordered: true
-                onClicked: root.advancedOpen = !root.advancedOpen
-              }
+              PanelSeparator { foreground: root.foreground }
 
               Column {
-                visible: root.advancedOpen
                 width: parent.width
-                spacing: Style.space(8)
+                spacing: Style.space(6)
 
-                Text {
-                  width: parent.width
-                  textFormat: Text.PlainText
-                  text: root.t("vpn.tunStack", "TUN stack").toUpperCase()
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                }
-
-                RowLayout {
-                  width: parent.width
-                  spacing: Style.space(4)
-
-                  Repeater {
-                    model: [
-                      { key: "gvisor", label: "gVisor" },
-                      { key: "mixed", label: "Mixed" },
-                      { key: "system", label: "System" }
-                    ]
-
-                    delegate: Button {
-                      required property var modelData
-                      Layout.fillWidth: true
-                      text: modelData.label
-                      foreground: root.foreground
-                      fontFamily: root.fontFamily
-                      fontSize: Style.font.caption
-                      verticalPadding: Style.space(6)
-                      horizontalPadding: Style.space(2)
-                      bordered: true
-                      selected: !!root.vpn && String(root.vpn.settingsState.tun_stack || "gvisor") === modelData.key
-                      enabled: !!root.vpn && !root.vpn.busy
-                      onClicked: root.setTunStack(modelData.key)
-                    }
-                  }
+                PanelSectionHeader {
+                  text: root.t("vpn.diagnostics", "Diagnostics").toUpperCase()
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
                 }
 
                 RowLayout {
                   width: parent.width
                   spacing: Style.space(6)
 
-                  Text {
-                    textFormat: Text.PlainText
-                    text: "MTU"
-                    color: root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                    Layout.alignment: Qt.AlignVCenter
-                  }
-
-                  TextField {
-                    id: tunMtuField
-                    Layout.preferredWidth: Style.space(76)
-                    Layout.fillHeight: true
-                    text: root.tunMtuDraft
-                    foreground: root.foreground
-                    accent: root.accent
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.bodySmall
-                    horizontalAlignment: TextInput.AlignHCenter
-                    verticalPadding: Style.space(7)
-                    validator: IntValidator { bottom: 1280; top: 9000 }
-                    onTextChanged: root.tunMtuDraft = text
-                    Keys.onReturnPressed: root.applyTunMtu()
-                  }
-
                   Button {
-                    text: root.t("vpn.apply", "Apply")
+                    Layout.fillWidth: true
+                    text: root.vpn && root.vpn.busy && root.vpn.actionName === "doctor"
+                      ? root.t("vpn.busy", "Please wait…")
+                      : root.t("vpn.doctor", "Run diagnostics")
                     foreground: root.foreground
                     fontFamily: root.fontFamily
                     fontSize: Style.font.bodySmall
                     verticalPadding: Style.space(7)
                     bordered: true
-                    enabled: !!root.vpn && !root.vpn.busy
+                    enabled: !(root.vpn && root.vpn.busy)
                     opacity: enabled ? 1 : 0.55
-                    onClicked: root.applyTunMtu()
+                    onClicked: if (root.vpn) root.vpn.runDoctor()
                   }
 
-                  Item { Layout.fillWidth: true; implicitHeight: 1 }
+                  Button {
+                    visible: !!root.vpn && !!root.vpn.doctorResult
+                    Layout.fillWidth: true
+                    text: root.t("vpn.copyReport", "Copy report")
+                    iconText: "󰆏"
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.bodySmall
+                    verticalPadding: Style.space(7)
+                    bordered: true
+                    onClicked: if (root.vpn) root.vpn.copyText(root.reportText())
+                  }
                 }
 
-                Text {
+                Column {
                   width: parent.width
-                  textFormat: Text.PlainText
-                  text: root.t("vpn.advancedHint", "Changing these settings restarts the core and briefly drops the connection.")
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                  wrapMode: Text.Wrap
+                  spacing: Style.space(3)
+                  visible: !!root.vpn && !!root.vpn.doctorResult
+
+                  Repeater {
+                    model: root.vpn && root.vpn.doctorResult && Array.isArray(root.vpn.doctorResult.checks) ? root.vpn.doctorResult.checks : []
+
+                    delegate: RowLayout {
+                      required property var modelData
+                      width: parent.width
+                      spacing: Style.space(8)
+
+                      Text {
+                        textFormat: Text.PlainText
+                        text: modelData.ok ? root.t("vpn.checkOk", "OK") : root.t("vpn.checkFail", "FAIL")
+                        color: modelData.ok ? root.foreground : root.urgent
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.caption
+                        font.bold: true
+                        Layout.preferredWidth: Style.space(48)
+                        Layout.alignment: Qt.AlignTop
+                      }
+
+                      Text {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        text: root.checkLabel(modelData.id)
+                        color: root.foreground
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.caption
+                        elide: Text.ElideRight
+                        Layout.alignment: Qt.AlignTop
+                      }
+
+                      Text {
+                        id: checkDetail
+                        textFormat: Text.PlainText
+                        text: String(modelData.detail || "")
+                        color: root.dim
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.caption
+                        elide: Text.ElideRight
+                        horizontalAlignment: Text.AlignRight
+                        Layout.preferredWidth: Math.max(0, parent.width * 0.42)
+                        Layout.alignment: Qt.AlignTop
+
+                        MouseArea {
+                          id: checkDetailHover
+                          anchors.fill: parent
+                          hoverEnabled: true
+                        }
+
+                        PanelToolTip {
+                          visible: checkDetailHover.containsMouse && checkDetail.text !== ""
+                          text: checkDetail.text
+                          fontFamily: root.fontFamily
+                        }
+                      }
+                    }
+                  }
                 }
               }
-            }
 
-            // ---------- Diagnostics ----------
-            PanelSeparator {
-              foreground: root.foreground
+            }
+          }
+        }
+
+        // ---------- Add profile ----------
+        Flickable {
+          id: addFlick
+          visible: root.page === 3
+          focus: root.page === 3
+          width: parent.width + root.scrollReach
+          height: visible ? Math.min(addColumn.implicitHeight, Style.space(640)) : 0
+          contentWidth: width
+          contentHeight: addColumn.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+          flickableDirection: Flickable.VerticalFlick
+          interactive: contentHeight > height
+          Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_PageDown) {
+              addFlick.contentY = Math.min(
+                Math.max(0, addFlick.contentHeight - addFlick.height),
+                addFlick.contentY + addFlick.height * 0.8
+              )
+              event.accepted = true
+            } else if (event.key === Qt.Key_PageUp) {
+              addFlick.contentY = Math.max(0, addFlick.contentY - addFlick.height * 0.8)
+              event.accepted = true
+            } else if (event.key === Qt.Key_Escape) {
+              root.page = root.addFromMain ? 0 : 1
+              root.addFromMain = false
+              event.accepted = true
+            }
+          }
+          ScrollBar.vertical: ScrollBar {
+            policy: ScrollBar.AsNeeded
+            width: Style.space(3)
+            padding: 0
+            contentItem: Rectangle {
+              radius: width / 2
+              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.4)
+            }
+            background: Rectangle { color: "transparent" }
+          }
+
+          Column {
+            id: addColumn
+            width: addFlick.width - root.scrollReach
+            spacing: Style.space(12)
+
+            Item {
+              width: parent.width
+              implicitHeight: Math.max(addBack.implicitHeight, addTitle.implicitHeight)
+
+              Button {
+                id: addBack
+                text: root.t("vpn.back", "Back")
+                iconText: "󰁍"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                bordered: true
+                verticalPadding: Style.space(6)
+                onClicked: {
+                  root.page = root.addFromMain ? 0 : 1
+                  root.addFromMain = false
+                  root.focusContent()
+                }
+              }
+
+              Text {
+                id: addTitle
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: root.t("vpn.addProfile", "Add profile").toUpperCase()
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.title
+                font.bold: true
+              }
             }
 
             Column {
+              visible: !!root.vpn && root.vpn.lastError !== ""
               width: parent.width
               spacing: Style.space(6)
-
-              PanelSectionHeader {
-                text: root.t("vpn.diagnostics", "Diagnostics").toUpperCase()
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-              }
 
               Text {
                 width: parent.width
                 textFormat: Text.PlainText
-                text: root.t("vpn.diagnosticsHint", "Core, controller and TUN")
-                color: root.dim
+                text: root.vpn ? root.vpn.errorText : ""
+                color: root.urgent
                 font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
+                font.pixelSize: Style.font.bodySmall
                 wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
               }
 
-              RowLayout {
-                width: parent.width
-                spacing: Style.space(6)
-
-                Button {
-                  Layout.fillWidth: true
-                  text: root.vpn && root.vpn.busy && root.vpn.actionName === "doctor" ? root.t("vpn.busy", "Please wait…") : root.t("vpn.doctor", "Run diagnostics")
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  fontSize: Style.font.bodySmall
-                  verticalPadding: Style.space(7)
-                  bordered: true
-                  enabled: !(root.vpn && root.vpn.busy)
-                  opacity: enabled ? 1 : 0.55
-                  onClicked: if (root.vpn) root.vpn.runDoctor()
-                }
-
-                Button {
-                  visible: !!root.vpn && !!root.vpn.doctorResult
-                  Layout.fillWidth: true
-                  text: root.t("vpn.copyReport", "Copy report")
-                  iconText: "󰆏"
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  fontSize: Style.font.bodySmall
-                  verticalPadding: Style.space(7)
-                  bordered: true
-                  onClicked: if (root.vpn) root.vpn.copyText(root.reportText())
-                }
+              Button {
+                text: root.t("vpn.dismiss", "Dismiss")
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.caption
+                verticalPadding: Style.space(5)
+                bordered: true
+                onClicked: if (root.vpn) root.vpn.dismissError()
               }
+            }
 
-              Column {
-                width: parent.width
-                spacing: Style.space(3)
-                visible: !!root.vpn && !!root.vpn.doctorResult
+            PanelSeparator { foreground: root.foreground }
 
-                Repeater {
-                  model: root.vpn && root.vpn.doctorResult && Array.isArray(root.vpn.doctorResult.checks) ? root.vpn.doctorResult.checks : []
+            BorderSurface {
+              width: parent.width
+              height: Style.space(132)
+              color: "transparent"
+              borderSpec: Border.controlSpec(addInput.activeFocus ? "focus" : "normal", root.foreground, root.accent)
+              radius: Style.cornerRadius
 
-                  delegate: RowLayout {
-                    required property var modelData
-                    width: parent.width
-                    spacing: Style.space(8)
-
-                    Text {
-                      textFormat: Text.PlainText
-                      text: modelData.ok ? root.t("vpn.checkOk", "OK") : root.t("vpn.checkFail", "FAIL")
-                      color: modelData.ok ? root.foreground : root.urgent
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
-                      font.bold: true
-                      Layout.preferredWidth: Style.space(48)
-                      Layout.alignment: Qt.AlignTop
-                    }
-
-                    Text {
-                      Layout.fillWidth: true
-                      textFormat: Text.PlainText
-                      text: root.checkLabel(modelData.id)
-                      color: root.foreground
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
-                      elide: Text.ElideRight
-                      Layout.alignment: Qt.AlignTop
-                    }
-
-                    Text {
-                      id: checkDetail
-                      textFormat: Text.PlainText
-                      text: String(modelData.detail || "")
-                      color: root.dim
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
-                      elide: Text.ElideRight
-                      horizontalAlignment: Text.AlignRight
-                      Layout.preferredWidth: Math.max(0, parent.width * 0.42)
-                      Layout.alignment: Qt.AlignTop
-
-                      MouseArea {
-                        id: checkDetailHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                      }
-
-                      PanelToolTip {
-                        visible: checkDetailHover.containsMouse && checkDetail.text !== ""
-                        text: checkDetail.text
-                        fontFamily: root.fontFamily
-                      }
-                    }
-                  }
+              TextArea {
+                id: addInput
+                anchors.fill: parent
+                anchors.leftMargin: Style.space(10)
+                anchors.rightMargin: Style.space(10)
+                anchors.topMargin: Style.space(7)
+                anchors.bottomMargin: Style.space(7)
+                text: root.addDraft
+                placeholderText: "https://…\n\nvless://…\nvmess://…\ntrojan://…\n\nproxies:"
+                color: root.foreground
+                selectionColor: Style.selectionFillFor(root.foreground, root.accent)
+                selectedTextColor: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                wrapMode: TextArea.Wrap
+                selectByMouse: true
+                background: null
+                onTextChanged: root.addDraft = text
+                Keys.onEscapePressed: function(event) {
+                  root.page = root.addFromMain ? 0 : 1
+                  root.addFromMain = false
+                  root.focusContent()
+                  event.accepted = true
                 }
               }
             }
+
+            RowLayout {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Rectangle {
+                visible: root.addDraft.trim() !== ""
+                height: Style.space(24)
+                width: kindLabel.implicitWidth + Style.space(18)
+                radius: height / 2
+                color: {
+                  var kind = root.addInputKind(root.addDraft)
+                  if (kind === "unknown") return Qt.rgba(root.urgent.r, root.urgent.g, root.urgent.b, 0.14)
+                  return Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.16)
+                }
+
+                Text {
+                  id: kindLabel
+                  anchors.centerIn: parent
+                  textFormat: Text.PlainText
+                  text: root.addKindLabel(root.addDraft)
+                  color: root.addInputKind(root.addDraft) === "unknown" ? root.urgent : root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                }
+              }
+
+              Item { Layout.fillWidth: true; implicitHeight: 1 }
+            }
+
+            Button {
+              width: parent.width
+              text: root.vpn && root.vpn.adding
+                ? root.t("vpn.adding", "Adding…")
+                : root.t("vpn.add", "Add")
+              iconText: "󰐕"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              fontSize: Style.font.bodySmall
+              bordered: true
+              verticalPadding: Style.space(9)
+              enabled: root.addDraft.trim() !== "" && !(root.vpn && root.vpn.busy)
+              opacity: enabled ? 1 : 0.55
+              onClicked: root.submitAdd()
+            }
           }
         }
+
 
         Flickable {
           id: detailsFlick
@@ -2675,15 +2748,35 @@ Panel {
               }
             }
 
-            Text {
-              visible: root.detailsNotice !== ""
+            Column {
               width: parent.width
-              textFormat: Text.PlainText
-              text: root.detailsNotice
-              color: root.urgent
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.Wrap
+              spacing: Style.space(6)
+              visible: (!!root.vpn && root.vpn.lastError !== "") || root.detailsNotice !== ""
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.detailsNotice !== "" ? root.detailsNotice : (root.vpn ? root.vpn.errorText : "")
+                color: root.urgent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+              }
+
+              Button {
+                text: root.t("vpn.dismiss", "Dismiss")
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.caption
+                verticalPadding: Style.space(5)
+                bordered: true
+                onClicked: {
+                  root.detailsNotice = ""
+                  if (root.vpn) root.vpn.dismissError()
+                }
+              }
             }
 
             PanelSeparator { foreground: root.foreground }
@@ -2727,43 +2820,6 @@ Panel {
                   opacity: enabled ? 1 : 0.55
                   onClicked: root.saveDetailsName()
                 }
-              }
-            }
-
-            Column {
-              visible: !!root.detailProfile && root.detailProfile.kind !== "manual"
-              width: parent.width
-              spacing: Style.space(6)
-
-              PanelSectionHeader {
-                text: root.t("vpn.routing", "Routing").toUpperCase()
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-              }
-
-              Toggle {
-                width: parent.width
-                label: root.t("vpn.useProviderRules", "Use the subscription's own rules")
-                checked: !!root.detailProfile && root.detailProfile.config_mode === "native"
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                titleSize: Style.font.bodySmall
-                opacity: root.vpn && root.vpn.busy ? 0.6 : 1
-                onClicked: root.setDetailsMode(
-                  root.detailProfile && root.detailProfile.config_mode === "native" ? "managed" : "native"
-                )
-              }
-
-              Text {
-                width: parent.width
-                textFormat: Text.PlainText
-                text: root.detailProfile && root.detailProfile.config_mode === "native"
-                  ? root.t("vpn.providerRulesOn", "The subscription's groups and rules are used. Omahomo still keeps ports, TUN and the controller safe.")
-                  : root.t("vpn.providerRulesOff", "Omahomo uses its own simple rules: all traffic through the selected server, private networks direct.")
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.Wrap
               }
             }
 
@@ -2834,6 +2890,20 @@ Panel {
               }
 
               Button {
+                width: parent.width
+                text: root.t("vpn.refreshNow", "Refresh now")
+                iconText: "󰑐"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                verticalPadding: Style.space(7)
+                bordered: true
+                enabled: !!root.detailProfile && !root.vpn.busy
+                opacity: enabled ? 1 : 0.55
+                onClicked: if (root.vpn) root.vpn.refreshProfile(root.detailsProfileId)
+              }
+
+              Button {
                 visible: !!root.detailProfile && String(root.detailProfile.homepage || "") !== ""
                 text: root.t("vpn.openHomepage", "Open provider page")
                 iconText: "󰏌"
@@ -2849,95 +2919,225 @@ Panel {
             PanelSeparator { foreground: root.foreground }
 
             Column {
+              visible: !!root.detailProfile && root.detailProfile.kind === "manual"
               width: parent.width
               spacing: Style.space(6)
 
               PanelSectionHeader {
-                text: root.t("vpn.yaml", "YAML").toUpperCase()
+                text: root.t("vpn.servers", "Servers").toUpperCase()
                 foreground: root.foreground
                 fontFamily: root.fontFamily
               }
 
-              Text {
+              Column {
                 width: parent.width
-                textFormat: Text.PlainText
-                text: root.detailProfile && root.detailProfile.kind === "local"
-                  ? root.t("vpn.yamlEditHint", "Editing this profile replaces its saved YAML. The app still forces ports, TUN and the controller.")
-                  : root.t("vpn.yamlReadHint", "Read-only. Refreshing a subscription replaces this YAML; use a local profile to edit it.")
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.Wrap
-              }
+                spacing: Style.space(2)
 
-              BorderSurface {
-                width: parent.width
-                height: Style.space(210)
-                color: "transparent"
-                borderSpec: Border.controlSpec(detailsYamlField.activeFocus ? "focus" : "normal", root.foreground, root.accent)
-                radius: Style.cornerRadius
+                Repeater {
+                  model: root.detailProfile && Array.isArray(root.detailProfile.nodes) ? root.detailProfile.nodes : []
 
-                Flickable {
-                  anchors.fill: parent
-                  anchors.margins: Style.space(7)
-                  contentWidth: width
-                  contentHeight: detailsYamlField.implicitHeight
-                  clip: true
-                  flickableDirection: Flickable.VerticalFlick
-                  interactive: contentHeight > height
-
-                  TextArea {
-                    id: detailsYamlField
+                  delegate: RowLayout {
+                    id: detailNodeRow
+                    required property var modelData
                     width: parent.width
-                    text: root.detailsYaml
-                    readOnly: !root.detailProfile || root.detailProfile.kind !== "local"
-                    color: root.foreground
-                    selectionColor: Style.selectionFillFor(root.foreground, root.accent)
-                    selectedTextColor: root.foreground
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                    wrapMode: TextArea.NoWrap
-                    selectByMouse: true
-                    background: null
-                    onTextChanged: {
-                      if (root.detailsYaml !== text) {
-                        root.detailsYaml = text
-                        root.detailsDirty = true
+                    spacing: Style.space(6)
+
+                    Text {
+                      Layout.fillWidth: true
+                      textFormat: Text.PlainText
+                      text: String(detailNodeRow.modelData.name || "")
+                      color: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.bodySmall
+                      elide: Text.ElideRight
+                      Layout.alignment: Qt.AlignVCenter
+                    }
+
+                    PanelActionButton {
+                      iconText: "󰆴"
+                      tooltipText: root.t("vpn.removeNode", "Remove server")
+                      foreground: root.foreground
+                      hoverColor: root.urgent
+                      fontFamily: root.fontFamily
+                      enabled: !!root.vpn && !root.vpn.busy
+                      Layout.alignment: Qt.AlignVCenter
+                      onClicked: {
+                        if (root.vpn) root.vpn.removeManualNode(root.detailsProfileId, detailNodeRow.modelData.id)
                       }
                     }
                   }
                 }
               }
+            }
 
-              RowLayout {
+            PanelSeparator { foreground: root.foreground }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Button {
+                width: parent.width
+                text: root.detailsYamlOpen
+                  ? root.t("vpn.hideYaml", "Hide YAML")
+                  : root.t("vpn.showYaml", "Show YAML")
+                iconText: root.detailsYamlOpen ? "󰅃" : "󰅀"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                verticalPadding: Style.space(6)
+                bordered: true
+                onClicked: root.detailsYamlOpen = !root.detailsYamlOpen
+              }
+
+              Column {
+                visible: root.detailsYamlOpen
                 width: parent.width
                 spacing: Style.space(6)
 
-                Button {
-                  visible: !!root.detailProfile && root.detailProfile.kind === "local"
-                  text: root.vpn && root.vpn.busy ? root.t("vpn.busy", "Please wait…") : root.t("vpn.saveYaml", "Save YAML")
-                  foreground: root.foreground
-                  fontFamily: root.fontFamily
-                  fontSize: Style.font.bodySmall
-                  verticalPadding: Style.space(7)
-                  bordered: true
-                  enabled: root.detailsDirty && !root.vpn.busy
-                  opacity: enabled ? 1 : 0.55
-                  onClicked: root.saveDetailsYaml()
+                Text {
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  text: root.detailProfile && root.detailProfile.kind === "local"
+                    ? root.t("vpn.yamlEditHint", "Saving replaces this profile's YAML. Ports, TUN and the controller stay managed by Omahomo.")
+                    : root.t("vpn.yamlReadHint", "Read-only. A subscription refresh replaces this YAML.")
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+
+                BorderSurface {
+                  width: parent.width
+                  height: Style.space(190)
+                  color: "transparent"
+                  borderSpec: Border.controlSpec(detailsYamlField.activeFocus ? "focus" : "normal", root.foreground, root.accent)
+                  radius: Style.cornerRadius
+
+                  Flickable {
+                    anchors.fill: parent
+                    anchors.margins: Style.space(7)
+                    contentWidth: width
+                    contentHeight: detailsYamlField.implicitHeight
+                    clip: true
+                    flickableDirection: Flickable.VerticalFlick
+                    interactive: contentHeight > height
+
+                    TextArea {
+                      id: detailsYamlField
+                      width: parent.width
+                      text: root.detailsYaml
+                      readOnly: !root.detailProfile || root.detailProfile.kind !== "local"
+                      color: root.foreground
+                      selectionColor: Style.selectionFillFor(root.foreground, root.accent)
+                      selectedTextColor: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      wrapMode: TextArea.NoWrap
+                      selectByMouse: true
+                      background: null
+                      onTextChanged: {
+                        if (root.detailsYaml !== text) {
+                          root.detailsYaml = text
+                          root.detailsDirty = true
+                        }
+                      }
+                    }
+                  }
+                }
+
+                RowLayout {
+                  width: parent.width
+                  spacing: Style.space(6)
+
+                  Button {
+                    visible: !!root.detailProfile && root.detailProfile.kind === "local"
+                    text: root.vpn && root.vpn.busy ? root.t("vpn.busy", "Please wait…") : root.t("vpn.saveYaml", "Save YAML")
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.bodySmall
+                    verticalPadding: Style.space(7)
+                    bordered: true
+                    enabled: root.detailsDirty && !root.vpn.busy
+                    opacity: enabled ? 1 : 0.55
+                    onClicked: root.saveDetailsYaml()
+                  }
+
+                  Button {
+                    text: root.t("vpn.reloadYaml", "Reload")
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.bodySmall
+                    verticalPadding: Style.space(7)
+                    bordered: true
+                    enabled: !root.vpn.busy
+                    onClicked: root.reloadProfileSource()
+                  }
+
+                  Item { Layout.fillWidth: true; implicitHeight: 1 }
+                }
+              }
+            }
+
+            PanelSeparator { foreground: root.foreground }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Button {
+                width: parent.width
+                text: root.t("vpn.deleteProfile", "Delete profile")
+                iconText: "󰆴"
+                foreground: root.urgent
+                accent: root.urgent
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                verticalPadding: Style.space(7)
+                bordered: true
+                enabled: !!root.detailProfile && !root.vpn.busy
+                opacity: enabled ? 1 : 0.55
+                onClicked: root.detailsDeletePrompt = !root.detailsDeletePrompt
+              }
+
+              RowLayout {
+                visible: root.detailsDeletePrompt
+                width: parent.width
+                spacing: Style.space(6)
+
+                Text {
+                  Layout.fillWidth: true
+                  textFormat: Text.PlainText
+                  text: root.t("vpn.confirmDeleteProfile", "Delete profile?")
+                  color: root.urgent
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  wrapMode: Text.Wrap
+                  Layout.alignment: Qt.AlignVCenter
                 }
 
                 Button {
-                  text: root.t("vpn.reloadYaml", "Reload")
-                  foreground: root.foreground
+                  text: root.t("vpn.remove", "Remove")
+                  foreground: root.urgent
+                  accent: root.urgent
                   fontFamily: root.fontFamily
-                  fontSize: Style.font.bodySmall
-                  verticalPadding: Style.space(7)
+                  fontSize: Style.font.caption
+                  verticalPadding: Style.space(5)
                   bordered: true
-                  enabled: !root.vpn.busy
-                  onClicked: root.reloadProfileSource()
+                  Layout.alignment: Qt.AlignVCenter
+                  onClicked: root.deleteDetailsProfile()
                 }
 
-                Item { Layout.fillWidth: true; implicitHeight: 1 }
+                Button {
+                  text: root.t("vpn.keep", "Keep")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  verticalPadding: Style.space(5)
+                  bordered: true
+                  Layout.alignment: Qt.AlignVCenter
+                  onClicked: root.detailsDeletePrompt = false
+                }
               }
             }
           }

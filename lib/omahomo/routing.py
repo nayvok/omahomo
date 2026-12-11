@@ -509,24 +509,31 @@ def extract(headers, body):
     headers = {str(key).lower(): value for key, value in (headers or {}).items()}
     static = str(headers.get("routing") or "").strip()
     auto = str(headers.get("autorouting") or "").strip()
+    enabled = str(headers.get("routing-enable") or "").strip().lower()
+    if enabled in ("0", "false", "no", "off"):
+        static = ""
     if static and static.lower() not in ("off", "://routing/off", "incy://routing/off", "happ://routing/off"):
         result.append({"value": static, "auto": False, "source": "header:routing"})
     if auto and auto.lower() not in ("off", "://routing/off", "incy://routing/off", "happ://routing/off"):
         result.append({"value": auto, "auto": True, "source": "header:autorouting"})
     if not result:
+        seen = set()
         for line in str(body or "").splitlines()[:300]:
             text = line.strip().lstrip("#").strip()
             if "routing/" not in text:
                 continue
             match = _LINK_RE.search(text)
-            if match:
-                result.append(
-                    {
-                        "value": text,
-                        "auto": bool(match.group(1)),
-                        "source": "body",
-                    }
-                )
+            if not match or text in seen:
+                continue
+            seen.add(text)
+            result.append(
+                {
+                    "value": text,
+                    "auto": bool(match.group(1)),
+                    "source": "body",
+                }
+            )
+            if len(result) >= 4:
                 break
     return result
 
@@ -590,6 +597,8 @@ def needs_normalize(st):
         return True
     if not value:
         return True
+    if not isinstance(settings.get("routing_explicit"), bool):
+        return True
     return False
 
 
@@ -635,6 +644,9 @@ def normalize_state(st):
     if not isinstance(settings, dict):
         settings = {}
         st["settings"] = settings
+    if not isinstance(settings.get("routing_explicit"), bool):
+        settings["routing_explicit"] = False
+        changed = True
     value = settings.get("routing")
     if value in ("roscomvpn", "builtin:roscomvpn"):
         imported = next((item for item in profiles if item.get("name") == "RoscomVPN"), None)
@@ -701,11 +713,21 @@ def _store_profile(st, data, source="", source_profile="", source_name="", url="
     existing = find(st, profile_id)
     if existing is None:
         for item in _stored_profiles(st):
-            if (
-                item.get("source_profile") == source_profile
-                and item.get("name") == data.get("Name")
-                and source_profile
-            ):
+            if item.get("name") != data.get("Name"):
+                continue
+            left = {
+                key: value
+                for key, value in (item.get("data") or {}).items()
+                if key != "LastUpdated"
+            }
+            right = {
+                key: value for key, value in data.items() if key != "LastUpdated"
+            }
+            if left == right:
+                existing = item
+                profile_id = item.get("id") or profile_id
+                break
+            if item.get("source_profile") == source_profile and source_profile:
                 existing = item
                 profile_id = item.get("id") or profile_id
                 break
@@ -840,6 +862,17 @@ def remove(st, profile_id):
             st["settings"] = settings
         settings["routing"] = BUILTIN_DEFAULT
     return True
+
+
+def for_source(st, source_profile):
+    wanted = str(source_profile or "")
+    if not wanted:
+        return []
+    return [
+        profile
+        for profile in _stored_profiles(st)
+        if str(profile.get("source_profile") or "") == wanted
+    ]
 
 
 def remove_for_profile(st, source_profile):

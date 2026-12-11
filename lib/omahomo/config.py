@@ -51,7 +51,9 @@ def detect_format(text):
     # it.  Requiring mixed-port/proxy-groups/rules here rejected those files.
     if re.search(r"^proxies:", body, re.MULTILINE):
         return "clash"
-    if re.search(r"^vless://", body, re.MULTILINE):
+    if re.search(
+        r"^(?:vless|vmess|trojan|ss|hysteria2|hy2|tuic)://", body, re.MULTILINE | re.IGNORECASE
+    ):
         return "links"
     if re.search(r"^[A-Za-z0-9+/=\s]{80,}$", body) and len(body) < 4 * 1024 * 1024:
         import base64
@@ -465,11 +467,12 @@ def compose_native(source, secret, socket_path, settings=None, profile=None):
     else:
         blocks["rules"] = rules
 
+    has_private = _has_rule_provider(source, "private-domains")
     if settings.get("use_provider_dns", True) and blocks.get("dns"):
         dns = _force_dns_enabled(blocks["dns"])
-        blocks["dns"] = dns or _dns_block({})
+        blocks["dns"] = dns or _dns_block({}, private_filter=has_private)
     else:
-        blocks["dns"] = _dns_block({})
+        blocks["dns"] = _dns_block({}, private_filter=has_private)
 
     if not blocks.get("sniffer"):
         blocks["sniffer"] = SNIFFER_BLOCK
@@ -530,7 +533,12 @@ def _proxy_names_block(block):
     return names
 
 
-def _dns_block(overrides):
+def _has_rule_provider(source, key):
+    block = split_blocks(source).get("rule-providers", "")
+    return bool(re.search(r"^  %s:\s*$" % re.escape(key), block, re.MULTILINE))
+
+
+def _dns_block(overrides, private_filter=True):
     overrides = overrides if isinstance(overrides, dict) else {}
 
     def values(key, fallback):
@@ -555,7 +563,7 @@ def _dns_block(overrides):
         "  fake-ip-range: 198.18.0.1/16\n",
         "  use-hosts: true\n",
         "  fake-ip-filter:\n",
-        "    - rule-set:private-domains\n",
+        ("    - rule-set:private-domains\n" if private_filter else ""),
         "    - \"*.lan\"\n",
         "    - \"*.local\"\n",
         "    - \"*.msftconnecttest.com\"\n",
@@ -685,7 +693,16 @@ def build_from_proxies(
 
     chunks.append(_tun_block(settings))
 
-    chunks.append(_dns_block(plan.get("dns") or {}))
+    providers = plan.get("providers") or []
+    chunks.append(
+        _dns_block(
+            plan.get("dns") or {},
+            private_filter=any(
+                isinstance(item, dict) and item.get("key") == "private-domains"
+                for item in providers
+            ),
+        )
+    )
 
     chunks.append(SNIFFER_BLOCK)
 

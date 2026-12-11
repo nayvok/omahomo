@@ -76,6 +76,44 @@ class NativeConfigTests(unittest.TestCase):
         self.assertIn("name: PROXY", text)
         self.assertIn("MATCH,PROXY", text)
 
+    def test_default_dns_does_not_reference_missing_rule_sets(self):
+        text = config.compose_native(NATIVE, "secret", "/tmp/ctrl.sock")
+        self.assertNotIn("rule-set:private-domains", text)
+
+        with_private = """\
+proxies:
+  - name: "A"
+    type: vless
+    server: a.example
+    port: 443
+    uuid: 11111111-1111-1111-1111-111111111111
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies: [A]
+rules:
+  - MATCH,PROXY
+rule-providers:
+  private-domains:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://example.test/private.mrs
+    path: ./ruleset/private.mrs
+    interval: 2592000
+"""
+        text = config.compose_native(with_private, "secret", "/tmp/ctrl.sock")
+        self.assertIn("rule-set:private-domains", text)
+
+    def test_managed_default_dns_matches_provided_rule_sets(self):
+        text = config.build_from_proxies(
+            'proxies:\n  - name: "A"\n    type: vless\n    server: a.example\n    port: 443\n    uuid: 11111111-1111-1111-1111-111111111111\n',
+            "s",
+            "/tmp/sock",
+        )
+        self.assertIn("rule-set:private-domains", text)
+        self.assertIn("  private-domains:", text)
+
     def test_proxy_providers_are_rejected(self):
         with self.assertRaises(ValueError):
             config.compose_native(
@@ -111,6 +149,33 @@ class NativeProfileTests(IsolatedCase):
         text = self.read_config()
         self.assertIn("name: PROXY", text)
         self.assertNotIn('name: "→ Main"', text)
+
+    def test_routing_use_switches_between_managed_and_provider(self):
+        added = commands.profile_add_yaml(NATIVE, name="Local")
+        profile_id = added["profile"]["id"]
+        self.assertEqual(added["profile"]["config_mode"], "native")
+
+        managed = commands.routing_use("builtin:global")
+        self.assertEqual(managed["summary"]["routing"], "builtin:global")
+        self.assertEqual(managed["profile"]["id"], profile_id)
+        self.assertEqual(managed["profile"]["config_mode"], "managed")
+        text = self.read_config()
+        self.assertIn("MATCH,PROXY", text)
+        self.assertNotIn('name: "→ Main"', text)
+
+        provider = commands.routing_use("provider")
+        self.assertEqual(provider["profile"]["config_mode"], "native")
+        text = self.read_config()
+        self.assertIn('name: "→ Main"', text)
+        self.assertIn("DOMAIN-SUFFIX,example.com,DIRECT", text)
+
+    def test_routing_use_provider_rejects_manual_profile(self):
+        commands.profile_add_links(
+            "vless://11111111-1111-1111-1111-111111111111@manual.example:443"
+            "?type=tcp&security=tls&sni=manual.example#Manual"
+        )
+        with self.assertRaises(commands.CommandFailure):
+            commands.routing_use("provider")
 
     def test_local_only_proxies_stays_managed(self):
         added = commands.profile_add_yaml(

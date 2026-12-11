@@ -37,6 +37,7 @@ Item {
   property bool testing: false
   property string actionName: ""
   property bool subscribing: false
+  property bool adding: false
   property bool refreshPending: false
   property bool autoconnectTried: false
   property bool autoconnectRunning: false
@@ -118,7 +119,7 @@ Item {
     var value = String(text || "")
     if (value === "") return ""
     if (value.indexOf("another omahomo command is running") !== -1) return t("vpn.busyCommand", "Another VPN action is already running")
-    if (value.indexOf("subscription url must be http(s)") !== -1) return t("vpn.subscriptionUrlFailed", "The subscription link must be HTTP(S)")
+    if (value.indexOf("subscription url must be http(s)") !== -1 || value.indexOf("subscription url must not embed credentials") !== -1) return t("vpn.subscriptionUrlFailed", "The subscription link must be HTTP(S)")
     if (value.indexOf("mihomo did not reload") !== -1) return t("vpn.coreRejected", "mihomo rejected the configuration")
     if (value.indexOf("command failed") !== -1) return t("vpn.actionFailed", "Action failed")
     if (value.indexOf("TUN needs CAP_NET_ADMIN") !== -1 || value.indexOf("TUN could not be enabled") !== -1 || value.indexOf("TUN interface did not appear") !== -1) return t("vpn.tunNotReady", "TUN access is not configured")
@@ -127,10 +128,10 @@ Item {
     if (value.indexOf("mihomo rejected") !== -1) return t("vpn.coreRejected", "mihomo rejected the configuration")
     if (value.indexOf("no subscription configured") !== -1) return t("vpn.noSubscription", "No subscription")
     if (value.indexOf("system proxy could not be enabled") !== -1) return t("vpn.systemProxyFailed", "System proxy could not be enabled")
-    if (value.indexOf("subscription fetch failed") !== -1 || value.indexOf("subscription returned HTTP") !== -1 || value.indexOf("subscription is larger") !== -1 || value.indexOf("redirected to an unsupported") !== -1) return t("vpn.subscriptionFailed", "Subscription download failed")
+    if (value.indexOf("subscription fetch failed") !== -1 || value.indexOf("subscription returned HTTP") !== -1 || value.indexOf("subscription is larger") !== -1 || value.indexOf("subscription returned no content") !== -1 || value.indexOf("subscription proxy port") !== -1 || value.indexOf("redirected to an unsupported") !== -1) return t("vpn.subscriptionFailed", "Subscription download failed")
     if (value.indexOf("unsupported subscription format") !== -1) return t("vpn.subscriptionFormatFailed", "Unsupported subscription format")
-    if (value.indexOf("subscription has too many servers") !== -1) return t("vpn.subscriptionTooMany", "The subscription has too many servers")
-    if (value.indexOf("profile server name is too long") !== -1 || value.indexOf("profile server name contains control") !== -1 || value.indexOf("duplicate server names") !== -1) return t("vpn.subscriptionInvalid", "The subscription contains invalid server names")
+    if (value.indexOf("subscription has too many servers") !== -1 || value.indexOf("profile has too many servers") !== -1) return t("vpn.subscriptionTooMany", "The subscription has too many servers")
+    if (value.indexOf("profile server name is too long") !== -1 || value.indexOf("profile server name contains control") !== -1 || value.indexOf("duplicate server names") !== -1 || value.indexOf("reserved server name") !== -1 || value.indexOf("empty server name") !== -1) return t("vpn.subscriptionInvalid", "The subscription contains invalid server names")
     if (value.indexOf("unknown routing profile") !== -1) return t("vpn.routingUnknown", "Routing profile not found")
     if (value.indexOf("routing profile has no update url") !== -1) return t("vpn.routingNoUrl", "This routing profile has no update link")
     if (value.indexOf("routing profile is disabled") !== -1) return t("vpn.routingDisabled", "This routing profile is disabled")
@@ -143,10 +144,15 @@ Item {
     if (value.indexOf("profile cache is missing") !== -1) return t("vpn.profileCacheMissing", "Profile data is missing; refresh it")
     if (value.indexOf("only subscriptions can be refreshed") !== -1) return t("vpn.subscriptionOnly", "Only subscriptions can be refreshed")
     if (value.indexOf("empty subscription") !== -1) return t("vpn.emptySubscription", "Paste a subscription link")
-    if (value.indexOf("empty vless link") !== -1) return t("vpn.emptyVless", "Paste a VLESS link")
-    if (value.indexOf("vless input is too large") !== -1 || value.indexOf("vless link is too long") !== -1) return t("vpn.vlessTooLarge", "The VLESS input is too large")
-    if (value.indexOf("too many vless links") !== -1 || value.indexOf("too many nodes") !== -1) return t("vpn.vlessTooMany", "Too many VLESS links")
-    if (value.indexOf("no valid vless links") !== -1 || value.indexOf("invalid vless") !== -1 || value.indexOf("unsupported vless") !== -1) return t("vpn.noValidLinks", "No valid VLESS links")
+    if (value.indexOf("empty link") !== -1 || value.indexOf("empty input") !== -1) return t("vpn.emptyLink", "Paste a link or a YAML profile")
+    if (value.indexOf("profile must be a Clash") !== -1 || value.indexOf("profile has no proxies") !== -1 || value.indexOf("profile is empty") !== -1 || value.indexOf("profile is larger") !== -1 || value.indexOf("proxy-providers are not supported") !== -1 || value.indexOf("profile has no servers") !== -1) return t("vpn.yamlInvalid", "Check the YAML profile")
+    if (value.indexOf("native mode is unavailable") !== -1 || value.indexOf("native mode needs") !== -1 || value.indexOf("provider rules are unavailable") !== -1) return t("vpn.providerRulesUnavailable", "This profile cannot use its own rules")
+    if (value.indexOf("only local profiles can be edited") !== -1) return t("vpn.localOnly", "Only local YAML profiles can be edited")
+    if (value.indexOf("link input is too large") !== -1 || value.indexOf("link is too long") !== -1) return t("vpn.linksTooLarge", "The link input is too large")
+    if (value.indexOf("too many links") !== -1 || value.indexOf("too many nodes") !== -1) return t("vpn.linksTooMany", "Too many links")
+    if (value.indexOf("no valid links") !== -1 || value.indexOf("unsupported link type") !== -1 || value.indexOf("not a vless link") !== -1) return t("vpn.noValidLinks", "No valid server links")
+    if (value.indexOf("neither a subscription") !== -1) return t("vpn.unknownInput", "Not a subscription, a server link or YAML")
+    if (value.indexOf("invalid vless") !== -1 || value.indexOf("invalid vmess") !== -1 || value.indexOf("invalid ss") !== -1 || value.indexOf("invalid tuic") !== -1 || value.indexOf("invalid server") !== -1 || value.indexOf("missing server") !== -1 || value.indexOf("missing vless") !== -1 || value.indexOf("missing trojan") !== -1 || value.indexOf("missing hysteria2") !== -1 || value.indexOf("unsupported vless") !== -1 || value.indexOf("unsupported transport") !== -1 || value.indexOf("unsupported vmess") !== -1 || value.indexOf("unsupported trojan") !== -1 || value.indexOf("unsupported hysteria2") !== -1 || value.indexOf("unsupported tuic") !== -1 || value.indexOf("reality requires") !== -1 || value.indexOf("malformed percent") !== -1 || value.indexOf("malformed link") !== -1 || value.indexOf("too many alpn") !== -1 || value.indexOf("ss plugins") !== -1 || value.indexOf("credentials") !== -1 || value.indexOf("obfs") !== -1) return t("vpn.linkInvalid", "Check the server link")
     if (value.indexOf("not a manual profile") !== -1) return t("vpn.manualOnly", "Only the My servers profile can be edited")
     if (value.indexOf("built-in routing cannot be removed") !== -1) return t("vpn.builtinRouting", "Built-in routing cannot be removed")
     if (value.indexOf("port out of range") !== -1 || value.indexOf("Port must be") !== -1) return t("vpn.portInvalid", "Port must be between 1024 and 65535")
@@ -387,6 +393,7 @@ Item {
       root.busy = false
       root.testing = false
       root.subscribing = false
+      root.adding = false
       root.pendingLayer = ""
       root.actionName = ""
       root.lastError = root.t("vpn.actionTimeout", "The action timed out. Try again")
@@ -438,6 +445,7 @@ Item {
       root.busy = false
       root.testing = false
       root.subscribing = false
+      root.adding = false
       root.pendingLayer = ""
       root.actionName = ""
       if (applied) root.maybeScheduleReconcile()
@@ -488,26 +496,12 @@ Item {
     return startAction(["test"], "", "test")
   }
 
-  function addSubscription(url, options) {
-    var value = String(url || "").trim()
-    if (value === "" || busy || subscribing) return false
-    var opts = options && typeof options === "object" ? options : {}
-    var args = ["profile", "add-url", "--stdin"]
-    if (String(opts.name || "").trim() !== "") args.push("--name", String(opts.name).trim())
-    if (opts.useProxy === true) args.push("--use-proxy")
-    if (opts.autoUpdate === false) args.push("--no-auto-update")
-    if (opts.interval !== undefined && opts.interval !== null && String(opts.interval) !== "") {
-      args.push("--interval", String(opts.interval))
-    }
-    return startAction(args, value + "\n", "profile")
-  }
-
-  function addYaml(text, name) {
+  function addAuto(text) {
     var value = String(text || "")
     if (value.trim() === "" || busy || subscribing) return false
-    var args = ["profile", "add-yaml", "--stdin"]
-    if (String(name || "").trim() !== "") args.push("--name", String(name).trim())
-    return startAction(args, value + "\n", "profile")
+    var started = startAction(["profile", "add-auto", "--stdin"], value + "\n", "profile")
+    if (started) adding = true
+    return started
   }
 
   function setProfileSource(id, text) {
@@ -533,25 +527,15 @@ Item {
     )
   }
 
-  function setConfigMode(id, mode) {
-    return setProfileOptions(id, { config_mode: String(mode || "") })
-  }
-
   function refreshDue() {
     if (busy || !installed || !hasProfiles) return false
     return startAction(["profile", "refresh-due"], "", "refresh-due")
   }
 
-  function addVless(text) {
-    var value = String(text || "").trim()
-    if (value === "" || busy || subscribing) return false
-    return startAction(["profile", "add-link", "--stdin"], value + "\n", "profile")
-  }
-
-  function setRouting(id) {
-    var value = String(id || "")
-    if (value === "" || busy) return false
-    return startAction(["routing", "set", value], "", "routing")
+  function setRoutingMode(value) {
+    var mode = String(value || "")
+    if (mode === "" || busy) return false
+    return startAction(["routing", "use", mode], "", "routing")
   }
 
   function addRouting(value) {

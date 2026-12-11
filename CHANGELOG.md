@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.4.0
+
+- Settings reduced to the everyday controls: profile list, **Add profile**,
+  and a **Connection** group with **Routing** and **Connect automatically**.
+  Port, TUN and diagnostics moved behind a single collapsed **Advanced**
+  button.
+- One add-profile page with one paste field. It recognises a subscription URL,
+  share links or YAML while you type and shows the detected type before you
+  submit. The separate Subscription/VLESS/YAML tabs are gone.
+- Routing moved out of the profile details into its own **Routing** page:
+  standalone profiles (base Through VPN/Direct and imported ones, including
+  profiles delivered by a subscription) are one mutually exclusive list, and
+  the current one is shown on the settings row.
+- Happ/INCY routing profiles are imported from 3x-ui/Remnawave subscription
+  headers (`Routing`, `autorouting`, `Routing-Enable`) or body deeplinks and
+  converted to mihomo rules. `Routing-Enable: false` disables the header
+  profile; profiles removed by a subscription are removed locally, and
+  identical profiles are not duplicated.
+- Subscription update interval still comes from `profile-update-interval`; a
+  missing or invalid value now falls back to 6 hours instead of 1 hour.
+- Share-link support widened beyond VLESS: VMess, Trojan, Shadowsocks
+  (SIP002 and legacy, without plugins), Hysteria2 and TUIC v5.
+- Profile rows are quieter: one details action, with delete, refresh, manual
+  server list and the YAML viewer inside the profile.
+- Adding the same server twice is no longer reported as an error.
+- Native YAML without a `private-domains` rule-provider no longer renders a
+  DNS filter that referenced the missing rule-set and failed `mihomo -t`.
+- New tests for every protocol, auto-detection, mixed and duplicate links, and
+  mihomo validation of the generated YAML.
+
 ## 1.3.0
 
 - Full YAML profiles: add a local Clash/Mihomo profile, view subscription YAML,

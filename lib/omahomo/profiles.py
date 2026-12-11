@@ -1,4 +1,4 @@
-"""Profile model: subscriptions and the manual VLESS profile.
+"""Profile model: subscriptions, local YAML and the manual server profile.
 
 Profiles own the mihomo source: every profile has one YAML cache file and the
 active profile decides which one is rendered into the running config. This
@@ -586,6 +586,7 @@ def upsert_subscription(st, url, body, headers, meta):
         }
         _profile_list(st).append(profile)
     provider = meta.get("provider") or "VPN"
+    body_names = config.proxy_names(body)
     update = {
         "name": provider,
         "provider": provider,
@@ -606,16 +607,48 @@ def upsert_subscription(st, url, body, headers, meta):
         update["last_modified"] = meta.get("last_modified")
     profile.update(update)
     if profile.get("last_node") not in (None, "", "AUTO"):
-        names = config.proxy_names(body)
-        if profile.get("last_node") not in names:
+        if profile.get("last_node") not in body_names:
             profile["last_node"] = "AUTO"
     _write_cache(profile["id"], body)
     return profile
 
 
+def detect_input(text):
+    """Classify pasted text as a subscription, server links or a YAML profile."""
+    body = str(text or "").strip()
+    if not body:
+        return "empty"
+    detected = config.detect_format(body)
+    if detected == "clash":
+        return "yaml"
+    if re.search(
+        r"^(?:mixed-port|port|socks-port|redir-port|tproxy-port|allow-lan|"
+        r"bind-address|mode|proxy-groups|proxy-providers|rules|dns|sniffer|rule-providers)\s*:",
+        body,
+        re.MULTILINE,
+    ):
+        return "yaml"
+    if detected == "links":
+        return "links"
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    if len(lines) == 1:
+        try:
+            parsed = urllib.parse.urlsplit(lines[0])
+        except ValueError:
+            parsed = None
+        if parsed and parsed.scheme.lower() in ("http", "https") and parsed.netloc:
+            if not any(char.isspace() for char in lines[0]):
+                return "subscription"
+    for line in lines:
+        scheme = line.split("://", 1)[0].strip().lower() if "://" in line else ""
+        if scheme in nodes.SCHEMES:
+            return "links"
+    return "unknown"
+
+
 def add_links(st, text):
     if len(str(text or "").encode("utf-8", errors="replace")) > 4 * 1024 * 1024:
-        raise ProfileError("vless input is too large")
+        raise ProfileError("link input is too large")
     manual = ensure_manual(st)
     entries = manual.get("nodes")
     if not isinstance(entries, list):
@@ -624,13 +657,17 @@ def add_links(st, text):
     links = {str(node.get("link") or "") for node in entries if isinstance(node, dict)}
     names = {str(node.get("name") or "") for node in entries if isinstance(node, dict)}
     added = 0
+    duplicates = 0
     errors = []
     for line in str(text or "").splitlines():
         line = line.strip()
-        if not line or line in links:
+        if not line or line.startswith("#"):
+            continue
+        if line in links:
+            duplicates += 1
             continue
         if added >= 500:
-            errors.append("too many vless links")
+            errors.append("too many links")
             break
         try:
             parsed = nodes.parse_link(line)
@@ -648,7 +685,7 @@ def add_links(st, text):
         manual["node_count"] = len(entries)
         manual["updated_at"] = int(time.time())
         _normalize_profile(manual)
-    return {"added": added, "errors": errors, "profile": manual}
+    return {"added": added, "duplicates": duplicates, "errors": errors, "profile": manual}
 
 
 def remove_node(st, profile_id, needle):

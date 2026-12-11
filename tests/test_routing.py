@@ -53,12 +53,21 @@ class RoutingParseTests(unittest.TestCase):
         link = routing.decode_value("incy://routing/onadd/" + encoded())
         self.assertFalse(link["auto"])
         self.assertEqual(link["data"]["Name"], "TestRoute")
+        happ = routing.decode_value("happ://routing/add/" + encoded())
+        self.assertEqual(happ["data"]["Name"], "TestRoute")
         auto = routing.decode_value("://autorouting/onadd/https://example.test/route.json")
         self.assertEqual(auto["url"], "https://example.test/route.json")
         self.assertTrue(auto["auto"])
         self.assertIsNone(routing.decode_value("off"))
         with self.assertRaises(routing.RoutingError):
             routing.decode_value("not base64")
+
+    def test_routing_enable_header_can_turn_off_routing(self):
+        link = "happ://routing/onadd/" + encoded()
+        self.assertEqual(routing.extract({"routing": link, "routing-enable": "false"}, ""), [])
+        self.assertEqual(routing.extract({"routing": link, "routing-enable": "0"}, ""), [])
+        self.assertEqual(len(routing.extract({"routing": link, "routing-enable": "true"}, "")), 1)
+        self.assertEqual(len(routing.extract({"routing": link}, "")), 1)
 
     def test_extract_headers_and_body(self):
         headers = {"routing": encoded(), "autorouting": "incy://autorouting/onadd/https://e.test/r.json"}
@@ -141,6 +150,14 @@ class RoutingInstallTests(IsolatedCase):
         self.assertIn("MATCH,PROXY", text)
         self.assertIn("lkfl2.nalog.ru", text)
         self.assertNotIn("RULE-SET,category-ads,REJECT-DROP", text)
+
+    def test_same_profile_is_not_duplicated_across_sources(self):
+        st = state.load()
+        first, _ = routing.import_value(st, json.dumps(PROFILE), source="subscription", source_profile="sub-a", source_name="A")
+        second, changed = routing.import_value(st, json.dumps(PROFILE), source="manual")
+        self.assertFalse(changed)
+        self.assertEqual(first["id"], second["id"])
+        self.assertEqual(len(st["routing_profiles"]), 1)
 
     def test_import_command_adds_without_switching(self):
         env = FakeEnvironment()
@@ -240,6 +257,40 @@ class SubscriptionRoutingTests(IsolatedCase):
         self.assertEqual(removed["routing"]["profiles"], [])
         self.assertIsNone(routing.find(state.load(), route_id))
         self.assertEqual(removed["routing"]["selected"], routing.BUILTIN_DEFAULT)
+
+    def test_refresh_removes_routing_no_longer_sent_by_subscription(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        self.write_state(modern_state())
+        headers = headers_for("TestVPN")
+        headers["routing"] = encoded()
+        disabled = headers_for("TestVPN")
+        disabled["routing"] = encoded()
+        disabled["routing-enable"] = "false"
+        fetch = self.patch_fetch((SAMPLE_SUB, headers, "u1"), (SAMPLE_SUB, disabled, "u2"))
+        added = commands.profile_add_subscription("https://example.test/sub")
+        route_id = added["routing"]["profiles"][0]["id"]
+        self.assertEqual(added["routing"]["selected"], route_id)
+
+        refreshed = commands.profile_refresh(added["profile"]["id"])
+        self.assertEqual(refreshed["routing"]["profiles"], [])
+        self.assertIsNone(routing.find(state.load(), route_id))
+        self.assertEqual(refreshed["routing"]["selected"], routing.BUILTIN_DEFAULT)
+
+    def test_manual_choice_survives_subscription_refresh(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        self.write_state(modern_state())
+        headers = headers_for("TestVPN")
+        headers["routing"] = encoded()
+        self.patch_fetch((SAMPLE_SUB, headers, "u1"), (SAMPLE_SUB, headers, "u2"))
+        added = commands.profile_add_subscription("https://example.test/sub")
+        self.assertEqual(added["routing"]["selected"], added["routing"]["profiles"][0]["id"])
+        commands.routing_use("builtin:global")
+
+        refreshed = commands.profile_refresh(added["profile"]["id"])
+        self.assertEqual(refreshed["routing"]["selected"], routing.BUILTIN_GLOBAL)
+        self.assertEqual(len(refreshed["routing"]["profiles"]), 1)
 
     def test_autorouting_header_fetches_url(self):
         env = FakeEnvironment()

@@ -95,6 +95,8 @@ def main(argv=None):
     profile_add_url.add_argument("--no-auto-update", action="store_true")
     profile_add_url.add_argument("--interval", type=int)
     profile_add_url.add_argument("--activate", action="store_true")
+    profile_add_auto = profile_sub.add_parser("add-auto")
+    profile_add_auto.add_argument("--stdin", action="store_true")
     profile_add_yaml = profile_sub.add_parser("add-yaml")
     profile_add_yaml.add_argument("--stdin", action="store_true")
     profile_add_yaml.add_argument("--name", default="")
@@ -128,6 +130,8 @@ def main(argv=None):
     routing_set.add_argument("id")
     routing_remove = routing_sub.add_parser("remove")
     routing_remove.add_argument("id")
+    routing_use = routing_sub.add_parser("use")
+    routing_use.add_argument("value")
     routing_import = routing_sub.add_parser("import")
     routing_import.add_argument("--stdin", action="store_true", help="read the profile from stdin")
     routing_refresh = routing_sub.add_parser("refresh")
@@ -226,6 +230,9 @@ def main(argv=None):
                     interval_hours=args.interval,
                     activate=True if args.activate else None,
                 )
+            elif args.profile_command == "add-auto":
+                text = read_stdin_text(quiet=0.5).strip()
+                result = commands.profile_add_auto(text)
             elif args.profile_command == "add-yaml":
                 body = read_stdin_text(quiet=0.5)
                 result = commands.profile_add_yaml(body, name=args.name)
@@ -274,6 +281,8 @@ def main(argv=None):
                 result = commands.routing_set(args.id)
             elif args.routing_command == "remove":
                 result = commands.routing_remove(args.id)
+            elif args.routing_command == "use":
+                result = commands.routing_use(args.value)
             elif args.routing_command == "import":
                 value = read_stdin_text().strip()
                 result = commands.routing_import(value)

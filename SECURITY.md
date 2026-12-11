@@ -22,11 +22,11 @@ version, and a minimal reproduction.
 
 ## Trust boundaries
 
-Subscription bodies, VLESS links, provider titles, routing JSON and routing
+Subscription bodies, share links, provider titles, routing JSON and routing
 URLs are untrusted input. They are parsed with bounded sizes and never
 executed. The generated mihomo config is validated before it replaces a
 working config; a failed change restores the previous state, config and
-profile cache. URLs and VLESS links are passed to the helper over stdin, not
+profile cache. URLs and share links are passed to the helper over stdin, not
 argv, and are not written to logs.
 
 The helper accepts a subscription URL from the user. A malicious provider can

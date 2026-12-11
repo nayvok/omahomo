@@ -24,6 +24,7 @@ DEFAULT_STATE = {
         "mode": "socks",
         "connect_on_login": False,
         "routing": "builtin:global",
+        "routing_explicit": False,
         "last_node": "AUTO",
         "tun_stack": "gvisor",
         "tun_mtu": 1500,
@@ -120,6 +121,7 @@ def normalize_state(st):
     settings["mode"] = primary_mode(capture)
     settings["connect_on_login"] = _bool(settings.get("connect_on_login"))
     settings["routing"] = _text(settings.get("routing"), "builtin:global", 80) or "builtin:global"
+    settings["routing_explicit"] = _bool(settings.get("routing_explicit"))
     settings["last_node"] = _node_text(settings.get("last_node"), "AUTO", 300)
     stack = _text(settings.get("tun_stack"), "gvisor", 16).lower()
     settings["tun_stack"] = stack if stack in ("gvisor", "mixed", "system", "mips") else "gvisor"

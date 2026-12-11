@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "io.github.nayvok.omahomo",
   "name": "Omahomo",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "author": "nayvok",
   "license": "MIT",
-  "description": "VLESS and YAML VPN profiles for the Omarchy bar, powered by mihomo: provider routing, independent SOCKS5, system proxy and TUN capture, multiple profiles and fast server switching.",
+  "description": "Subscriptions, server links and YAML VPN profiles for the Omarchy bar, powered by mihomo: provider routing, independent SOCKS5, system proxy and TUN capture, multiple profiles and fast server switching.",
   "kinds": [
     "bar-widget"
   ],
@@ -14,7 +14,7 @@
   },
   "barWidget": {
     "displayName": "VPN",
-    "description": "Connect subscriptions or VLESS links, apply routing profiles, switch servers, and combine SOCKS5, system proxy and TUN capture.",
+    "description": "Connect subscriptions, VLESS/VMess/Trojan/Shadowsocks/Hysteria2/TUIC links or YAML, apply routing profiles, switch servers, and combine SOCKS5, system proxy and TUN capture.",
     "category": "Network",
     "allowMultiple": false,
     "defaultSection": "right",

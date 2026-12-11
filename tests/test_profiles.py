@@ -352,3 +352,19 @@ class AutoconnectTests(IsolatedCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SubscriptionIntervalTests(unittest.TestCase):
+    def test_interval_falls_back_to_default(self):
+        from omahomo import subscription
+
+        for headers, expected in (
+            ({}, 6),
+            ({"profile-update-interval": "0"}, 6),
+            ({"profile-update-interval": "not-a-number"}, 6),
+            ({"profile-update-interval": "24"}, 24),
+            ({"profile-update-interval": "999"}, 6),
+        ):
+            with self.subTest(headers=headers):
+                meta = subscription.metadata(headers, SAMPLE_SUB)
+                self.assertEqual(meta["interval_hours"], expected)

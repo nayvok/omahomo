@@ -138,11 +138,14 @@ def metadata(headers, body):
     if not provider:
         provider = "VPN"
     interval = 6
-    try:
-        interval = int(headers.get("profile-update-interval", "6"))
-    except ValueError:
-        pass
-    interval = max(1, min(168, interval))
+    raw_interval = headers.get("profile-update-interval")
+    if raw_interval is not None:
+        try:
+            candidate = int(str(raw_interval).strip())
+        except (TypeError, ValueError):
+            candidate = 0
+        if 1 <= candidate <= 168:
+            interval = candidate
     homepage = ""
     raw_home = str(headers.get("profile-web-page-url", "") or "").strip()
     if raw_home:
