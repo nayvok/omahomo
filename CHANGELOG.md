@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.6.0
+
+- Routing profiles are selected directly in the Routing list with a radio
+  button. The details page no longer has a separate **Use** button.
+- Profile details now show human-readable rules grouped by action — Direct,
+  Through VPN and Block — with domains and IP addresses kept apart. The raw
+  mihomo rule list and rule-set counters are gone.
+- **Create a profile** opens a full editor instead of an inline form: name,
+  an unmatched-traffic switch, and three expandable rule groups with Domains
+  and IP addresses fields. Locally created profiles can be edited in place;
+  DNS fields and route order survive an edit.
+- The Routing page puts **Add by link** above **Subscription routing**.
+- Server rows show the protocol, transport and security under the name
+  (`VLESS · TCP · REALITY`), and the main page shows a traffic progress bar
+  for subscription profiles.
+- Built-in routing details explain the rules in plain language instead of
+  showing an empty list.
+- Added an IPv6 switch to Advanced. It is on by default, matching the previous
+  behaviour, and controls both managed and native configs.
+
 ## 1.5.0
 
 - Routing refreshes no longer delete a profile just because a response did

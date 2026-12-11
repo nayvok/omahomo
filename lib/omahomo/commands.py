@@ -182,7 +182,8 @@ def _clean_label(name):
     return str(name or "").strip()
 
 
-def _node_rows(names, delays, selected, selected_kind, auto_now="", include_auto=True):
+def _node_rows(names, delays, selected, selected_kind, auto_now="", include_auto=True, summaries=None):
+    summaries = summaries if isinstance(summaries, dict) else {}
     rows = []
     if include_auto:
         rows.append(
@@ -197,6 +198,7 @@ def _node_rows(names, delays, selected, selected_kind, auto_now="", include_auto
     for name in names:
         if name == "AUTO":
             continue
+        info = summaries.get(name) or {}
         rows.append(
             {
                 "name": name,
@@ -204,6 +206,10 @@ def _node_rows(names, delays, selected, selected_kind, auto_now="", include_auto
                 "kind": "node",
                 "delay": int(delays.get(name, 0) or 0),
                 "current": selected_kind == "node" and selected == name,
+                "type": str(info.get("type") or ""),
+                "network": str(info.get("network") or ""),
+                "tls": bool(info.get("tls")),
+                "reality": bool(info.get("reality")),
             }
         )
     return rows
@@ -617,6 +623,7 @@ def _status(st=None):
     groups = []
     main_group = "PROXY"
     include_auto = True
+    source_text = _source(st) if active_profile else ""
     selected = str(runtime.get("selected") or settings.get("last_node") or "AUTO")
     selected_kind = "auto" if selected == "AUTO" else "node"
     auto_now = ""
@@ -642,10 +649,8 @@ def _status(st=None):
                 selected = now
         except Exception:
             api_up = False
-    if not names:
-        source_text = _source(st) if active_profile else ""
-        if source_text:
-            names = [name for name in config.proxy_names(source_text) if name != "AUTO"]
+    if not names and source_text:
+        names = [name for name in config.proxy_names(source_text) if name != "AUTO"]
     for item in groups:
         item["main"] = item.get("name") == main_group
     main_group_selectable = next(
@@ -662,8 +667,10 @@ def _status(st=None):
         sys_state = {"mode": "", "host": "", "port": 0, "active": False}
     active = _capture_active(st, configs if api_up else None, sys_state)
     enabled = bool(runtime.get("enabled")) and api_up and any(active.values())
+    summaries = config.proxy_summaries(source_text) if source_text else {}
     rows = _node_rows(
-        names, delays, selected, selected_kind, auto_now, include_auto=include_auto
+        names, delays, selected, selected_kind, auto_now,
+        include_auto=include_auto, summaries=summaries,
     )
     routing_status = routing.status(st)
     routing_status["source"] = (
@@ -725,6 +732,7 @@ def _status(st=None):
             "tun_mtu": int(settings.get("tun_mtu") or 1500),
             "tun_strict_route": bool(settings.get("tun_strict_route", True)),
             "use_provider_dns": bool(settings.get("use_provider_dns", True)),
+            "ipv6": bool(settings.get("ipv6", True)),
         },
         "error": _meta(st).get("last_error", ""),
         "error_at": _meta(st).get("last_error_at", 0),
@@ -1654,6 +1662,7 @@ def routing_show(profile_id):
             "url": "",
             "updated_at": 0,
             "last_updated": 0,
+            "editable": False,
         }
         data = {}
     else:
@@ -1673,6 +1682,8 @@ def routing_show(profile_id):
         "ok": True,
         "profile": profile,
         "builtin": builtin,
+        "editable": bool(profile.get("editable")),
+        "data": data,
         "plan": {
             "name": plan.get("name") or profile.get("name") or "Routing",
             "rules": rules,
@@ -1721,6 +1732,33 @@ def routing_import(value):
         state.save(st)
     result = _status(st)
     result["routing_added"] = profile["id"]
+    result["summary"] = {"routing_added": profile["id"]}
+    return result
+
+
+@mutating
+def routing_edit(profile_id, value):
+    """Update a locally owned routing profile in place."""
+    profile_id = str(profile_id or "").strip()
+    if profile_id == "":
+        raise CommandFailure("unknown routing profile")
+    value = str(value or "").strip()
+    if value == "":
+        raise CommandFailure("empty routing profile")
+    st = _load()
+    before_state = copy.deepcopy(st)
+    before_config = _snapshot_config()
+    try:
+        profile, changed = routing.update(st, profile_id, value)
+    except routing.RoutingError as exc:
+        raise CommandFailure(str(exc)) from exc
+    _meta(st)["routing_error"] = ""
+    if changed and routing.selected(st) == profile["id"]:
+        _routing_apply(st, before_state, before_config)
+    else:
+        state.save(st)
+    result = _status(st)
+    result["summary"] = {"routing_updated": profile["id"]}
     return result
 
 
@@ -1914,7 +1952,7 @@ def settings_set(key, value):
     st = _load()
     before_state = copy.deepcopy(st)
     before_config = _snapshot_config()
-    config_key = key in ("tun_stack", "tun_mtu", "tun_strict_route", "use_provider_dns")
+    config_key = key in ("tun_stack", "tun_mtu", "tun_strict_route", "use_provider_dns", "ipv6")
     if key == "port":
         try:
             port = int(value)
@@ -1974,6 +2012,8 @@ def settings_set(key, value):
         _settings(st)["tun_strict_route"] = str(value).lower() in ("1", "true", "yes", "on")
     elif key == "use_provider_dns":
         _settings(st)["use_provider_dns"] = str(value).lower() in ("1", "true", "yes", "on")
+    elif key == "ipv6":
+        _settings(st)["ipv6"] = str(value).lower() in ("1", "true", "yes", "on")
     else:
         raise CommandFailure("unknown setting")
     if config_key and st.get("active_profile") and manager.controller_up():

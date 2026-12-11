@@ -134,6 +134,9 @@ def main(argv=None):
     routing_use.add_argument("value")
     routing_import = routing_sub.add_parser("import")
     routing_import.add_argument("--stdin", action="store_true", help="read the profile from stdin")
+    routing_edit = routing_sub.add_parser("edit")
+    routing_edit.add_argument("id")
+    routing_edit.add_argument("--stdin", action="store_true", help="read the profile from stdin")
     routing_refresh = routing_sub.add_parser("refresh")
     routing_refresh.add_argument("id", nargs="?")
     routing_show = routing_sub.add_parser("show")
@@ -289,6 +292,9 @@ def main(argv=None):
             elif args.routing_command == "import":
                 value = read_stdin_text().strip()
                 result = commands.routing_import(value)
+            elif args.routing_command == "edit":
+                value = read_stdin_text().strip()
+                result = commands.routing_edit(args.id, value)
             elif args.routing_command == "refresh":
                 result = commands.routing_refresh(args.id)
             elif args.routing_command == "show":

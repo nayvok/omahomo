@@ -32,6 +32,7 @@ DEFAULT_STATE = {
         "tun_mtu": 1500,
         "tun_strict_route": True,
         "use_provider_dns": True,
+        "ipv6": True,
     },
     "runtime": {
         "enabled": False,
@@ -145,6 +146,7 @@ def normalize_state(st):
     settings["tun_mtu"] = _int(settings.get("tun_mtu"), 1500, 1280, 9000)
     settings["tun_strict_route"] = _bool(settings.get("tun_strict_route"), True)
     settings["use_provider_dns"] = _bool(settings.get("use_provider_dns"), True)
+    settings["ipv6"] = _bool(settings.get("ipv6"), True)
     st["settings"] = settings
 
     runtime = _dict(st.get("runtime"))

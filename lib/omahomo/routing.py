@@ -568,6 +568,13 @@ def public(profile):
     return _public(profile)
 
 
+def editable(profile):
+    """A locally owned profile can be edited; subscription and URL copies cannot."""
+    if not profile or profile.get("id") in BUILTIN_IDS:
+        return False
+    return profile.get("source") != "subscription" and not profile.get("url")
+
+
 def selected(st):
     settings = st.get("settings")
     if not isinstance(settings, dict):
@@ -711,6 +718,7 @@ def _public(profile):
         "last_updated": int(profile.get("last_updated") or 0),
         "updated_at": int(profile.get("updated_at") or 0),
         "error": profile.get("error") or "",
+        "editable": editable(profile),
     }
 
 
@@ -879,6 +887,37 @@ def import_value(st, value, source="manual", source_profile="", source_name="", 
         url=url,
         auto=auto,
     )
+
+
+def update(st, profile_id, raw):
+    """Replace a local profile's data without changing its id.
+
+    Imported subscription and URL profiles are refreshed from their source, so
+    editing them locally would be overwritten on the next refresh.
+    """
+    profile = find(st, profile_id)
+    if profile is None:
+        raise RoutingError("unknown routing profile")
+    if not editable(profile):
+        raise RoutingError("routing profile is managed")
+    if isinstance(raw, dict):
+        data = raw
+    else:
+        decoded = decode_value(str(raw), allow_url=False)
+        if decoded is None or not isinstance(decoded.get("data"), dict):
+            raise RoutingError("routing profile must be a JSON object")
+        data = decoded["data"]
+    normalized = normalize_profile(data)
+    changed = profile.get("data") != normalized
+    profile["name"] = normalized["Name"]
+    profile["data"] = normalized
+    profile["last_updated"] = _last_updated(normalized.get("LastUpdated"))
+    profile["error"] = ""
+    if changed:
+        import time
+
+        profile["updated_at"] = int(time.time())
+    return profile, changed
 
 
 def import_candidates(st, headers, body, source_profile, source_name):

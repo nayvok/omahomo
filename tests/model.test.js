@@ -15,6 +15,10 @@ assert.deepStrictEqual(Model.filterNodes(nodes, "герм").map(n => n.name), ["
 assert.strictEqual(Model.formatDelay(0), "—")
 assert.strictEqual(Model.formatDelay(42), "42 ms")
 assert.strictEqual(Model.usedTraffic({ upload: 5, download: 7 }), 12)
+assert.strictEqual(Model.nodeProtocolLine({ type: "vless", network: "tcp", reality: true }), "VLESS · TCP · REALITY")
+assert.strictEqual(Model.nodeProtocolLine({ type: "ss", network: "" }), "Shadowsocks")
+assert.strictEqual(Model.nodeProtocolLine({ type: "trojan", tls: true }), "Trojan · TLS")
+assert.strictEqual(Model.nodeProtocolLine({ kind: "auto" }), "")
 console.log("model tests passed")
 
 process.env.TZ = process.env.TZ || "UTC"

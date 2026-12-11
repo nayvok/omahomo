@@ -159,6 +159,38 @@ class RoutingInstallTests(IsolatedCase):
         self.assertEqual(first["id"], second["id"])
         self.assertEqual(len(st["routing_profiles"]), 1)
 
+    def test_update_keeps_profile_id_and_changes_data(self):
+        st = state.load()
+        first, _ = routing.import_value(st, json.dumps(PROFILE), source="manual")
+        changed_data = dict(PROFILE, Name="Renamed", ProxySites=["geosite:github"])
+        updated, changed = routing.update(st, first["id"], json.dumps(changed_data))
+        self.assertTrue(changed)
+        self.assertEqual(updated["id"], first["id"])
+        self.assertEqual(updated["name"], "Renamed")
+        self.assertEqual(updated["data"]["ProxySites"], ["geosite:github"])
+        self.assertTrue(routing.editable(updated))
+
+    def test_update_rejects_subscription_and_url_profiles(self):
+        st = state.load()
+        subscription, _ = routing.import_value(
+            st, json.dumps(PROFILE), source="subscription", source_profile="sub-a", source_name="A"
+        )
+        with self.assertRaises(routing.RoutingError):
+            routing.update(st, subscription["id"], json.dumps(PROFILE))
+        linked, _ = routing._store_profile(
+            st,
+            routing.normalize_profile(PROFILE),
+            source="manual",
+            url="https://example.test/route.json",
+        )
+        with self.assertRaises(routing.RoutingError):
+            routing.update(st, linked["id"], json.dumps(PROFILE))
+
+    def test_update_unknown_profile_is_an_error(self):
+        st = state.load()
+        with self.assertRaises(routing.RoutingError):
+            routing.update(st, "route-missing", json.dumps(PROFILE))
+
     def test_import_command_adds_without_switching(self):
         env = FakeEnvironment()
         self.patch_environment(env)
@@ -211,6 +243,36 @@ class RoutingInstallTests(IsolatedCase):
         self.assertTrue(result["ok"])
         self.assertEqual(result["routing"]["selected"], "builtin:global")
         self.assertEqual(len(result["routing"]["profiles"]), 1)
+
+    def test_stdin_edit_keeps_profile_id(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        self.write_state(modern_state())
+        added = commands.routing_import(json.dumps(PROFILE))
+        route_id = added["routing"]["profiles"][0]["id"]
+        helper = Path(__file__).resolve().parents[1] / "bin" / "omahomo"
+        changed = dict(PROFILE, Name="Edited through CLI")
+        proc = subprocess.Popen(
+            [sys.executable, str(helper), "routing", "edit", route_id, "--stdin"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=dict(os.environ),
+        )
+        try:
+            proc.stdin.write(json.dumps(changed) + "\n")
+            proc.stdin.flush()
+            out, err = proc.communicate(timeout=5)
+        finally:
+            if proc.stdin:
+                proc.stdin.close()
+        self.assertEqual(proc.returncode, 0, err)
+        result = json.loads(out)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["summary"]["routing_updated"], route_id)
+        self.assertEqual(result["routing"]["profiles"][0]["id"], route_id)
+        self.assertEqual(result["routing"]["profiles"][0]["name"], "Edited through CLI")
 
     def test_removing_unused_route_does_not_make_selection_explicit(self):
         env = FakeEnvironment()
@@ -414,14 +476,46 @@ class SubscriptionRoutingTests(IsolatedCase):
         shown = commands.routing_show(route_id)
         self.assertTrue(shown["ok"])
         self.assertEqual(shown["profile"]["id"], route_id)
+        self.assertTrue(shown["editable"])
+        self.assertEqual(shown["data"]["ProxySites"], ["geosite:youtube", "full:only.example"])
         self.assertEqual(shown["counts"]["rules"], len(shown["plan"]["rules"]))
         self.assertGreater(shown["counts"]["providers"], 0)
         self.assertIn("RULE-SET,site-category-ru,DIRECT", shown["plan"]["rules"])
         builtin = commands.routing_show("builtin:global")
         self.assertTrue(builtin["builtin"])
+        self.assertFalse(builtin["editable"])
         self.assertEqual(builtin["plan"]["rules"][-1], "MATCH,PROXY")
         with self.assertRaises(commands.CommandFailure):
             commands.routing_show("route-missing")
+
+    def test_routing_edit_updates_in_place_and_reloads_selected_route(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        self.write_state(modern_state())
+        added = commands.routing_import(json.dumps(PROFILE))
+        route_id = added["routing"]["profiles"][0]["id"]
+        commands.routing_set(route_id)
+        changed_data = dict(PROFILE, Name="Edited", ProxySites=["geosite:github"])
+        edited = commands.routing_edit(route_id, json.dumps(changed_data))
+        self.assertEqual(edited["routing"]["selected"], route_id)
+        self.assertEqual(len(edited["routing"]["profiles"]), 1)
+        self.assertEqual(edited["routing"]["profiles"][0]["name"], "Edited")
+        self.assertEqual(edited["summary"]["routing_updated"], route_id)
+        stored = self.read_state()["routing_profiles"][0]
+        self.assertEqual(stored["id"], route_id)
+        self.assertEqual(stored["data"]["ProxySites"], ["geosite:github"])
+
+    def test_routing_edit_rejects_managed_profile(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        self.write_state(modern_state())
+        headers = headers_for("TestVPN")
+        headers["routing"] = encoded()
+        self.patch_fetch((SAMPLE_SUB, headers, "u1"))
+        result = commands.profile_add_subscription("https://example.test/sub")
+        route_id = result["routing"]["profiles"][0]["id"]
+        with self.assertRaises(commands.CommandFailure):
+            commands.routing_edit(route_id, json.dumps(PROFILE))
 
     def test_routing_switch_setting_validates_and_clears_suggestion(self):
         env = FakeEnvironment()

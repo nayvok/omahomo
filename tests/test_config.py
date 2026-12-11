@@ -52,6 +52,21 @@ class ConfigTests(unittest.TestCase):
         commented = 'proxies:\n  - name: Canada # comment\n  - name: "UK #1"\n'
         self.assertEqual(config.proxy_names(commented), ["Canada", "UK #1"])
 
+    def test_proxy_summaries_read_protocol_fields(self):
+        summaries = config.proxy_summaries(SAMPLE)
+        self.assertEqual(summaries["🇳🇱 Нидерланды "]["type"], "vless")
+        self.assertEqual(summaries["🇳🇱 Нидерланды "]["network"], "tcp")
+        self.assertFalse(summaries["🇳🇱 Нидерланды "]["reality"])
+        self.assertEqual(summaries["🇩🇪 Германия"]["network"], "ws")
+
+    def test_ipv6_can_be_disabled(self):
+        enabled = config.build(SAMPLE, "secret-token", "/tmp/ctrl.sock")
+        self.assertIn("ipv6: true", enabled)
+        disabled = config.build(SAMPLE, "secret-token", "/tmp/ctrl.sock", settings={"ipv6": False})
+        self.assertIn("ipv6: false", disabled)
+        native = config.compose_native(SAMPLE, "secret-token", "/tmp/ctrl.sock", settings={"ipv6": False})
+        self.assertIn("ipv6: false", native)
+
     def test_build_overrides_unsafe_defaults(self):
         text = config.build(SAMPLE, "secret-token", "/tmp/ctrl.sock")
         self.assertIn("allow-lan: false", text)

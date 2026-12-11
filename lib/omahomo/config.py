@@ -122,6 +122,40 @@ def count_proxies(source):
     return len(proxy_names(source))
 
 
+def proxy_summaries(source):
+    """Return protocol metadata for each proxy in a Clash/Mihomo YAML source.
+
+    The helper only needs a compact display line, so this reads the ``proxies``
+    block line by line instead of parsing the whole YAML document. Unknown or
+    flow-style entries simply get no metadata.
+    """
+    block = split_blocks(source).get("proxies", "")
+    result = {}
+    current = None
+    for line in block.splitlines():
+        match = re.match(r"^  - name:\s*(.+)$", line)
+        if match:
+            name = unquote_yaml(match.group(1))
+            current = {"type": "", "network": "", "tls": False, "reality": False}
+            result[name] = current
+            continue
+        if current is None:
+            continue
+        match = re.match(r"^    ([A-Za-z0-9_-]+):\s*(.*)$", line)
+        if not match:
+            continue
+        key, value = match.group(1), match.group(2).strip()
+        if key == "type":
+            current["type"] = unquote_yaml(value).lower()
+        elif key == "network":
+            current["network"] = unquote_yaml(value).lower()
+        elif key == "tls":
+            current["tls"] = value.lower() in ("true", "yes", "on", "1")
+        elif key == "reality-opts":
+            current["reality"] = True
+    return result
+
+
 # ---------------------------------------------------------------------------
 # Native (provider YAML) composition
 #
@@ -430,7 +464,7 @@ def compose_native(source, secret, socket_path, settings=None, profile=None):
     blocks["bind-address"] = "bind-address: 127.0.0.1\n"
     blocks["mode"] = "mode: rule\n"
     blocks["log-level"] = "log-level: warning\n"
-    blocks["ipv6"] = "ipv6: true\n"
+    blocks["ipv6"] = "ipv6: %s\n" % ("true" if settings.get("ipv6", True) else "false")
     blocks["unified-delay"] = "unified-delay: true\n"
     blocks["tcp-concurrent"] = "tcp-concurrent: true\n"
     blocks["find-process-mode"] = "find-process-mode: strict\n"
@@ -661,6 +695,7 @@ def build_from_proxies(
     policy is used when it is omitted so existing callers keep their behaviour.
     """
     plan = routing_plan or routing.builtin_plan()
+    settings = settings if isinstance(settings, dict) else {}
     proxies = str(proxies or "").strip("\n")
     if not proxies:
         raise ValueError("profile has no proxies")
@@ -679,7 +714,7 @@ def build_from_proxies(
     chunks.append("bind-address: 127.0.0.1\n")
     chunks.append("mode: rule\n")
     chunks.append("log-level: warning\n")
-    chunks.append("ipv6: true\n")
+    chunks.append("ipv6: %s\n" % ("true" if settings.get("ipv6", True) else "false"))
     chunks.append("unified-delay: true\n")
     chunks.append("tcp-concurrent: true\n")
     chunks.append("find-process-mode: strict\n")

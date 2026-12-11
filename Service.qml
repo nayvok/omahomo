@@ -574,6 +574,14 @@ Item {
     return startAction(["routing", "import", "--stdin"], text + "\n", "routing")
   }
 
+  function saveRouting(id, value) {
+    var text = String(value || "").trim()
+    var profileId = String(id || "")
+    if (text === "" || busy) return false
+    if (profileId === "") return addRouting(text)
+    return startAction(["routing", "edit", profileId, "--stdin"], text + "\n", "routing")
+  }
+
   function removeRouting(id) {
     var value = String(id || "")
     if (value === "" || busy) return false

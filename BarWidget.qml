@@ -65,13 +65,24 @@ Panel {
   property string routingNotice: ""
   property string routingDetailId: ""
   property bool routingDetailDeletePrompt: false
-  property bool routingRulesAll: false
-  property bool routingCreateOpen: false
-  property string routingNameDraft: ""
-  property string routingProxyDraft: ""
-  property string routingDirectDraft: ""
-  property string routingBlockDraft: ""
-  property string routingCreateError: ""
+  property bool routingDetailDirectOpen: false
+  property bool routingDetailProxyOpen: false
+  property bool routingDetailBlockOpen: false
+  property int routingEditReturnPage: 5
+  property string routingEditId: ""
+  property string routingEditName: ""
+  property bool routingEditGlobalProxy: true
+  property string routingEditDirectSites: ""
+  property string routingEditDirectIps: ""
+  property string routingEditProxySites: ""
+  property string routingEditProxyIps: ""
+  property string routingEditBlockSites: ""
+  property string routingEditBlockIps: ""
+  property bool routingEditDirectOpen: false
+  property bool routingEditProxyOpen: false
+  property bool routingEditBlockOpen: false
+  property bool routingEditPending: false
+  property string routingEditError: ""
   property string captureNotice: ""
   property string hoveredProfile: ""
   property string hoveredRoute: ""
@@ -297,6 +308,15 @@ Panel {
     if (!vpn || !vpn.profile) return ""
     return Model.profileUsageLine(vpn.profile, root.t, Commons.I18n.formatNumber, Commons.I18n.formatLocale)
   }
+  readonly property real trafficRatio: {
+    if (!vpn || !vpn.profile) return -1
+    var info = vpn.profile.userinfo || {}
+    var total = Number(info.total || 0)
+    if (!isFinite(total) || total <= 0) return -1
+    var used = Number(info.download || 0) + Number(info.upload || 0)
+    if (!isFinite(used) || used < 0) used = 0
+    return Math.max(0, Math.min(1, used / total))
+  }
   readonly property string captureHintText: {
     if (root.captureNotice !== "") return root.captureNotice
     return vpn ? Model.captureHint(vpn.captureLayers, vpn.port, root.t) : ""
@@ -435,6 +455,8 @@ Panel {
       addDraft = ""
       addFromMain = false
       focusContent()
+    } else if (page === 7) {
+      root.closeRoutingEditor()
     } else if (page === 6) {
       root.closeRoutingDetails()
     } else if (page === 4 || page === 5) {
@@ -583,7 +605,9 @@ Panel {
     if (!vpn || String(id || "") === "") return
     routingDetailId = String(id || "")
     routingDetailDeletePrompt = false
-    routingRulesAll = false
+    routingDetailDirectOpen = false
+    routingDetailProxyOpen = false
+    routingDetailBlockOpen = false
     page = 6
     vpn.loadRoutingDetail(routingDetailId)
   }
@@ -592,13 +616,27 @@ Panel {
     page = 5
     routingDetailId = ""
     routingDetailDeletePrompt = false
-    routingRulesAll = false
+    routingDetailDirectOpen = false
+    routingDetailProxyOpen = false
+    routingDetailBlockOpen = false
     root.focusContent()
   }
 
+  function routingDetailCurrent() {
+    if (!root.routingDetail || root.routingDetail.ok !== true) return null
+    var profile = root.routingDetail.profile
+    if (!profile || String(profile.id || "") !== String(root.routingDetailId)) return null
+    return root.routingDetail
+  }
+
   function routingDetailName() {
-    if (root.routingDetailProfile) return String(root.routingDetailProfile.name || "")
-    if (root.routingDetail && root.routingDetail.profile) return String(root.routingDetail.profile.name || "")
+    var id = String(root.routingDetailId || "")
+    if (id === "builtin:global") return root.t("vpn.routingGlobal", "Through VPN")
+    if (id === "builtin:direct") return root.t("vpn.routingDirect", "Direct")
+    var listed = root.routingProfileById(id)
+    if (listed) return String(listed.name || "")
+    var current = root.routingDetailCurrent()
+    if (current && current.profile) return String(current.profile.name || "")
     return root.t("vpn.routingDetails", "Routing profile")
   }
 
@@ -606,47 +644,23 @@ Panel {
     return String(root.routingDetailId).indexOf("builtin:") === 0
   }
 
-  function routingDetailPlan() {
-    if (!root.routingDetail || root.routingDetail.ok !== true) return null
-    return root.routingDetail.plan || null
-  }
-
-  function routingDetailRuleTotal() {
-    var plan = root.routingDetailPlan()
-    return plan && Array.isArray(plan.rules) ? plan.rules.length : 0
-  }
-
-  function routingDetailRules() {
-    var plan = root.routingDetailPlan()
-    if (!plan || !Array.isArray(plan.rules)) return []
-    return plan.rules.slice(0, root.routingRulesAll ? 200 : 40)
-  }
-
-  function routingDetailRulesLimited() {
-    return root.routingRulesAll && root.routingDetailRuleTotal() > 200
-  }
-
-  function routingDetailProviderTotal() {
-    var plan = root.routingDetailPlan()
-    return plan && Array.isArray(plan.providers) ? plan.providers.length : 0
-  }
-
-  function routingDetailProviders() {
-    var plan = root.routingDetailPlan()
-    if (!plan || !Array.isArray(plan.providers)) return []
-    return plan.providers.slice(0, 8)
-  }
-
   function routingDetailMeta() {
-    if (root.routingDetailProfile) return root.routingMeta(root.routingDetailProfile)
-    if (root.routingDetail && root.routingDetail.profile) return root.routingMeta(root.routingDetail.profile)
-    if (root.routingDetailBuiltin()) return root.t("vpn.routingBuiltinHint", "Built-in profile")
+    var id = String(root.routingDetailId || "")
+    if (id === "builtin:global" || id === "builtin:direct") {
+      return root.t("vpn.routingBuiltin", "Built-in profile")
+    }
+    var listed = root.routingProfileById(id)
+    if (listed) return root.routingMeta(listed)
+    var current = root.routingDetailCurrent()
+    if (current && current.profile) return root.routingMeta(current.profile)
     return ""
   }
 
   function routingDetailUrl() {
-    if (root.routingDetailProfile) return String(root.routingDetailProfile.url || "")
-    if (root.routingDetail && root.routingDetail.profile) return String(root.routingDetail.profile.url || "")
+    var listed = root.routingProfileById(root.routingDetailId)
+    if (listed) return String(listed.url || "")
+    var current = root.routingDetailCurrent()
+    if (current && current.profile) return String(current.profile.url || "")
     return ""
   }
 
@@ -663,24 +677,168 @@ Panel {
     return root.vpn ? root.vpn.localizedError(String(root.routingDetail.error || "")) : String(root.routingDetail.error || "")
   }
 
-  function routingDetailCount(key) {
-    var data = root.routingDetail
-    if (!data || !data.counts) return 0
-    var value = parseInt(data.counts[key], 10)
-    return isFinite(value) ? value : 0
+  function routingDetailEditable() {
+    return !!(root.routingDetailCurrent() && root.routingDetail.editable === true)
   }
 
-  function routingDetailSourceTotal() {
-    return root.routingDetailCount("proxy") + root.routingDetailCount("direct") + root.routingDetailCount("block")
+  function routingDetailData() {
+    var current = root.routingDetailCurrent()
+    var data = current ? current.data : null
+    return data && typeof data === "object" ? data : ({})
   }
 
-  function dismissRoutingSuggestion() {
-    if (vpn) vpn.dismissRoutingSuggestion()
+  function routingDetailGlobalProxy() {
+    return root.routingDetailData().GlobalProxy !== false
   }
 
-  function useRoutingDetail() {
-    if (root.routingDetailId === "") return
-    root.applyRouting(root.routingDetailId)
+  function routingDetailGroup(group) {
+    var data = root.routingDetailData()
+    var sites = []
+    var ips = []
+    if (group === "direct") {
+      sites = Array.isArray(data.DirectSites) ? data.DirectSites : []
+      ips = Array.isArray(data.DirectIp) ? data.DirectIp : []
+    } else if (group === "proxy") {
+      sites = Array.isArray(data.ProxySites) ? data.ProxySites : []
+      ips = Array.isArray(data.ProxyIp) ? data.ProxyIp : []
+    } else if (group === "block") {
+      sites = Array.isArray(data.BlockSites) ? data.BlockSites : []
+      ips = Array.isArray(data.BlockIp) ? data.BlockIp : []
+    }
+    var open = group === "direct" ? root.routingDetailDirectOpen
+      : group === "proxy" ? root.routingDetailProxyOpen
+      : root.routingDetailBlockOpen
+    return { sites: sites, ips: ips, count: sites.length + ips.length, open: open }
+  }
+
+  function routingDetailListText(items) {
+    var list = Array.isArray(items) ? items : []
+    var limit = 120
+    var text = list.slice(0, limit).join("\n")
+    if (list.length > limit) {
+      text += "\n" + root.t("vpn.routingMoreItems", "and %1 more").arg(String(list.length - limit))
+    }
+    return text
+  }
+
+  function toggleRoutingDetailGroup(group) {
+    if (group === "direct") root.routingDetailDirectOpen = !root.routingDetailDirectOpen
+    else if (group === "proxy") root.routingDetailProxyOpen = !root.routingDetailProxyOpen
+    else if (group === "block") root.routingDetailBlockOpen = !root.routingDetailBlockOpen
+  }
+
+  function routingDetailHasRules() {
+    return root.routingDetailGroup("direct").count + root.routingDetailGroup("proxy").count
+      + root.routingDetailGroup("block").count > 0
+  }
+
+  function openRoutingEditor(id) {
+    if (!vpn) return
+    var profileId = String(id || "")
+    routingEditError = ""
+    routingEditPending = false
+    routingEditId = profileId
+    routingEditDirectOpen = false
+    routingEditProxyOpen = false
+    routingEditBlockOpen = false
+    if (profileId === "") {
+      routingEditReturnPage = 5
+      routingEditName = root.t("vpn.routingNewName", "New profile")
+      routingEditGlobalProxy = true
+      routingEditDirectSites = ""
+      routingEditDirectIps = ""
+      routingEditProxySites = ""
+      routingEditProxyIps = ""
+      routingEditBlockSites = ""
+      routingEditBlockIps = ""
+    } else {
+      if (!root.routingDetail || root.routingDetail.ok !== true || !root.routingDetailProfile) return
+      routingEditReturnPage = 6
+      var data = root.routingDetailData()
+      routingEditName = String(root.routingDetailProfile.name || data.Name || "")
+      routingEditGlobalProxy = data.GlobalProxy !== false
+      routingEditDirectSites = (Array.isArray(data.DirectSites) ? data.DirectSites : []).join("\n")
+      routingEditDirectIps = (Array.isArray(data.DirectIp) ? data.DirectIp : []).join("\n")
+      routingEditProxySites = (Array.isArray(data.ProxySites) ? data.ProxySites : []).join("\n")
+      routingEditProxyIps = (Array.isArray(data.ProxyIp) ? data.ProxyIp : []).join("\n")
+      routingEditBlockSites = (Array.isArray(data.BlockSites) ? data.BlockSites : []).join("\n")
+      routingEditBlockIps = (Array.isArray(data.BlockIp) ? data.BlockIp : []).join("\n")
+    }
+    page = 7
+  }
+
+  function closeRoutingEditor() {
+    if (root.routingEditPending) return
+    page = root.routingEditReturnPage
+    if (root.page === 6) {
+      if (root.routingDetailId !== "" && root.vpn) root.vpn.loadRoutingDetail(root.routingDetailId)
+    } else {
+      root.focusContent()
+    }
+  }
+
+  function routingEditGroup(group) {
+    var sites = []
+    var ips = []
+    var open = false
+    if (group === "direct") {
+      sites = root.ruleBucket(root.routingEditDirectSites + "\n" + root.routingEditDirectIps).sites
+      ips = root.ruleBucket(root.routingEditDirectSites + "\n" + root.routingEditDirectIps).ips
+      open = root.routingEditDirectOpen
+    } else if (group === "proxy") {
+      sites = root.ruleBucket(root.routingEditProxySites + "\n" + root.routingEditProxyIps).sites
+      ips = root.ruleBucket(root.routingEditProxySites + "\n" + root.routingEditProxyIps).ips
+      open = root.routingEditProxyOpen
+    } else if (group === "block") {
+      sites = root.ruleBucket(root.routingEditBlockSites + "\n" + root.routingEditBlockIps).sites
+      ips = root.ruleBucket(root.routingEditBlockSites + "\n" + root.routingEditBlockIps).ips
+      open = root.routingEditBlockOpen
+    }
+    return { sites: sites.length, ips: ips.length, count: sites.length + ips.length, open: open }
+  }
+
+  function toggleRoutingEditGroup(group) {
+    if (group === "direct") root.routingEditDirectOpen = !root.routingEditDirectOpen
+    else if (group === "proxy") root.routingEditProxyOpen = !root.routingEditProxyOpen
+    else if (group === "block") root.routingEditBlockOpen = !root.routingEditBlockOpen
+  }
+
+  function routingEditPayload() {
+    var payload = {}
+    var existing = root.routingEditId !== "" && root.routingDetail && root.routingDetail.ok === true
+      ? root.routingDetailData() : ({})
+    for (var key in existing) payload[key] = existing[key]
+    var direct = root.ruleBucket(root.routingEditDirectSites + "\n" + root.routingEditDirectIps)
+    var proxy = root.ruleBucket(root.routingEditProxySites + "\n" + root.routingEditProxyIps)
+    var block = root.ruleBucket(root.routingEditBlockSites + "\n" + root.routingEditBlockIps)
+    payload.Name = root.routingEditName.trim()
+    payload.GlobalProxy = root.routingEditGlobalProxy
+    payload.LastUpdated = Math.floor(Date.now() / 1000)
+    if (!payload.RouteOrder) payload.RouteOrder = "block-proxy-direct"
+    payload.DirectSites = direct.sites
+    payload.DirectIp = direct.ips
+    payload.ProxySites = proxy.sites
+    payload.ProxyIp = proxy.ips
+    payload.BlockSites = block.sites
+    payload.BlockIp = block.ips
+    return payload
+  }
+
+  function saveRoutingEditor() {
+    if (!vpn || vpn.busy || root.routingEditPending) return
+    if (root.routingEditName.trim() === "") {
+      routingEditError = root.t("vpn.routingCreateEmpty", "Enter a profile name")
+      return
+    }
+    var payload = root.routingEditPayload()
+    if (payload.DirectSites.length + payload.DirectIp.length + payload.ProxySites.length
+        + payload.ProxyIp.length + payload.BlockSites.length + payload.BlockIp.length === 0) {
+      routingEditError = root.t("vpn.routingCreateNoRules", "Add at least one rule")
+      return
+    }
+    routingEditError = ""
+    routingEditPending = vpn.saveRouting(root.routingEditId, JSON.stringify(payload))
+    if (!routingEditPending) routingEditError = root.t("vpn.actionFailed", "Action failed")
   }
 
   function deleteRoutingDetail() {
@@ -771,7 +929,9 @@ Panel {
       var value = String(parts[i] || "").trim().replace(/^[-*]\s*/, "")
       if (value === "") continue
       if (value.length > 320) value = value.slice(0, 320)
-      if (/^geoip:/i.test(value) || /^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/.test(value)) {
+      var ipv4 = /^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/.test(value)
+      var ipv6 = /^[0-9a-f:]+(\/\d{1,3})?$/i.test(value)
+      if (/^geoip:/i.test(value) || ipv4 || ipv6) {
         if (result.ips.indexOf(value) < 0) result.ips.push(value)
       } else if (result.sites.indexOf(value) < 0) {
         result.sites.push(value)
@@ -781,47 +941,10 @@ Panel {
     return result
   }
 
-  function scrollRoutingToForm() {
-    var content = contentItem()
-    if (!content || !content.routingFlick) return
-    content.routingFlick.contentY = Math.max(0, content.routingFlick.contentHeight - content.routingFlick.height)
-  }
-
-  function createRoutingProfile() {
-    if (!vpn || vpn.busy) return
-    var name = routingNameDraft.trim()
-    if (name === "") {
-      routingCreateError = root.t("vpn.routingCreateEmpty", "Enter a profile name")
-      return
-    }
-    var proxy = root.ruleBucket(routingProxyDraft)
-    var direct = root.ruleBucket(routingDirectDraft)
-    var block = root.ruleBucket(routingBlockDraft)
-    if (proxy.sites.length + proxy.ips.length + direct.sites.length + direct.ips.length
-        + block.sites.length + block.ips.length === 0) {
-      routingCreateError = root.t("vpn.routingCreateNoRules", "Add at least one rule")
-      return
-    }
-    var profile = {
-      Name: name,
-      GlobalProxy: true,
-      LastUpdated: Math.floor(Date.now() / 1000),
-      RouteOrder: "block-proxy-direct",
-      ProxySites: proxy.sites,
-      ProxyIp: proxy.ips,
-      DirectSites: direct.sites,
-      DirectIp: direct.ips,
-      BlockSites: block.sites,
-      BlockIp: block.ips
-    }
-    routingCreateError = ""
-    routingPending = vpn.addRouting(JSON.stringify(profile))
-    if (!routingPending) routingCreateError = root.t("vpn.actionFailed", "Action failed")
-  }
-
   function routingMeta(profile) {
     if (!profile) return ""
     var parts = []
+    if (profile.source === "builtin") return root.t("vpn.routingBuiltin", "Built-in profile")
     if (profile.source === "subscription") {
       var source = root.t("vpn.routingFrom", "From subscription")
       if (profile.source_name) source += " · " + profile.source_name
@@ -936,15 +1059,14 @@ Panel {
       detailsDeletePrompt = false
       routingDraft = ""
       routingPending = false
-      routingCreateOpen = false
-      routingNameDraft = ""
-      routingProxyDraft = ""
-      routingDirectDraft = ""
-      routingBlockDraft = ""
-      routingCreateError = ""
       routingDetailId = ""
       routingDetailDeletePrompt = false
-      routingRulesAll = false
+      routingDetailDirectOpen = false
+      routingDetailProxyOpen = false
+      routingDetailBlockOpen = false
+      routingEditId = ""
+      routingEditPending = false
+      routingEditError = ""
       captureNotice = ""
       profileNotice = ""
       routingNotice = ""
@@ -1007,6 +1129,24 @@ Panel {
           content.routingDetailsFlick.forceActiveFocus()
         }
       })
+    } else if (page === 7) {
+      Qt.callLater(function() {
+        var content = contentItem()
+        if (content && content.routingEditorFlick) {
+          content.routingEditorFlick.contentY = 0
+          content.routingEditorFlick.forceActiveFocus()
+        }
+        if (content && content.routingEditNameField) {
+          content.routingEditNameField.text = root.routingEditName
+          content.routingEditDirectSitesField.text = root.routingEditDirectSites
+          content.routingEditDirectIpsField.text = root.routingEditDirectIps
+          content.routingEditProxySitesField.text = root.routingEditProxySites
+          content.routingEditProxyIpsField.text = root.routingEditProxyIps
+          content.routingEditBlockSitesField.text = root.routingEditBlockSites
+          content.routingEditBlockIpsField.text = root.routingEditBlockIps
+          content.routingEditNameField.forceActiveFocus()
+        }
+      })
     } else if (page === 2) {
       Qt.callLater(function() {
         var content = contentItem()
@@ -1054,15 +1194,25 @@ Panel {
         root.routingPending = false
         if (root.vpn.lastError === "") {
           root.routingDraft = ""
-          root.routingCreateOpen = false
-          root.routingNameDraft = ""
-          root.routingProxyDraft = ""
-          root.routingDirectDraft = ""
-          root.routingBlockDraft = ""
-          root.routingCreateError = ""
           root.showRoutingNotice(root.t("vpn.routingAdded", "Routing profile added"))
-        } else if (root.routingCreateOpen) {
-          root.routingCreateError = root.vpn.errorText
+        }
+      }
+      if (root.routingEditPending && root.vpn && !root.vpn.busy) {
+        root.routingEditPending = false
+        if (root.vpn.lastError !== "") {
+          root.routingEditError = root.vpn.errorText
+          return
+        }
+        var savedId = root.routingEditId
+        var summary = root.vpn.lastSummary
+        if (savedId === "" && summary && summary.routing_added) savedId = String(summary.routing_added)
+        root.showRoutingNotice(root.t("vpn.routingSaved", "Routing profile saved"))
+        root.routingEditError = ""
+        if (savedId !== "") root.openRoutingDetails(savedId)
+        else {
+          root.page = 5
+          root.routingEditReturnPage = 5
+          root.focusContent()
         }
       }
     }
@@ -1121,7 +1271,7 @@ Panel {
     function settingsPage() { root.open(); root.page = 1; return "ok" }
     function advancedPage() { root.open(); root.page = 4; return "ok" }
     function routingPage() { root.open(); root.page = 5; return "ok" }
-    function routingDetailsPage(id) {
+    function routingDetailsPage(id: string): string {
       root.open()
       if (String(id || "") !== "") root.openRoutingDetails(String(id))
       return "ok"
@@ -1185,6 +1335,7 @@ Panel {
       property alias advancedFlick: advancedFlick
       property alias routingFlick: routingFlick
       property alias routingDetailsFlick: routingDetailsFlick
+      property alias routingEditorFlick: routingEditorFlick
       property alias addFlick: addFlick
       property alias detailsFlick: detailsFlick
       property alias sourceProcess: sourceProcess
@@ -1195,16 +1346,21 @@ Panel {
       property alias detailsIntervalField: detailsIntervalField
       property alias tunMtuField: tunMtuField
       property alias routingField: routingField
-      property alias routingNameField: routingNameField
-      property alias routingProxyField: routingProxyField
-      property alias routingDirectField: routingDirectField
-      property alias routingBlockField: routingBlockField
+      property alias routingEditNameField: routingEditNameField
+      property alias routingEditDirectSitesField: routingEditDirectSitesField
+      property alias routingEditDirectIpsField: routingEditDirectIpsField
+      property alias routingEditProxySitesField: routingEditProxySitesField
+      property alias routingEditProxyIpsField: routingEditProxyIpsField
+      property alias routingEditBlockSitesField: routingEditBlockSitesField
+      property alias routingEditBlockIpsField: routingEditBlockIpsField
       property alias portField: portField
       blocked: addInput.activeFocus
         || detailsYamlField.activeFocus || detailsNameField.activeFocus || detailsIntervalField.activeFocus
         || tunMtuField.activeFocus || routingField.activeFocus || portField.activeFocus || searchField.activeFocus
-        || routingNameField.activeFocus || routingProxyField.activeFocus || routingDirectField.activeFocus
-        || routingBlockField.activeFocus
+        || routingEditNameField.activeFocus
+        || routingEditDirectSitesField.activeFocus || routingEditDirectIpsField.activeFocus
+        || routingEditProxySitesField.activeFocus || routingEditProxyIpsField.activeFocus
+        || routingEditBlockSitesField.activeFocus || routingEditBlockIpsField.activeFocus
 
       onMoveRequested: function(dx, dy) { root.moveCursor(dx, dy) }
       onActivateRequested: root.activateCursor()
@@ -1259,6 +1415,7 @@ Panel {
           : root.page === 4 ? advancedFlick.height
           : root.page === 5 ? routingFlick.height
           : root.page === 6 ? routingDetailsFlick.height
+          : root.page === 7 ? routingEditorFlick.height
           : settingsFlick.height
 
         Column {
@@ -1613,7 +1770,7 @@ Panel {
                 id: rowProbe
                 width: parent.width
                 visible: false
-                node: null
+                node: ({ kind: "node", label: "Probe", type: "vless", network: "tcp", reality: true })
               }
 
               Column {
@@ -1733,6 +1890,21 @@ Panel {
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               elide: Text.ElideRight
+            }
+
+            Rectangle {
+              visible: root.trafficRatio >= 0
+              width: parent.width
+              height: Style.space(3)
+              radius: height / 2
+              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.12)
+
+              Rectangle {
+                width: parent.width * Math.max(0.02, root.trafficRatio)
+                height: parent.height
+                radius: parent.radius
+                color: root.accent
+              }
             }
           }
           }
@@ -2340,7 +2512,7 @@ Panel {
             PanelSeparator { foreground: root.foreground }
 
             PanelSectionHeader {
-              text: root.t("vpn.routingRules", "Rules").toUpperCase()
+              text: root.t("vpn.routingProfiles", "Routing profiles").toUpperCase()
               foreground: root.foreground
               fontFamily: root.fontFamily
             }
@@ -2375,17 +2547,31 @@ Panel {
                     anchors.right: parent.right
                     anchors.rightMargin: Style.space(4)
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: Style.space(6)
+                    spacing: Style.space(8)
 
-                    Text {
-                      Layout.preferredWidth: Style.space(14)
-                      textFormat: Text.PlainText
-                      text: root.routingOptionSelected(routingOption.modelData.id) ? "✓" : ""
-                      color: root.foreground
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.bodySmall
-                      font.bold: true
+                    Item {
+                      Layout.preferredWidth: Style.space(16)
+                      Layout.preferredHeight: Style.space(16)
                       Layout.alignment: Qt.AlignVCenter
+
+                      Rectangle {
+                        anchors.centerIn: parent
+                        width: Style.space(16)
+                        height: width
+                        radius: width / 2
+                        color: "transparent"
+                        border.width: 1
+                        border.color: root.routingOptionSelected(routingOption.modelData.id) ? root.accent : root.dim
+                      }
+
+                      Rectangle {
+                        visible: root.routingOptionSelected(routingOption.modelData.id)
+                        anchors.centerIn: parent
+                        width: Style.space(8)
+                        height: width
+                        radius: width / 2
+                        color: root.accent
+                      }
                     }
 
                     Column {
@@ -2426,6 +2612,89 @@ Panel {
                   }
                 }
               }
+            }
+
+            PanelSeparator { foreground: root.foreground }
+
+            InfoLabel {
+              text: root.t("vpn.routingAddRules", "Add by link").toUpperCase()
+            }
+
+            RowLayout {
+              width: parent.width
+              spacing: Style.space(6)
+
+              TextField {
+                id: routingField
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                text: root.routingDraft
+                placeholderText: root.t("vpn.routingAddPlaceholder", "https://…, incy://… or JSON")
+                foreground: root.foreground
+                accent: root.accent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                verticalPadding: Style.space(7)
+                onTextChanged: root.routingDraft = text
+                Keys.onEscapePressed: function(event) {
+                  root.page = 1
+                  root.focusContent()
+                  event.accepted = true
+                }
+                Keys.onReturnPressed: function(event) {
+                  root.addRoutingDraft()
+                  event.accepted = true
+                }
+              }
+
+              Button {
+                text: root.t("vpn.add", "Add")
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                verticalPadding: Style.space(7)
+                bordered: true
+                Layout.fillHeight: true
+                Layout.alignment: Qt.AlignVCenter
+                enabled: root.routingDraft.trim() !== "" && !(root.vpn && root.vpn.busy)
+                opacity: enabled ? 1 : 0.55
+                onClicked: root.addRoutingDraft()
+              }
+            }
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.t("vpn.routingAddHint", "A Happ/INCY routing link or JSON profile.")
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
+
+            Button {
+              width: parent.width
+              text: root.t("vpn.routingCreate", "Create a profile")
+              iconText: "󰐕"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              fontSize: Style.font.bodySmall
+              verticalPadding: Style.space(7)
+              bordered: true
+              enabled: !!root.vpn && !root.vpn.busy
+              opacity: enabled ? 1 : 0.55
+              onClicked: root.openRoutingEditor("")
+            }
+
+            Text {
+              visible: root.routingNotice !== ""
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.routingNotice
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
             }
 
             PanelSeparator { foreground: root.foreground }
@@ -2472,204 +2741,6 @@ Panel {
                   onClicked: if (root.vpn) root.vpn.setRoutingSwitch(modelData.key)
                 }
               }
-            }
-
-            PanelSeparator { foreground: root.foreground }
-
-            InfoLabel {
-              text: root.t("vpn.routingAddRules", "Add custom rules").toUpperCase()
-            }
-
-            RowLayout {
-              width: parent.width
-              spacing: Style.space(6)
-
-              TextField {
-                id: routingField
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                text: root.routingDraft
-                placeholderText: root.t("vpn.routingAddPlaceholder", "https://…, incy://… or JSON")
-                foreground: root.foreground
-                accent: root.accent
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.bodySmall
-                verticalPadding: Style.space(7)
-                onTextChanged: root.routingDraft = text
-                Keys.onEscapePressed: function(event) {
-                  root.page = 1
-                  root.focusContent()
-                  event.accepted = true
-                }
-                Keys.onReturnPressed: function(event) {
-                  root.addRoutingDraft()
-                  event.accepted = true
-                }
-              }
-
-              Button {
-                text: root.t("vpn.add", "Add")
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                fontSize: Style.font.bodySmall
-                verticalPadding: Style.space(7)
-                bordered: true
-                Layout.fillHeight: true
-                Layout.alignment: Qt.AlignVCenter
-                enabled: root.routingDraft.trim() !== "" && !(root.vpn && root.vpn.busy)
-                opacity: enabled ? 1 : 0.55
-                onClicked: root.addRoutingDraft()
-              }
-            }
-
-            Button {
-              width: parent.width
-              text: root.routingCreateOpen
-                ? root.t("vpn.routingShowLess", "Show less")
-                : root.t("vpn.routingCreate", "Create a profile")
-              iconText: root.routingCreateOpen ? "󰅃" : "󰐕"
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-              fontSize: Style.font.bodySmall
-              verticalPadding: Style.space(6)
-              bordered: true
-              enabled: !!root.vpn && !root.vpn.busy
-              onClicked: {
-                root.routingCreateOpen = !root.routingCreateOpen
-                root.routingCreateError = ""
-                if (root.routingCreateOpen) Qt.callLater(root.scrollRoutingToForm)
-              }
-            }
-
-            Column {
-              visible: root.routingCreateOpen
-              width: parent.width
-              spacing: Style.space(6)
-
-              TextField {
-                id: routingNameField
-                width: parent.width
-                text: root.routingNameDraft
-                placeholderText: root.t("vpn.routingNamePlaceholder", "Profile name")
-                foreground: root.foreground
-                accent: root.accent
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.bodySmall
-                verticalPadding: Style.space(7)
-                onTextChanged: root.routingNameDraft = text
-                Keys.onReturnPressed: root.createRoutingProfile()
-              }
-
-              Text {
-                textFormat: Text.PlainText
-                text: root.t("vpn.routingProxy", "Through VPN")
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-              }
-
-              TextField {
-                id: routingProxyField
-                width: parent.width
-                text: root.routingProxyDraft
-                placeholderText: root.t("vpn.routingRulePlaceholder", "example.com, geosite:youtube, 1.1.1.1")
-                foreground: root.foreground
-                accent: root.accent
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.bodySmall
-                verticalPadding: Style.space(7)
-                onTextChanged: root.routingProxyDraft = text
-                Keys.onReturnPressed: root.createRoutingProfile()
-              }
-
-              Text {
-                textFormat: Text.PlainText
-                text: root.t("vpn.routingDirect", "Direct")
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-              }
-
-              TextField {
-                id: routingDirectField
-                width: parent.width
-                text: root.routingDirectDraft
-                placeholderText: root.t("vpn.routingRulePlaceholder", "example.com, geosite:youtube, 1.1.1.1")
-                foreground: root.foreground
-                accent: root.accent
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.bodySmall
-                verticalPadding: Style.space(7)
-                onTextChanged: root.routingDirectDraft = text
-                Keys.onReturnPressed: root.createRoutingProfile()
-              }
-
-              Text {
-                textFormat: Text.PlainText
-                text: root.t("vpn.routingBlock", "Block")
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-              }
-
-              TextField {
-                id: routingBlockField
-                width: parent.width
-                text: root.routingBlockDraft
-                placeholderText: root.t("vpn.routingRulePlaceholder", "example.com, geosite:youtube, 1.1.1.1")
-                foreground: root.foreground
-                accent: root.accent
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.bodySmall
-                verticalPadding: Style.space(7)
-                onTextChanged: root.routingBlockDraft = text
-                Keys.onReturnPressed: root.createRoutingProfile()
-              }
-
-              Text {
-                width: parent.width
-                textFormat: Text.PlainText
-                text: root.t("vpn.routingCreateHint", "Separate rules with commas or new lines. domain:, geosite:, geoip: and IP/CIDR are supported.")
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.Wrap
-              }
-
-              Button {
-                width: parent.width
-                text: root.t("vpn.routingCreateAction", "Create profile")
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                fontSize: Style.font.bodySmall
-                verticalPadding: Style.space(7)
-                bordered: true
-                enabled: !!root.vpn && !root.vpn.busy && root.routingNameDraft.trim() !== ""
-                opacity: enabled ? 1 : 0.55
-                onClicked: root.createRoutingProfile()
-              }
-
-              Text {
-                visible: root.routingCreateError !== ""
-                width: parent.width
-                textFormat: Text.PlainText
-                text: root.routingCreateError
-                color: root.urgent
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.Wrap
-              }
-            }
-
-            Text {
-              visible: root.routingNotice !== ""
-              width: parent.width
-              textFormat: Text.PlainText
-              text: root.routingNotice
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.Wrap
             }
           }
         }
@@ -2768,127 +2839,311 @@ Panel {
 
             PanelSeparator { foreground: root.foreground }
 
-            PanelSectionHeader {
-              text: root.t("vpn.routingProfile", "Profile").toUpperCase()
-              foreground: root.foreground
-              fontFamily: root.fontFamily
+            RowLayout {
+              width: parent.width
+              spacing: Style.space(8)
+
+              Text {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: root.routingDetailLoading()
+                  ? root.t("vpn.loading", "Loading…")
+                  : root.routingDetailMeta()
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                wrapMode: Text.Wrap
+                Layout.alignment: Qt.AlignVCenter
+              }
+
+              Text {
+                visible: root.routingOptionSelected(root.routingDetailId)
+                  && !root.routingDetailLoading()
+                textFormat: Text.PlainText
+                text: root.t("vpn.routingSelected", "Selected")
+                color: root.accent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                Layout.alignment: Qt.AlignVCenter
+              }
             }
 
             Text {
+              visible: !root.routingDetailBuiltin() && !root.routingDetailLoading()
+                && !root.routingOptionSelected(root.routingDetailId)
               width: parent.width
               textFormat: Text.PlainText
-              text: root.routingDetailLoading()
-                ? root.t("vpn.loading", "Loading…")
-                : root.routingDetailMeta()
+              text: root.t("vpn.routingPickHint", "Select this profile in the routing list to use it.")
               color: root.dim
               font.family: root.fontFamily
-              font.pixelSize: Style.font.bodySmall
+              font.pixelSize: Style.font.caption
               wrapMode: Text.Wrap
             }
 
             Column {
+              visible: root.routingDetailBuiltin() && !root.routingDetailLoading()
               width: parent.width
-              spacing: Style.space(4)
-              visible: !root.routingDetailLoading() && root.routingDetailPlan() !== null
+              spacing: Style.space(8)
 
-              RowLayout {
+              Text {
                 width: parent.width
-                spacing: Style.space(8)
-                Text {
-                  textFormat: Text.PlainText
-                  text: root.t("vpn.routingRules", "Rules")
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                }
-                Item { Layout.fillWidth: true; implicitHeight: 1 }
-                Text {
-                  textFormat: Text.PlainText
-                  text: String(root.routingDetailCount("rules"))
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                }
+                textFormat: Text.PlainText
+                text: root.routingDetailId === "builtin:direct"
+                  ? root.t("vpn.routingDirectHint", "Traffic bypasses the VPN.")
+                  : root.t("vpn.routingGlobalHint", "All traffic goes through the selected server.")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                wrapMode: Text.Wrap
               }
 
-              RowLayout {
-                width: parent.width
-                spacing: Style.space(8)
-                Text {
-                  textFormat: Text.PlainText
-                  text: root.t("vpn.routingRuleSets", "Rule-sets")
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                }
-                Item { Layout.fillWidth: true; implicitHeight: 1 }
-                Text {
-                  textFormat: Text.PlainText
-                  text: String(root.routingDetailCount("providers"))
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                }
+              PanelSeparator { foreground: root.foreground }
+
+              PanelSectionHeader {
+                text: root.t("vpn.routingRules", "Rules").toUpperCase()
+                foreground: root.foreground
+                fontFamily: root.fontFamily
               }
 
-              RowLayout {
+              Text {
                 width: parent.width
-                spacing: Style.space(8)
-                visible: root.routingDetailSourceTotal() > 0
-                Text {
-                  textFormat: Text.PlainText
-                  text: root.t("vpn.routingSourceRules", "Proxy / direct / block")
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                }
-                Item { Layout.fillWidth: true; implicitHeight: 1 }
-                Text {
-                  textFormat: Text.PlainText
-                  text: String(root.routingDetailCount("proxy")) + " / "
-                    + String(root.routingDetailCount("direct")) + " / "
-                    + String(root.routingDetailCount("block"))
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                }
+                textFormat: Text.PlainText
+                text: root.t("vpn.routingPrivateDirect", "Private and local addresses go direct.")
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.routingDetailId === "builtin:direct"
+                  ? root.t("vpn.routingRestDirect", "Everything else goes direct.")
+                  : root.t("vpn.routingRestProxy", "Everything else goes through VPN.")
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                wrapMode: Text.Wrap
               }
             }
 
-            RowLayout {
+            Column {
+              visible: !root.routingDetailBuiltin() && !root.routingDetailLoading()
+                && root.routingDetailError() === ""
               width: parent.width
-              spacing: Style.space(6)
+              spacing: Style.space(8)
 
-              Button {
-                Layout.fillWidth: true
-                text: root.routingOptionSelected(root.routingDetailId)
-                  ? root.t("vpn.routingInUse", "In use")
-                  : root.t("vpn.routingUse", "Use")
-                foreground: root.routingOptionSelected(root.routingDetailId) ? root.dim : root.accent
-                accent: root.accent
-                fontFamily: root.fontFamily
-                fontSize: Style.font.bodySmall
-                verticalPadding: Style.space(7)
-                bordered: true
-                selected: root.routingOptionSelected(root.routingDetailId)
-                enabled: !!root.vpn && !root.vpn.busy && !root.routingOptionSelected(root.routingDetailId)
-                  && !root.routingDetailLoading() && root.routingDetailError() === ""
-                onClicked: root.useRoutingDetail()
-              }
-
-              Button {
-                Layout.fillWidth: true
-                visible: root.routingDetailUrl() !== ""
-                text: root.t("vpn.routingRefresh", "Refresh profile")
-                iconText: "󰑐"
+              PanelSectionHeader {
+                text: root.t("vpn.routingRules", "Rules").toUpperCase()
                 foreground: root.foreground
                 fontFamily: root.fontFamily
-                fontSize: Style.font.bodySmall
-                verticalPadding: Style.space(7)
-                bordered: true
-                enabled: !!root.vpn && !root.vpn.busy
-                onClicked: if (root.vpn) root.vpn.refreshRouting(root.routingDetailId)
               }
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: (root.routingDetailGlobalProxy()
+                  ? root.t("vpn.routingOtherProxy", "Everything else goes through VPN")
+                  : root.t("vpn.routingOtherDirect", "Everything else goes direct"))
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              Repeater {
+                model: [
+                  {
+                    key: "direct",
+                    label: root.t("vpn.routingDirect", "Direct"),
+                    glyph: "󰁔",
+                    color: root.foreground
+                  },
+                  {
+                    key: "proxy",
+                    label: root.t("vpn.routingProxy", "Through VPN"),
+                    glyph: "󰖟",
+                    color: root.accent
+                  },
+                  {
+                    key: "block",
+                    label: root.t("vpn.routingBlock", "Block"),
+                    glyph: "󰜺",
+                    color: root.urgent
+                  }
+                ]
+
+                delegate: Column {
+                  required property var modelData
+                  width: routingDetailsColumn.width
+                  spacing: Style.space(2)
+                  readonly property var group: root.routingDetailGroup(modelData.key)
+
+                  CursorSurface {
+                    width: parent.width
+                    implicitHeight: Math.max(Style.space(44), groupHeader.implicitHeight + Style.space(12))
+                    foreground: root.foreground
+
+                    MouseArea {
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: root.toggleRoutingDetailGroup(modelData.key)
+                    }
+
+                    RowLayout {
+                      id: groupHeader
+                      anchors.left: parent.left
+                      anchors.leftMargin: Style.space(10)
+                      anchors.right: parent.right
+                      anchors.rightMargin: Style.space(8)
+                      anchors.verticalCenter: parent.verticalCenter
+                      spacing: Style.space(8)
+
+                      Text {
+                        textFormat: Text.PlainText
+                        text: modelData.glyph
+                        color: modelData.color
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.bodySmall
+                        Layout.alignment: Qt.AlignVCenter
+                      }
+
+                      Text {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        text: modelData.label
+                        color: root.foreground
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.bodySmall
+                        elide: Text.ElideRight
+                        Layout.alignment: Qt.AlignVCenter
+                      }
+
+                      Text {
+                        textFormat: Text.PlainText
+                        text: String(group.count)
+                        color: modelData.color
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.caption
+                        Layout.alignment: Qt.AlignVCenter
+                      }
+
+                      Text {
+                        textFormat: Text.PlainText
+                        text: group.open ? "󰅃" : "󰅂"
+                        color: root.dim
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.bodySmall
+                        Layout.alignment: Qt.AlignVCenter
+                      }
+                    }
+                  }
+
+                  Column {
+                    visible: group.open
+                    width: parent.width - Style.space(12)
+                    x: Style.space(6)
+                    spacing: Style.space(4)
+
+                    Text {
+                      visible: group.sites.length > 0
+                      textFormat: Text.PlainText
+                      text: root.t("vpn.routingDomains", "Domains")
+                      color: root.dim
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                    }
+
+                    Text {
+                      visible: group.sites.length > 0
+                      width: parent.width
+                      textFormat: Text.PlainText
+                      text: root.routingDetailListText(group.sites)
+                      color: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                      visible: group.ips.length > 0
+                      textFormat: Text.PlainText
+                      text: root.t("vpn.routingIpAddresses", "IP addresses")
+                      color: root.dim
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                    }
+
+                    Text {
+                      visible: group.ips.length > 0
+                      width: parent.width
+                      textFormat: Text.PlainText
+                      text: root.routingDetailListText(group.ips)
+                      color: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                      visible: group.count === 0
+                      textFormat: Text.PlainText
+                      text: root.t("vpn.routingNoGroupRules", "No rules in this group.")
+                      color: root.dim
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      wrapMode: Text.Wrap
+                    }
+                  }
+                }
+              }
+
+              Text {
+                visible: !root.routingDetailHasRules()
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.t("vpn.routingNoRules", "No rules in this profile.")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+            }
+
+            PanelSeparator {
+              visible: !root.routingDetailLoading() && !root.routingDetailBuiltin()
+              foreground: root.foreground
+            }
+
+            Button {
+              visible: root.routingDetailEditable() && !root.routingDetailLoading()
+              width: parent.width
+              text: root.t("vpn.routingEdit", "Edit profile")
+              iconText: "󰏫"
+              foreground: root.accent
+              accent: root.accent
+              fontFamily: root.fontFamily
+              fontSize: Style.font.bodySmall
+              verticalPadding: Style.space(7)
+              bordered: true
+              enabled: !!root.vpn && !root.vpn.busy
+              onClicked: root.openRoutingEditor(root.routingDetailId)
+            }
+
+            Button {
+              visible: root.routingDetailUrl() !== "" && !root.routingDetailLoading()
+              width: parent.width
+              text: root.t("vpn.routingRefresh", "Refresh profile")
+              iconText: "󰑐"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              fontSize: Style.font.bodySmall
+              verticalPadding: Style.space(7)
+              bordered: true
+              enabled: !!root.vpn && !root.vpn.busy
+              onClicked: if (root.vpn) root.vpn.refreshRouting(root.routingDetailId)
             }
 
             Button {
@@ -2946,6 +3201,153 @@ Panel {
                 onClicked: root.routingDetailDeletePrompt = false
               }
             }
+          }
+        }
+
+        // ---------- Routing profile editor ----------
+        Flickable {
+          id: routingEditorFlick
+          visible: root.page === 7
+          focus: root.page === 7
+          width: parent.width + root.scrollReach
+          height: visible ? Math.min(routingEditorColumn.implicitHeight, Style.space(640)) : 0
+          contentWidth: width
+          contentHeight: routingEditorColumn.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+          flickableDirection: Flickable.VerticalFlick
+          interactive: contentHeight > height
+          Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_PageDown) {
+              routingEditorFlick.contentY = Math.min(
+                Math.max(0, routingEditorFlick.contentHeight - routingEditorFlick.height),
+                routingEditorFlick.contentY + routingEditorFlick.height * 0.8
+              )
+              event.accepted = true
+            } else if (event.key === Qt.Key_PageUp) {
+              routingEditorFlick.contentY = Math.max(0, routingEditorFlick.contentY - routingEditorFlick.height * 0.8)
+              event.accepted = true
+            } else if (event.key === Qt.Key_Escape) {
+              root.closeRoutingEditor()
+              event.accepted = true
+            }
+          }
+          ScrollBar.vertical: ScrollBar {
+            policy: ScrollBar.AsNeeded
+            width: Style.space(3)
+            padding: 0
+            contentItem: Rectangle {
+              radius: width / 2
+              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.4)
+            }
+            background: Rectangle { color: "transparent" }
+          }
+
+          Column {
+            id: routingEditorColumn
+            width: routingEditorFlick.width - root.scrollReach
+            spacing: Style.space(12)
+
+            RowLayout {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Button {
+                text: root.t("vpn.cancel", "Cancel")
+                iconText: "󰅖"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                verticalPadding: Style.space(6)
+                bordered: true
+                enabled: !root.routingEditPending
+                onClicked: root.closeRoutingEditor()
+              }
+
+              Item { Layout.fillWidth: true; implicitHeight: 1 }
+
+              Button {
+                text: root.routingEditPending
+                  ? root.t("vpn.saving", "Saving…")
+                  : root.t("vpn.save", "Save")
+                foreground: root.accent
+                accent: root.accent
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                verticalPadding: Style.space(6)
+                bordered: true
+                enabled: !!root.vpn && !root.vpn.busy && !root.routingEditPending
+                onClicked: root.saveRoutingEditor()
+              }
+            }
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.routingEditId === ""
+                ? root.t("vpn.routingNewProfile", "New profile")
+                : root.t("vpn.routingEditProfile", "Edit profile")
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.title
+              font.bold: true
+              elide: Text.ElideRight
+            }
+
+            Text {
+              visible: root.routingEditError !== ""
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.routingEditError
+              color: root.urgent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.Wrap
+            }
+
+            PanelSeparator { foreground: root.foreground }
+
+            PanelSectionHeader {
+              text: root.t("vpn.routingMain", "Main").toUpperCase()
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
+
+            TextField {
+              id: routingEditNameField
+              width: parent.width
+              text: root.routingEditName
+              placeholderText: root.t("vpn.routingNamePlaceholder", "Profile name")
+              foreground: root.foreground
+              accent: root.accent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              verticalPadding: Style.space(7)
+              onTextChanged: root.routingEditName = text
+              Keys.onReturnPressed: root.saveRoutingEditor()
+            }
+
+            Toggle {
+              width: parent.width
+              label: root.t("vpn.routingGlobalProxy", "Everything else through VPN")
+              checked: root.routingEditGlobalProxy
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              titleSize: Style.font.bodySmall
+              onClicked: root.routingEditGlobalProxy = !root.routingEditGlobalProxy
+            }
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.routingEditGlobalProxy
+                ? root.t("vpn.routingGlobalProxyHint", "Traffic without a matching rule goes through the selected server.")
+                : root.t("vpn.routingGlobalDirectHint", "Traffic without a matching rule goes direct.")
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
 
             PanelSeparator { foreground: root.foreground }
 
@@ -2955,103 +3357,497 @@ Panel {
               fontFamily: root.fontFamily
             }
 
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.t("vpn.routingEditorHint", "One rule per line. Domains support domain:, full:, keyword: and geosite:; IP lists support CIDR and geoip:.")
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
+
+            // Direct rules
             Column {
               width: parent.width
-              spacing: Style.space(3)
+              spacing: Style.space(4)
 
-              Repeater {
-                model: root.routingDetailRules()
+              CursorSurface {
+                width: parent.width
+                implicitHeight: Math.max(Style.space(44), directHeader.implicitHeight + Style.space(12))
+                foreground: root.foreground
 
-                delegate: Text {
-                  required property var modelData
-                  width: parent ? parent.width : 0
+                MouseArea {
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.toggleRoutingEditGroup("direct")
+                }
+
+                RowLayout {
+                  id: directHeader
+                  anchors.left: parent.left
+                  anchors.leftMargin: Style.space(10)
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(8)
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(8)
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: "󰁔"
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    Layout.alignment: Qt.AlignVCenter
+                  }
+
+                  Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: root.t("vpn.routingDirect", "Direct")
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    Layout.alignment: Qt.AlignVCenter
+                  }
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: String(root.routingEditGroup("direct").count)
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    Layout.alignment: Qt.AlignVCenter
+                  }
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: root.routingEditDirectOpen ? "󰅃" : "󰅂"
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    Layout.alignment: Qt.AlignVCenter
+                  }
+                }
+              }
+
+              Column {
+                visible: root.routingEditDirectOpen
+                width: parent.width
+                spacing: Style.space(5)
+
+                Text {
                   textFormat: Text.PlainText
-                  text: String(modelData || "")
+                  text: root.t("vpn.routingDomains", "Domains")
                   color: root.dim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
-                  wrapMode: Text.Wrap
+                }
+
+                BorderSurface {
+                  width: parent.width
+                  height: Style.space(104)
+                  color: "transparent"
+                  borderSpec: Border.controlSpec(routingEditDirectSitesField.activeFocus ? "focus" : "normal", root.foreground, root.accent)
+                  radius: Style.cornerRadius
+
+                  Flickable {
+                    anchors.fill: parent
+                    anchors.margins: Style.space(7)
+                    contentWidth: width
+                    contentHeight: routingEditDirectSitesField.implicitHeight
+                    clip: true
+                    flickableDirection: Flickable.VerticalFlick
+                    interactive: contentHeight > height
+
+                    TextArea {
+                      id: routingEditDirectSitesField
+                      width: parent.width
+                      text: root.routingEditDirectSites
+                      placeholderText: "example.com\ngeosite:ru"
+                      color: root.foreground
+                      selectionColor: Style.selectionFillFor(root.foreground, root.accent)
+                      selectedTextColor: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      wrapMode: TextArea.Wrap
+                      selectByMouse: true
+                      background: null
+                      onTextChanged: root.routingEditDirectSites = text
+                    }
+                  }
+                }
+
+                Text {
+                  textFormat: Text.PlainText
+                  text: root.t("vpn.routingIpAddresses", "IP addresses")
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                }
+
+                BorderSurface {
+                  width: parent.width
+                  height: Style.space(78)
+                  color: "transparent"
+                  borderSpec: Border.controlSpec(routingEditDirectIpsField.activeFocus ? "focus" : "normal", root.foreground, root.accent)
+                  radius: Style.cornerRadius
+
+                  Flickable {
+                    anchors.fill: parent
+                    anchors.margins: Style.space(7)
+                    contentWidth: width
+                    contentHeight: routingEditDirectIpsField.implicitHeight
+                    clip: true
+                    flickableDirection: Flickable.VerticalFlick
+                    interactive: contentHeight > height
+
+                    TextArea {
+                      id: routingEditDirectIpsField
+                      width: parent.width
+                      text: root.routingEditDirectIps
+                      placeholderText: "10.0.0.0/8\ngeoip:ru"
+                      color: root.foreground
+                      selectionColor: Style.selectionFillFor(root.foreground, root.accent)
+                      selectedTextColor: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      wrapMode: TextArea.Wrap
+                      selectByMouse: true
+                      background: null
+                      onTextChanged: root.routingEditDirectIps = text
+                    }
+                  }
+                }
+              }
+            }
+
+            // Proxy rules
+            Column {
+              width: parent.width
+              spacing: Style.space(4)
+
+              CursorSurface {
+                width: parent.width
+                implicitHeight: Math.max(Style.space(44), proxyHeader.implicitHeight + Style.space(12))
+                foreground: root.foreground
+
+                MouseArea {
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.toggleRoutingEditGroup("proxy")
+                }
+
+                RowLayout {
+                  id: proxyHeader
+                  anchors.left: parent.left
+                  anchors.leftMargin: Style.space(10)
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(8)
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(8)
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: "󰖟"
+                    color: root.accent
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    Layout.alignment: Qt.AlignVCenter
+                  }
+
+                  Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: root.t("vpn.routingProxy", "Through VPN")
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    Layout.alignment: Qt.AlignVCenter
+                  }
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: String(root.routingEditGroup("proxy").count)
+                    color: root.accent
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    Layout.alignment: Qt.AlignVCenter
+                  }
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: root.routingEditProxyOpen ? "󰅃" : "󰅂"
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    Layout.alignment: Qt.AlignVCenter
+                  }
+                }
+              }
+
+              Column {
+                visible: root.routingEditProxyOpen
+                width: parent.width
+                spacing: Style.space(5)
+
+                Text {
+                  textFormat: Text.PlainText
+                  text: root.t("vpn.routingDomains", "Domains")
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                }
+
+                BorderSurface {
+                  width: parent.width
+                  height: Style.space(104)
+                  color: "transparent"
+                  borderSpec: Border.controlSpec(routingEditProxySitesField.activeFocus ? "focus" : "normal", root.foreground, root.accent)
+                  radius: Style.cornerRadius
+
+                  Flickable {
+                    anchors.fill: parent
+                    anchors.margins: Style.space(7)
+                    contentWidth: width
+                    contentHeight: routingEditProxySitesField.implicitHeight
+                    clip: true
+                    flickableDirection: Flickable.VerticalFlick
+                    interactive: contentHeight > height
+
+                    TextArea {
+                      id: routingEditProxySitesField
+                      width: parent.width
+                      text: root.routingEditProxySites
+                      placeholderText: "example.com\ngeosite:youtube"
+                      color: root.foreground
+                      selectionColor: Style.selectionFillFor(root.foreground, root.accent)
+                      selectedTextColor: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      wrapMode: TextArea.Wrap
+                      selectByMouse: true
+                      background: null
+                      onTextChanged: root.routingEditProxySites = text
+                    }
+                  }
+                }
+
+                Text {
+                  textFormat: Text.PlainText
+                  text: root.t("vpn.routingIpAddresses", "IP addresses")
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                }
+
+                BorderSurface {
+                  width: parent.width
+                  height: Style.space(78)
+                  color: "transparent"
+                  borderSpec: Border.controlSpec(routingEditProxyIpsField.activeFocus ? "focus" : "normal", root.foreground, root.accent)
+                  radius: Style.cornerRadius
+
+                  Flickable {
+                    anchors.fill: parent
+                    anchors.margins: Style.space(7)
+                    contentWidth: width
+                    contentHeight: routingEditProxyIpsField.implicitHeight
+                    clip: true
+                    flickableDirection: Flickable.VerticalFlick
+                    interactive: contentHeight > height
+
+                    TextArea {
+                      id: routingEditProxyIpsField
+                      width: parent.width
+                      text: root.routingEditProxyIps
+                      placeholderText: "1.1.1.1\ngeoip:us"
+                      color: root.foreground
+                      selectionColor: Style.selectionFillFor(root.foreground, root.accent)
+                      selectedTextColor: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      wrapMode: TextArea.Wrap
+                      selectByMouse: true
+                      background: null
+                      onTextChanged: root.routingEditProxyIps = text
+                    }
+                  }
+                }
+              }
+            }
+
+            // Block rules
+            Column {
+              width: parent.width
+              spacing: Style.space(4)
+
+              CursorSurface {
+                width: parent.width
+                implicitHeight: Math.max(Style.space(44), blockHeader.implicitHeight + Style.space(12))
+                foreground: root.foreground
+
+                MouseArea {
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.toggleRoutingEditGroup("block")
+                }
+
+                RowLayout {
+                  id: blockHeader
+                  anchors.left: parent.left
+                  anchors.leftMargin: Style.space(10)
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(8)
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(8)
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: "󰜺"
+                    color: root.urgent
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    Layout.alignment: Qt.AlignVCenter
+                  }
+
+                  Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: root.t("vpn.routingBlock", "Block")
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    Layout.alignment: Qt.AlignVCenter
+                  }
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: String(root.routingEditGroup("block").count)
+                    color: root.urgent
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    Layout.alignment: Qt.AlignVCenter
+                  }
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: root.routingEditBlockOpen ? "󰅃" : "󰅂"
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    Layout.alignment: Qt.AlignVCenter
+                  }
+                }
+              }
+
+              Column {
+                visible: root.routingEditBlockOpen
+                width: parent.width
+                spacing: Style.space(5)
+
+                Text {
+                  textFormat: Text.PlainText
+                  text: root.t("vpn.routingDomains", "Domains")
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                }
+
+                BorderSurface {
+                  width: parent.width
+                  height: Style.space(104)
+                  color: "transparent"
+                  borderSpec: Border.controlSpec(routingEditBlockSitesField.activeFocus ? "focus" : "normal", root.foreground, root.accent)
+                  radius: Style.cornerRadius
+
+                  Flickable {
+                    anchors.fill: parent
+                    anchors.margins: Style.space(7)
+                    contentWidth: width
+                    contentHeight: routingEditBlockSitesField.implicitHeight
+                    clip: true
+                    flickableDirection: Flickable.VerticalFlick
+                    interactive: contentHeight > height
+
+                    TextArea {
+                      id: routingEditBlockSitesField
+                      width: parent.width
+                      text: root.routingEditBlockSites
+                      placeholderText: "ads.example.com\ngeosite:category-ads-all"
+                      color: root.foreground
+                      selectionColor: Style.selectionFillFor(root.foreground, root.accent)
+                      selectedTextColor: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      wrapMode: TextArea.Wrap
+                      selectByMouse: true
+                      background: null
+                      onTextChanged: root.routingEditBlockSites = text
+                    }
+                  }
+                }
+
+                Text {
+                  textFormat: Text.PlainText
+                  text: root.t("vpn.routingIpAddresses", "IP addresses")
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                }
+
+                BorderSurface {
+                  width: parent.width
+                  height: Style.space(78)
+                  color: "transparent"
+                  borderSpec: Border.controlSpec(routingEditBlockIpsField.activeFocus ? "focus" : "normal", root.foreground, root.accent)
+                  radius: Style.cornerRadius
+
+                  Flickable {
+                    anchors.fill: parent
+                    anchors.margins: Style.space(7)
+                    contentWidth: width
+                    contentHeight: routingEditBlockIpsField.implicitHeight
+                    clip: true
+                    flickableDirection: Flickable.VerticalFlick
+                    interactive: contentHeight > height
+
+                    TextArea {
+                      id: routingEditBlockIpsField
+                      width: parent.width
+                      text: root.routingEditBlockIps
+                      placeholderText: "203.0.113.0/24\ngeoip:cn"
+                      color: root.foreground
+                      selectionColor: Style.selectionFillFor(root.foreground, root.accent)
+                      selectedTextColor: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      wrapMode: TextArea.Wrap
+                      selectByMouse: true
+                      background: null
+                      onTextChanged: root.routingEditBlockIps = text
+                    }
+                  }
                 }
               }
             }
 
             Button {
-              visible: root.routingDetailRuleTotal() > 40
               width: parent.width
-              text: root.routingRulesAll
-                ? root.t("vpn.routingShowLess", "Show less")
-                : root.t("vpn.routingShowAll", "Show all (%1)").arg(String(root.routingDetailRuleTotal()))
-              foreground: root.foreground
+              text: root.routingEditPending
+                ? root.t("vpn.saving", "Saving…")
+                : root.t("vpn.save", "Save")
+              foreground: root.accent
+              accent: root.accent
               fontFamily: root.fontFamily
-              fontSize: Style.font.caption
-              verticalPadding: Style.space(5)
+              fontSize: Style.font.bodySmall
+              verticalPadding: Style.space(8)
               bordered: true
-              onClicked: root.routingRulesAll = !root.routingRulesAll
-            }
-
-            Text {
-              visible: root.routingDetailRulesLimited()
-              width: parent.width
-              textFormat: Text.PlainText
-              text: root.t("vpn.routingRulesLimited", "Showing the first %1 of %2 rules")
-                .arg("200")
-                .arg(String(root.routingDetailRuleTotal()))
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.Wrap
-            }
-
-            Text {
-              visible: !root.routingDetailLoading() && root.routingDetailError() === ""
-                && root.routingDetailRuleTotal() === 0
-              width: parent.width
-              textFormat: Text.PlainText
-              text: root.t("vpn.routingNoRules", "No rules in this profile.")
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.Wrap
-            }
-
-            PanelSeparator { foreground: root.foreground }
-
-            PanelSectionHeader {
-              text: root.t("vpn.routingRuleSets", "Rule-sets").toUpperCase()
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-            }
-
-            Column {
-              width: parent.width
-              spacing: Style.space(3)
-
-              Repeater {
-                model: root.routingDetailProviders()
-
-                delegate: Text {
-                  required property var modelData
-                  width: parent ? parent.width : 0
-                  textFormat: Text.PlainText
-                  text: String(modelData.key || "") + " · " + String(modelData.behavior || "")
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                  elide: Text.ElideRight
-                }
-              }
-            }
-
-            Text {
-              visible: root.routingDetailProviderTotal() > 8
-              width: parent.width
-              textFormat: Text.PlainText
-              text: root.t("vpn.routingMoreRuleSets", "and %1 more")
-                .arg(String(root.routingDetailProviderTotal() - 8))
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.Wrap
+              enabled: !!root.vpn && !root.vpn.busy && !root.routingEditPending
+              onClicked: root.saveRoutingEditor()
             }
           }
         }
@@ -3332,6 +4128,26 @@ Panel {
                 width: parent.width
                 textFormat: Text.PlainText
                 text: root.t("vpn.strictRouteHint", "Keep traffic inside the TUN interface. Turning it off can leak traffic outside the tunnel.")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              Toggle {
+                width: parent.width
+                label: root.t("vpn.ipv6", "IPv6")
+                checked: !root.vpn || root.vpn.settingsState.ipv6 !== false
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                titleSize: Style.font.bodySmall
+                onClicked: if (root.vpn) root.vpn.setSetting("ipv6", !(root.vpn.settingsState.ipv6 === true))
+              }
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.t("vpn.ipv6Hint", "Let mihomo use IPv6. Turn it off if your provider or network has no IPv6 support.")
                 color: root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
@@ -4402,7 +5218,7 @@ Panel {
     foreground: root.foreground
     fill: Style.hoverFillFor(root.foreground, Commons.Color.accent)
     currentFill: Style.selectedFillFor(root.foreground, Commons.Color.accent)
-    implicitHeight: Math.max(serverName.implicitHeight, serverDelay.implicitHeight, serverChevron.implicitHeight) + Style.space(16)
+    implicitHeight: Math.max(serverText.implicitHeight, serverDelay.implicitHeight, serverChevron.implicitHeight) + Style.space(12)
 
     MouseArea {
       anchors.fill: parent
@@ -4413,19 +5229,37 @@ Panel {
       onClicked: if (row.interactive) row.activated()
     }
 
-    Text {
-      id: serverName
-      textFormat: Text.PlainText
+    Column {
+      id: serverText
       anchors.left: parent.left
       anchors.leftMargin: Style.space(10)
       anchors.verticalCenter: parent.verticalCenter
       width: Math.max(0, parent.width - Style.space(20) - serverDelay.width - serverChevron.width - Style.space(16))
-      text: row.labelOverride !== "" ? row.labelOverride : (row.node ? Model.nodeTitle(row.node, root.t) : "—")
-      color: row.current ? root.foreground : root.dim
-      font.family: root.fontFamily
-      font.pixelSize: Style.font.bodySmall
-      font.bold: row.current
-      elide: Text.ElideRight
+      spacing: Style.space(1)
+
+      Text {
+        id: serverName
+        width: parent.width
+        textFormat: Text.PlainText
+        text: row.labelOverride !== "" ? row.labelOverride : (row.node ? Model.nodeTitle(row.node, root.t) : "—")
+        color: row.current ? root.foreground : root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.bodySmall
+        font.bold: row.current
+        elide: Text.ElideRight
+      }
+
+      Text {
+        id: serverProtocol
+        visible: text !== ""
+        width: parent.width
+        textFormat: Text.PlainText
+        text: row.node ? Model.nodeProtocolLine(row.node) : ""
+        color: root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        elide: Text.ElideRight
+      }
     }
 
     Text {

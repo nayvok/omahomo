@@ -126,6 +126,9 @@ into the equivalent mihomo YAML. Supported: VLESS (Reality, TLS, WS, gRPC, H2,
 (SIP002 and legacy, without plugins), Hysteria2 and TUIC v5. Malformed lines
 are reported without discarding the valid ones; duplicates are ignored,
 duplicate names get a numeric suffix, and names are capped at 64 characters.
+Every server row shows its protocol, transport and security under the name
+(for example `VLESS · TCP · REALITY`), so a list with mixed protocols is
+readable at a glance.
 
 One profile is active. Switching profiles validates the generated config with
 `mihomo -t`, reloads the core, re-applies the capture layers, and restores the
@@ -159,14 +162,21 @@ happens to the current choice is set under **Subscription routing**:
   page; nothing changes until you choose **Switch to it**.
 - **Keep current** — import the profile but never switch or ask.
 
-The Routing page lists every profile with the current one checked; the
-settings row shows the current choice, and a pending proposal is highlighted
-there. Selecting a profile does not change the server or subscription. Each
-imported profile opens a details page with its source, rule and rule-set
-counts, the actual mihomo rules, refresh, use and delete actions. A
-**Create a profile** form builds a simple preset from a name and three lists:
-through VPN, direct and blocked. Entries accept `domain:`, `geosite:`,
-`geoip:`, IP addresses and CIDR ranges.
+The Routing page lists every profile with the current one marked by a radio
+button; the settings row shows the current choice, and a pending proposal is
+highlighted there. Selecting a profile does not change the server or
+subscription. Each profile opens a details page with its source and its rules
+grouped by action: **Direct**, **Through VPN** and **Block**, with domains and
+IP addresses in separate lists. Direct and URL profiles can be refreshed or
+deleted; locally created profiles can also be edited. There is no separate
+**Use** action: the profile is chosen in the Routing list.
+
+**Create a profile** opens a full editor, like the one used for profiles. It
+has a name, a switch for what happens to unmatched traffic, and the same three
+rule groups. Each group expands to **Domains** and **IP addresses** fields,
+one rule per line. Entries accept `domain:`, `full:`, `keyword:`, `geosite:`,
+`geoip:`, IP addresses and CIDR ranges. Saving an existing profile updates it
+in place; the profile id, DNS fields and route order are preserved.
 
 Happ, Incy, 3x-ui and Remnawave share routing profiles as Happ/INCY JSON
 (`DirectSites`, `ProxySites`, `BlockSites`, IP lists, route order and DNS),
@@ -184,16 +194,18 @@ switches that profile back to managed mode and applies the selected rules.
 
 ![Routing profiles: base profiles, imported profiles and the subscription-routing setting](screenshots/routing.png)
 
-![Routing profile details: rule and rule-set counts and the rendered mihomo rules](screenshots/routing-details.png)
+![Routing profile details: rules grouped by action, with domains and IP addresses](screenshots/routing-details.png)
+
+![Routing profile editor: name, unmatched-traffic switch and three rule groups](screenshots/routing-editor.png)
 
 ## Settings
 
 The settings page is deliberately small. It shows the profile list, one
 **Add profile** button, and a **Connection** group with two rows:
 **Routing** (current policy on the right) and **Connect automatically**.
-**Advanced** holds the local port, TUN stack and MTU, provider DNS and the
-strict TUN route, and diagnostics; changing the port or TUN options restarts
-the core and briefly drops the connection.
+**Advanced** holds the local port, TUN stack and MTU, provider DNS, the strict
+TUN route, an IPv6 switch, and diagnostics; changing the port or TUN options
+restarts the core and briefly drops the connection.
 
 Adding a profile is one page with one paste field and one **Add** button. The
 field detects a subscription URL, server links or YAML and shows what it found

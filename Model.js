@@ -141,6 +141,42 @@ function profileMetaLine(profile, tr, fmt, locale, countFn) {
   return parts.join(" · ")
 }
 
+function protocolType(type) {
+  var value = String(type || "").toLowerCase()
+  if (value === "vless") return "VLESS"
+  if (value === "vmess") return "VMess"
+  if (value === "trojan") return "Trojan"
+  if (value === "ss") return "Shadowsocks"
+  if (value === "hysteria2" || value === "hy2") return "Hysteria2"
+  if (value === "tuic") return "TUIC"
+  if (value === "wireguard") return "WireGuard"
+  if (value === "socks5") return "SOCKS5"
+  if (value === "http") return "HTTP"
+  return value ? value.toUpperCase() : ""
+}
+
+function protocolNetwork(network) {
+  var value = String(network || "").toLowerCase()
+  if (value === "tcp") return "TCP"
+  if (value === "ws") return "WS"
+  if (value === "grpc") return "gRPC"
+  if (value === "h2") return "HTTP/2"
+  if (value === "quic") return "QUIC"
+  return value ? value.toUpperCase() : ""
+}
+
+function nodeProtocolLine(node) {
+  if (!node || node.kind === "auto") return ""
+  var parts = []
+  var type = protocolType(node.type)
+  if (type !== "") parts.push(type)
+  var network = protocolNetwork(node.network)
+  if (network !== "") parts.push(network)
+  if (node.reality) parts.push("REALITY")
+  else if (node.tls) parts.push("TLS")
+  return parts.join(" \u00b7 ")
+}
+
 function nodeTitle(node, tr) {
   var t = typeof tr === "function" ? tr : function(key, english) { return english }
   if (!node) return t("vpn.auto", "Auto")
@@ -176,6 +212,9 @@ if (typeof module !== "undefined") {
     untilText: untilText,
     profileUsageLine: profileUsageLine,
     profileMetaLine: profileMetaLine,
+    protocolType: protocolType,
+    protocolNetwork: protocolNetwork,
+    nodeProtocolLine: nodeProtocolLine,
     nodeTitle: nodeTitle,
     statusTitle: statusTitle
   }
