@@ -6,6 +6,17 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+- Fixed auto-connect after a reboot: a connection saved from the previous
+  session is no longer restored when **Connect automatically** is off. The
+  system service may still start mihomo for TUN capabilities, but it stays
+  idle; a service restart inside the same boot still restores a connection
+  that was already on.
+- Server latency is cached across core restarts, and the visible server is
+  measured once when the panel opens. A reboot no longer leaves the selected
+  server with an empty ping until a manual test.
+- Auto-updating subscriptions are fetched once after a reboot, even when their
+  normal interval has not elapsed, and then continue on their configured
+  interval.
 - Contributor documentation: `AGENTS.md`, a Contributor Covenant code of
   conduct, a support guide, a pull request template, a documentation issue
   form, issue-template links and repository ownership.

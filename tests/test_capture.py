@@ -1,8 +1,9 @@
 import unittest
+from unittest import mock
 
 from support import FakeEnvironment, IsolatedCase, legacy_state, modern_state
 
-from omahomo import commands, state
+from omahomo import commands, paths, state
 
 
 class CaptureMigrationTests(IsolatedCase):
@@ -193,3 +194,161 @@ class CaptureStatusTests(IsolatedCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DelayCacheTests(IsolatedCase):
+    def _profile(self, sha="a" * 64):
+        return {
+            "id": "sub-test",
+            "kind": "subscription",
+            "name": "TestVPN",
+            "provider": "TestVPN",
+            "url": "https://example.test/sub",
+            "format": "clash",
+            "interval_hours": 3,
+            "node_count": 2,
+            "updated_at": 1700000000,
+            "sha256": sha,
+            "last_node": "AUTO",
+        }
+
+    def _state(self, sha="a" * 64):
+        profile = self._profile(sha)
+        return modern_state(enabled=True, profiles_list=[profile], active=profile["id"])
+
+    def test_cached_delays_survive_a_core_restart(self):
+        env = FakeEnvironment(mixed_port=7890)
+        self.patch_environment(env)
+        self.write_state(self._state())
+        env.manager.test_all.return_value = {"Alpha": 12, "Beta": 0, "Broken": "x"}
+
+        commands.test_all()
+
+        cached = paths.delays_file().read_text()
+        self.assertIn('"Alpha": 12', cached)
+        self.assertNotIn("Beta", cached)
+        env.manager.node_delays.return_value = {}
+        result = commands.status()
+        rows = {row["name"]: row["delay"] for row in result["nodes"]}
+        self.assertEqual(rows["Alpha"], 12)
+        self.assertEqual(rows["Beta"], 0)
+
+    def test_cache_is_ignored_when_the_subscription_changes(self):
+        env = FakeEnvironment(mixed_port=7890)
+        self.patch_environment(env)
+        self.write_state(self._state())
+        env.manager.test_all.return_value = {"Alpha": 12}
+        commands.test_all()
+
+        changed = self._state(sha="b" * 64)
+        changed["runtime"]["boot_id"] = state.boot_id()
+        self.write_state(changed)
+        env.manager.node_delays.return_value = {}
+        result = commands.status()
+        rows = {row["name"]: row["delay"] for row in result["nodes"]}
+        self.assertEqual(rows["Alpha"], 0)
+
+    def test_probe_measures_the_visible_node_and_persists_it(self):
+        env = FakeEnvironment(mixed_port=7890)
+        self.patch_environment(env)
+        self.write_state(self._state())
+        env.manager.current_node.return_value = ("AUTO", "Alpha")
+        env.manager.node_delays.return_value = {"Alpha": 44}
+
+        result = commands.probe()
+
+        env.api.node_delay.assert_called_once_with("Alpha")
+        self.assertEqual(result["probed"], "Alpha")
+        self.assertIn('"Alpha": 44', paths.delays_file().read_text())
+
+
+class SessionRestoreTests(IsolatedCase):
+    def _profile(self):
+        return {
+            "id": "sub-test",
+            "kind": "subscription",
+            "name": "TestVPN",
+            "provider": "TestVPN",
+            "url": "https://example.test/sub",
+            "format": "clash",
+            "interval_hours": 3,
+            "node_count": 2,
+            "updated_at": 1700000000,
+            "sha256": "a" * 64,
+            "last_node": "AUTO",
+        }
+
+    def _write_connected_state(self, login=False, boot_id="old-boot"):
+        profile = self._profile()
+        data = modern_state(
+            enabled=True,
+            profiles_list=[profile],
+            active=profile["id"],
+            extra_settings={"connect_on_login": login},
+        )
+        data["runtime"]["boot_id"] = boot_id
+        self.write_state(data)
+        paths.profile_file(profile["id"]).write_text(
+            "proxies:\n  - name: Alpha\n    type: vless\n", encoding="utf-8"
+        )
+
+    def test_reconcile_drops_a_previous_session_after_reboot(self):
+        env = FakeEnvironment(mixed_port=7890)
+        self.patch_environment(env)
+        self._write_connected_state(login=False)
+
+        with mock.patch.object(commands.state, "boot_id", return_value="new-boot"):
+            result = commands.reconcile()
+
+        self.assertFalse(state.load()["runtime"]["enabled"])
+        self.assertFalse(result["connection"]["desired"])
+        self.assertIn(("mixed", 0), env.calls)
+
+    def test_status_does_not_request_reconcile_after_reboot(self):
+        env = FakeEnvironment(mixed_port=7890)
+        self.patch_environment(env)
+        self._write_connected_state(login=False)
+
+        with mock.patch.object(commands.state, "boot_id", return_value="new-boot"):
+            result = commands.status()
+
+        self.assertFalse(result["connection"]["desired"])
+        self.assertTrue(state.load()["runtime"]["enabled"])
+
+    def test_reconcile_restores_an_opted_in_session_after_reboot(self):
+        env = FakeEnvironment(mixed_port=7890)
+        self.patch_environment(env)
+        self._write_connected_state(login=True)
+
+        with mock.patch.object(commands.state, "boot_id", return_value="new-boot"):
+            commands.reconcile()
+
+        saved = state.load()
+        self.assertTrue(saved["runtime"]["enabled"])
+        self.assertEqual(saved["runtime"]["boot_id"], "new-boot")
+
+    def test_connect_records_the_current_boot(self):
+        env = FakeEnvironment(mixed_port=7890)
+        self.patch_environment(env)
+        profile = self._profile()
+        self.write_state(
+            modern_state(profiles_list=[profile], active=profile["id"])
+        )
+        paths.profile_file(profile["id"]).write_text(
+            "proxies:\n  - name: Alpha\n    type: vless\n", encoding="utf-8"
+        )
+
+        with mock.patch.object(commands.state, "boot_id", return_value="boot-a"):
+            commands.connect()
+
+        self.assertEqual(state.load()["runtime"]["boot_id"], "boot-a")
+
+    def test_background_work_does_not_reapply_a_stale_session(self):
+        env = FakeEnvironment(mixed_port=7890)
+        self.patch_environment(env)
+        self._write_connected_state(login=False)
+
+        with mock.patch.object(commands.state, "boot_id", return_value="new-boot"):
+            commands._reapply_runtime(state.load())
+
+        self.assertNotIn(("mixed", 7890), env.calls)

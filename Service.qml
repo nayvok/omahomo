@@ -44,6 +44,9 @@ Item {
   property bool refreshPending: false
   property bool autoconnectTried: false
   property bool autoconnectRunning: false
+  property bool startupRefreshDone: false
+  property bool latencyProbeRunning: false
+  property string latencyProbeKey: ""
   property bool selectionRestored: false
   property string copyBuffer: ""
 
@@ -247,6 +250,8 @@ Item {
         Qt.callLater(function() { root.startAutoconnect() })
       }
     }
+    if (!root.startupRefreshDone) startupRefreshTimer.restart()
+    if (root.panelOpen) latencyProbeTimer.restart()
     if (!root.selectionRestored) {
       var wantedNode = String(root.settingsState.last_node || "")
       var needsRestore = root.connected && wantedNode !== "" && wantedNode !== "AUTO"
@@ -302,8 +307,21 @@ Item {
     interval: 15 * 60 * 1000
     repeat: true
     running: root.installed && root.hasProfiles
-    triggeredOnStart: true
-    onTriggered: root.refreshDue()
+    onTriggered: if (!root.autoconnectRunning) root.refreshDue(true)
+  }
+
+  Timer {
+    id: startupRefreshTimer
+    interval: 1500
+    repeat: false
+    onTriggered: root.maybeStartupRefresh()
+  }
+
+  Timer {
+    id: latencyProbeTimer
+    interval: 800
+    repeat: false
+    onTriggered: root.maybeProbeLatency()
   }
 
   Timer {
@@ -368,6 +386,27 @@ Item {
   }
 
   Process {
+    id: probeProcess
+    command: [root.helper, "probe"]
+    stdout: StdioCollector { id: probeOut; waitForEnd: true }
+    stderr: StdioCollector { id: probeErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      root.latencyProbeRunning = false
+      var payload = null
+      try { payload = JSON.parse(String(probeOut.text || "")) } catch (error) { payload = null }
+      if (exitCode === 0 && payload && typeof payload === "object" && payload.ok !== false) {
+        // Do not apply this snapshot wholesale: the user may have started a
+        // connect or disconnect while the delay request was in flight. Ask for
+        // fresh status instead, so the probe can never undo that action.
+        root.refresh()
+      } else {
+        // Allow a later panel open or reconnect to try again.
+        root.latencyProbeKey = ""
+      }
+    }
+  }
+
+  Process {
     id: statusProcess
     command: [root.helper, "status"]
     stdout: StdioCollector { id: statusOut; waitForEnd: true }
@@ -422,6 +461,7 @@ Item {
         }
       }
       root.refresh()
+      if (!root.startupRefreshDone) startupRefreshTimer.restart()
     }
   }
 
@@ -578,9 +618,38 @@ Item {
     )
   }
 
-  function refreshDue() {
+  function refreshDue(startup) {
     if (busy || !installed || !hasProfiles) return false
-    return startAction(["profile", "refresh-due"], "", "refresh-due")
+    var args = ["profile", "refresh-due"]
+    if (startup === true) args.push("--startup")
+    return startAction(args, "", "refresh-due")
+  }
+
+  function maybeStartupRefresh() {
+    if (startupRefreshDone || !statusReady || !installed || !hasProfiles) return false
+    // Let autoconnect finish first: starting a refresh would take the action
+    // slot and make the login connect give up.
+    if (busy || autoconnectRunning) return false
+    if (!refreshDue(true)) return false
+    startupRefreshDone = true
+    return true
+  }
+
+  function maybeProbeLatency() {
+    if (!panelOpen || !statusReady || !connected || busy || latencyProbeRunning) return false
+    var key = String(selected) + "|" + String(selectedKind) + "|" + String(autoNow)
+    if (key === latencyProbeKey) return false
+    latencyProbeKey = key
+    latencyProbeRunning = true
+    probeProcess.running = true
+    return true
+  }
+
+  onPanelOpenChanged: if (panelOpen) latencyProbeTimer.restart()
+  onBusyChanged: if (!busy) { startupRefreshTimer.restart(); latencyProbeTimer.restart() }
+  onConnectedChanged: {
+    if (connected && panelOpen) latencyProbeTimer.restart()
+    else if (!connected) latencyProbeKey = ""
   }
 
   function setRoutingMode(value) {

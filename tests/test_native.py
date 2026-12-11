@@ -1,3 +1,4 @@
+import time
 import unittest
 
 from support import FakeEnvironment, IsolatedCase, modern_state
@@ -275,3 +276,26 @@ class NativeSubscriptionTests(IsolatedCase):
         result = commands.profile_refresh(added["profile"]["id"])
         self.assertTrue(result["not_modified"])
         self.assertEqual(cache.read_text(), before)
+
+    def test_startup_refresh_forces_one_fetch_per_boot(self):
+        from unittest import mock
+        from support import headers_for
+
+        fetch = self.patch_fetch((NATIVE, headers_for("Provider"), "u"))
+        added = commands.profile_add_subscription("https://example.test/startup")
+        state_data = state.load()
+        for profile in state_data["profiles"]:
+            profile["last_checked"] = int(time.time())
+            profile["auto_update"] = True
+            profile["interval_hours"] = 1
+        state.save(state_data)
+        fetch.side_effect = [(NATIVE, headers_for("Provider"), "u2")]
+
+        with mock.patch.object(commands.state, "boot_id", return_value="boot-one"):
+            first = commands.profile_refresh_due(startup=True)
+            second = commands.profile_refresh_due(startup=True)
+
+        self.assertEqual(first["summary"]["updated"], [added["profile"]["id"]])
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual(second.get("summary", {}).get("updated", []), [])
+        self.assertEqual(state.load()["meta"]["startup_refresh_boot"], "boot-one")

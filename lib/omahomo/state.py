@@ -4,6 +4,7 @@ import os
 import secrets
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
 from . import paths
 from .util import load_json, save_json, atomic_write, read_text
@@ -40,6 +41,7 @@ DEFAULT_STATE = {
         "mode": "socks",
         "selected": "AUTO",
         "manager": "process",
+        "boot_id": "",
     },
     "sysproxy": None,
     "meta": {
@@ -48,12 +50,26 @@ DEFAULT_STATE = {
         "exit_ip": "",
         "exit_ip_at": 0,
         "routing_error": "",
+        "startup_refresh_boot": "",
     },
 }
 
 
 class LockBusy(RuntimeError):
     pass
+
+
+def boot_id():
+    """Return the kernel boot identifier used to separate reboots.
+
+    The kernel exposes a stable UUID for the current boot.  It lets a service
+    restart within one session restore the connection while a real reboot
+    starts from the user's ``connect_on_login`` preference.
+    """
+    try:
+        return read_text(Path("/proc/sys/kernel/random/boot_id"), 64).strip()
+    except (OSError, ValueError):
+        return ""
 
 
 def _dict(value):
@@ -156,6 +172,7 @@ def normalize_state(st):
     runtime["mode"] = primary_mode(layers)
     runtime["selected"] = _node_text(runtime.get("selected"), settings["last_node"], 300)
     runtime["manager"] = _text(runtime.get("manager"), "process", 16) or "process"
+    runtime["boot_id"] = _text(runtime.get("boot_id"), "", 64)
     st["runtime"] = runtime
 
     profiles = st.get("profiles")
@@ -220,6 +237,7 @@ def normalize_state(st):
     meta["exit_ip"] = _text(meta.get("exit_ip"), "", 64)
     meta["exit_ip_at"] = _int(meta.get("exit_ip_at"), 0, 0)
     meta["routing_error"] = _text(meta.get("routing_error"), "", 400)
+    meta["startup_refresh_boot"] = _text(meta.get("startup_refresh_boot"), "", 64)
     st["meta"] = meta
 
     sysproxy = st.get("sysproxy")

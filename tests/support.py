@@ -109,6 +109,7 @@ def modern_state(capture=None, layers=None, enabled=False, profiles_list=None, a
             "mode": state.primary_mode(layers),
             "selected": "AUTO",
             "manager": "process",
+            "boot_id": state.boot_id(),
         },
         "profiles": list(profiles_list or []),
         "active_profile": active,

@@ -102,8 +102,9 @@ profile and config if anything fails.
 A subscription remembers its own update interval, traffic and expiry. The
 interval comes from the provider's `profile-update-interval` header when valid;
 otherwise Omahomo uses 6 hours. ETag/Last-Modified are sent when available and a
-`304` leaves the cached profile untouched. **Refresh all** reports partial
-failures instead of hiding them.
+`304` leaves the cached profile untouched. After a reboot, auto-updating
+subscriptions are fetched once when the shell starts, then on their normal
+interval. **Refresh all** reports partial failures instead of hiding them.
 
 A subscription is **managed** by default: Omahomo uses its servers but builds
 its own `PROXY`/`AUTO` groups and routes. A full local YAML profile keeps its
@@ -170,10 +171,17 @@ Settings is deliberately small: the profile list, **Add profile**, **Routing**
 and **Connect automatically**. **Advanced** holds the local port, TUN stack and
 MTU, provider DNS, strict TUN routing, IPv6 and diagnostics.
 
-**Connect automatically** triggers at the start of the graphical session, not
-at boot. A file lock makes concurrent bar instances harmless, an already
-connected core is left alone, and the last server is restored even if the core
-came up on `AUTO`.
+**Connect automatically** decides whether the saved connection is restored
+after a real reboot. The core service can start with the machine so TUN has its
+capabilities; with the option off Omahomo leaves the core idle instead of
+bringing the tunnel back. A service restart inside one boot still restores the
+connection that was already on. A file lock makes concurrent bar instances
+harmless, an already connected core is left alone, and the last server is
+restored even if the core came up on `AUTO`.
+
+Server latency is cached across core restarts. When the panel opens, Omahomo
+measures the visible server once and updates that row, rather than testing all
+servers after every login.
 
 ## Keyboard and IPC
 

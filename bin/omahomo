@@ -60,6 +60,7 @@ def main(argv=None):
     sub.add_parser("disconnect")
     sub.add_parser("exit-ip")
     sub.add_parser("test")
+    sub.add_parser("probe")
     sub.add_parser("version")
     sub.add_parser("logs")
 
@@ -95,7 +96,8 @@ def main(argv=None):
     profile_refresh = profile_sub.add_parser("refresh")
     profile_refresh.add_argument("id", nargs="?")
     profile_sub.add_parser("refresh-all")
-    profile_sub.add_parser("refresh-due")
+    profile_refresh_due = profile_sub.add_parser("refresh-due")
+    profile_refresh_due.add_argument("--startup", action="store_true")
     profile_add_url = profile_sub.add_parser("add-url")
     profile_add_url.add_argument("--stdin", action="store_true", help="read the URL from stdin")
     profile_add_url.add_argument("--name", default="")
@@ -208,6 +210,8 @@ def main(argv=None):
             result = commands.restore_selection()
         elif args.command == "test":
             result = commands.test_all()
+        elif args.command == "probe":
+            result = commands.probe()
         elif args.command == "exit-ip":
             result = commands.exit_ip()
         elif args.command == "version":
@@ -233,7 +237,7 @@ def main(argv=None):
             elif args.profile_command == "refresh-all":
                 result = commands.profile_refresh_all()
             elif args.profile_command == "refresh-due":
-                result = commands.profile_refresh_due()
+                result = commands.profile_refresh_due(args.startup)
             elif args.profile_command == "add-url":
                 url = read_stdin_text().strip()
                 result = commands.profile_add_subscription(

@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from functools import wraps
 
 from . import config, manager, nodes, paths, profiles, routing, state, subscription, sysproxy
-from .util import atomic_write, read_text, run, tail
+from .util import atomic_write, load_json, read_text, run, save_json, tail
 
 VALID_MODES = ("socks", "system", "tun")
 CAPTURE_KEYS = state.CAPTURE_KEYS
@@ -94,6 +94,28 @@ def _layers(st):
 def _mode(st):
     """Legacy single-mode view of the desired layers."""
     return state.primary_mode(_layers(st))
+
+
+def _same_boot(st):
+    """Whether the saved connection belongs to the running kernel boot."""
+    current = state.boot_id()
+    if not current:
+        # Non-Linux or a constrained sandbox without /proc: do not invent a
+        # reboot and risk disconnecting a live session.
+        return True
+    return str(_runtime(st).get("boot_id") or "") == current
+
+
+def _session_allowed(st):
+    """Whether the saved runtime state may be applied in this boot.
+
+    A real reboot starts from the user's ``connect_on_login`` choice.  A
+    service restart inside one boot keeps the connection the user already had,
+    even when the login preference is off.
+    """
+    if not _runtime(st).get("enabled"):
+        return False
+    return _same_boot(st) or bool(_settings(st).get("connect_on_login"))
 
 
 def _normalize_state(st):
@@ -428,7 +450,7 @@ def _teardown(st):
 
 
 def _reapply_runtime(st):
-    if not st.get("runtime", {}).get("enabled"):
+    if not _session_allowed(st):
         return
     api_obj = manager.api()
     if not api_obj.is_up():
@@ -615,6 +637,71 @@ def _commit_and_reload(st, previous_state, previous_config):
         raise
 
 
+DELAY_CACHE_VERSION = 1
+MAX_DELAY_ENTRIES = 500
+MAX_DELAY_MS = 600000
+
+
+def _clean_delays(value):
+    result = {}
+    if not isinstance(value, dict):
+        return result
+    for name, raw in list(value.items())[:MAX_DELAY_ENTRIES]:
+        if not isinstance(name, str) or not name or len(name) > 300:
+            continue
+        try:
+            delay = int(raw)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if 0 < delay <= MAX_DELAY_MS:
+            result[name] = delay
+    return result
+
+
+def _delay_cache(st):
+    """Return last measured delays for the active profile, if still valid.
+
+    mihomo keeps node latency in memory only, so a core restart would otherwise
+    replace every number in the panel with an em dash until the user manually
+    runs a test.
+    """
+    raw = load_json(paths.delays_file(), {})
+    if not isinstance(raw, dict):
+        return {}
+    try:
+        version = int(raw.get("version") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return {}
+    if version != DELAY_CACHE_VERSION:
+        return {}
+    profile = profiles.active(st)
+    if not profile:
+        return {}
+    if str(raw.get("profile") or "") != str(profile.get("id") or ""):
+        return {}
+    if str(raw.get("sha256") or "") != str(profile.get("sha256") or ""):
+        return {}
+    return _clean_delays(raw.get("delays"))
+
+
+def _save_delay_cache(st, delays):
+    profile = profiles.active(st)
+    clean = _clean_delays(delays)
+    if not profile or not clean:
+        return
+    save_json(
+        paths.delays_file(),
+        {
+            "version": DELAY_CACHE_VERSION,
+            "profile": str(profile.get("id") or ""),
+            "sha256": str(profile.get("sha256") or ""),
+            "updated_at": int(time.time()),
+            "delays": clean,
+        },
+        0o600,
+    )
+
+
 def _status(st=None):
     st = st or _load()
     settings = _settings(st)
@@ -625,7 +712,7 @@ def _status(st=None):
     active_public = profiles.public(active_profile)
     api_up = manager.controller_up()
     configs = {}
-    delays = {}
+    delays = _delay_cache(st)
     names = []
     groups = []
     main_group = "PROXY"
@@ -637,7 +724,7 @@ def _status(st=None):
     if api_up:
         try:
             configs = manager.api().configs()
-            delays = manager.node_delays()
+            delays.update(_clean_delays(manager.node_delays()))
             groups = manager.groups()
             if not isinstance(groups, list):
                 groups = []
@@ -705,7 +792,7 @@ def _status(st=None):
         },
         "connection": {
             "enabled": enabled,
-            "desired": bool(runtime.get("enabled")),
+            "desired": _session_allowed(st),
             "capture": desired,
             "capture_active": active,
             "capture_summary": state.capture_summary(desired),
@@ -789,6 +876,7 @@ def connect(mode=None):
         state.save(st)
         raise
     _runtime(st)["enabled"] = True
+    _runtime(st)["boot_id"] = state.boot_id()
     _runtime(st)["manager"] = "systemd" if manager.unit_active() else "process"
     _meta(st)["exit_ip"] = ""
     _meta(st)["exit_ip_at"] = 0
@@ -950,8 +1038,46 @@ def test_all():
                 continue
             if delay > 0:
                 delays[name] = delay
-    result = _status()
+    _save_delay_cache(st, delays)
+    result = _status(st)
     result["delays"] = {k: int(v) for k, v in delays.items() if str(v).isdigit()}
+    return result
+
+
+def probe():
+    """Measure the currently selected node and persist the result.
+
+    The panel calls this once when it opens.  Testing all servers on every
+    login would be needlessly expensive; one request keeps the visible row
+    fresh after a reboot without turning into a background load test.
+    """
+    if not manager.controller_up():
+        raise CommandFailure("mihomo is not running")
+    st = _load()
+    try:
+        groups = manager.groups()
+    except Exception:
+        groups = []
+    main = _main_group(st, groups if isinstance(groups, list) else [])
+    target = ""
+    try:
+        now, auto_now = manager.current_node(main)
+        target = str(auto_now or "") if now == "AUTO" else str(now or "")
+    except Exception:
+        target = ""
+    if target and target not in ("AUTO", "DIRECT", "REJECT"):
+        try:
+            manager.api().node_delay(target)
+        except Exception:
+            pass
+    delays = _delay_cache(st)
+    try:
+        delays.update(_clean_delays(manager.node_delays()))
+    except Exception:
+        pass
+    _save_delay_cache(st, delays)
+    result = _status(st)
+    result["probed"] = target
     return result
 
 
@@ -1469,9 +1595,18 @@ def profile_refresh_all():
 
 
 @mutating
-def profile_refresh_due():
+def profile_refresh_due(startup=False):
+    """Refresh due subscriptions, forcing one attempt per boot when asked."""
     st = _load()
     now = int(time.time())
+    boot = state.boot_id()
+    state_meta = _meta(st)
+    # On the first bar start after a real boot, fetch auto-updating
+    # subscriptions even when their normal interval has not elapsed.  The
+    # marker lives in state so a shell restart later in the same boot does not
+    # hammer the provider; a failed fetch leaves it unset, so the next poll
+    # retries.
+    forced = bool(startup) and bool(boot) and str(state_meta.get("startup_refresh_boot") or "") != boot
     subs = [
         profile
         for profile in st.get("profiles", [])
@@ -1483,7 +1618,7 @@ def profile_refresh_due():
     due = []
     for profile in subs:
         stamp = int(profile.get("last_checked") or 0)
-        if stamp <= 0 or now - stamp >= int(profile.get("interval_hours") or 6) * 3600:
+        if forced or stamp <= 0 or now - stamp >= int(profile.get("interval_hours") or 6) * 3600:
             due.append(profile)
     if not due:
         return _status(st)
@@ -1507,6 +1642,8 @@ def profile_refresh_due():
         if routing.selected(st) in outcome["changed"]:
             routing_changed = True
         updated.append(profile["id"])
+    if forced and not failed:
+        state_meta["startup_refresh_boot"] = boot
     active_id = st.get("active_profile") or ""
     state.save(st)
     if ((bool(updated) and active_id in updated) or routing_changed) and manager.controller_up():
@@ -2007,9 +2144,27 @@ def reconcile():
         _teardown(st)
         state.save(st)
         return _status(st)
+    if not _same_boot(st) and not _settings(st).get("connect_on_login"):
+        # mihomo itself starts with the system service so TUN has its
+        # capabilities.  That must not turn into a connection the user did not
+        # ask for on the next boot.
+        errors = _teardown(st)
+        if errors:
+            _meta(st)["last_error"] = ("could not turn off: " + "; ".join(errors))[:600]
+            _meta(st)["last_error_at"] = int(time.time())
+            state.save(st)
+            return _status(st)
+        _runtime(st)["enabled"] = False
+        _runtime(st)["boot_id"] = ""
+        _clear(st)
+        state.save(st)
+        result = _status(st)
+        result["skipped"] = "disabled"
+        return result
     try:
         _ensure_ready(st)
         _reapply_runtime(st)
+        _runtime(st)["boot_id"] = state.boot_id()
         _clear(st)
         state.save(st)
     except Exception as exc:
