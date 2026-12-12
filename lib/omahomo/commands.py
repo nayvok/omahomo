@@ -1511,9 +1511,38 @@ def profile_refresh_all():
     return result
 
 
+def _refresh_routing_due(st, now, boot, forced):
+    """Check due routing YAML profiles and apply the selected one if changed."""
+    before_state = copy.deepcopy(st)
+    before_config = _snapshot_config()
+    result = routing.refresh_due(st, now=now, force=forced)
+    if not result["checked"] and not result["failed"]:
+        return result
+    active = routing.selected(st)
+    selected_changed = active in result["updated"]
+    try:
+        state.save(st)
+        if selected_changed:
+            _routing_apply(st, before_state, before_config)
+        if forced and not result["failed"]:
+            _meta(st)["startup_routing_refresh_boot"] = boot
+            state.save(st)
+    except Exception as exc:
+        state.save(before_state)
+        _restore_config(before_config)
+        result["failed"].append({"id": active, "error": str(exc)})
+        result["updated"] = [item for item in result["updated"] if item != active]
+    return result
+
+
 @mutating
 def profile_refresh_due(startup=False):
-    """Refresh due subscriptions, forcing one attempt per boot when asked."""
+    """Refresh due subscriptions and routing YAML sources.
+
+    Routing profiles are checked in the same background cycle so the panel
+    needs only one timer and one helper process.  The two halves keep separate
+    transactions: a broken routing source must not roll back subscriptions.
+    """
     st = _load()
     now = int(time.time())
     boot = state.boot_id()
@@ -1537,43 +1566,56 @@ def profile_refresh_due(startup=False):
         stamp = int(profile.get("last_checked") or 0)
         if forced or stamp <= 0 or now - stamp >= int(profile.get("interval_hours") or 6) * 3600:
             due.append(profile)
-    if not due:
-        return _status(st)
-    before_state = copy.deepcopy(st)
-    before_config = _snapshot_config()
-    caches_before = {item["id"]: _cache_snapshot(item["id"]) for item in due}
     updated = []
     failed = []
-    for profile in due:
-        try:
-            _body, source, headers, _final_url, meta = _fetch_subscription_source(st, profile)
-            if source is None:
-                profile["last_checked"] = now
+    if due:
+        before_state = copy.deepcopy(st)
+        before_config = _snapshot_config()
+        caches_before = {item["id"]: _cache_snapshot(item["id"]) for item in due}
+        for profile in due:
+            try:
+                _body, source, headers, _final_url, meta = _fetch_subscription_source(st, profile)
+                if source is None:
+                    profile["last_checked"] = now
+                    continue
+            except Exception as exc:
+                failed.append({"id": profile["id"], "error": str(exc)})
                 continue
-        except Exception as exc:
-            failed.append({"id": profile["id"], "error": str(exc)})
-            continue
-        profiles.upsert_subscription(st, profile["url"], source, headers, meta)
-        updated.append(profile["id"])
-    if forced and not failed:
-        state_meta["startup_refresh_boot"] = boot
-    active_id = st.get("active_profile") or ""
-    state.save(st)
-    if bool(updated) and active_id in updated and manager.controller_up():
-        try:
-            _commit_source(_source(st), st)
-            manager.reload_config()
-            _reapply_runtime(st)
-            state.save(st)
-        except Exception as exc:
-            state.save(before_state)
-            _restore_config(before_config)
-            for profile_id, cached in caches_before.items():
-                _restore_cache(profile_id, cached)
-            st = copy.deepcopy(before_state)
-            failed.append({"id": active_id, "error": str(exc)})
+            profiles.upsert_subscription(st, profile["url"], source, headers, meta)
+            updated.append(profile["id"])
+        if forced and not failed:
+            state_meta["startup_refresh_boot"] = boot
+        active_id = st.get("active_profile") or ""
+        state.save(st)
+        if bool(updated) and active_id in updated and manager.controller_up():
+            try:
+                _commit_source(_source(st), st)
+                manager.reload_config()
+                _reapply_runtime(st)
+                state.save(st)
+            except Exception as exc:
+                state.save(before_state)
+                _restore_config(before_config)
+                for profile_id, cached in caches_before.items():
+                    _restore_cache(profile_id, cached)
+                st = copy.deepcopy(before_state)
+                failed.append({"id": active_id, "error": str(exc)})
+
+    routing_forced = (
+        bool(startup)
+        and bool(boot)
+        and str(_meta(st).get("startup_routing_refresh_boot") or "") != boot
+    )
+    routing_result = _refresh_routing_due(st, now, boot, routing_forced)
     result = _status(st)
-    result["summary"] = {"updated": updated, "failed": failed, "skipped": ""}
+    result["summary"] = {
+        "updated": updated,
+        "failed": failed,
+        "skipped": "",
+        "routing_updated": routing_result.get("updated") or [],
+        "routing_checked": routing_result.get("checked") or [],
+        "routing_failed": routing_result.get("failed") or [],
+    }
     return result
 
 
@@ -1816,15 +1858,18 @@ def routing_show(profile_id):
             plan = {
                 "name": profile.get("name") or "Routing",
                 "rules": [],
+                "rule_meta": [],
                 "groups": [],
                 "group_meta": [],
                 "providers": "",
                 "provider_meta": [],
+                "config_blocks": [],
                 "ignored": [],
             }
             profile["error"] = str(exc)
     rules = plan.get("rules") or []
     summary = routing.ruleset_summary(plan)
+    summary["selected"] = routing.selected(st) == profile_id
     providers = summary.get("providers") or plan.get("provider_meta") or []
     groups = plan.get("group_meta") or []
     return {
@@ -1835,9 +1880,11 @@ def routing_show(profile_id):
         "editable": bool(profile.get("editable")),
         "yaml": raw_yaml,
         "rules": rules,
+        "rule_meta": plan.get("rule_meta") or routing._rule_meta_for(rules, providers),
         "groups": groups,
         "providers": providers,
         "rulesets": summary,
+        "config_blocks": plan.get("config_blocks") or [],
         "ignored": plan.get("ignored") or [],
         "counts": {
             "rules": len(rules),
@@ -1912,6 +1959,43 @@ def routing_rename(profile_id, name):
 
 
 @mutating
+def routing_set_options(profile_id, options):
+    """Change background-update settings without touching the source."""
+    st = _load()
+    try:
+        profile, changed = routing.set_options(st, profile_id, options)
+    except routing.RoutingError as exc:
+        raise CommandFailure(str(exc)) from exc
+    if changed:
+        state.save(st)
+    result = _status(st)
+    result["summary"] = {"routing_options": profile["id"] if changed else ""}
+    return result
+
+
+def routing_validate(value):
+    """Parse a draft without writing state or touching the live config."""
+    try:
+        plan = routing.parse_yaml(str(value or ""), "Mihomo routing")
+    except routing.RoutingError as exc:
+        return {"ok": False, "error": str(exc)}
+    return {
+        "ok": True,
+        "rules": plan.get("rules") or [],
+        "rule_meta": plan.get("rule_meta") or [],
+        "groups": plan.get("group_meta") or [],
+        "providers": plan.get("provider_meta") or [],
+        "config_blocks": plan.get("config_blocks") or [],
+        "ignored": plan.get("ignored") or [],
+        "counts": {
+            "rules": len(plan.get("rules") or []),
+            "groups": len(plan.get("group_meta") or []),
+            "providers": len(plan.get("provider_meta") or []),
+        },
+    }
+
+
+@mutating
 def routing_remove(profile_id):
     st = _load()
     profile_id = str(profile_id or "").strip()
@@ -1974,6 +2058,8 @@ def routing_providers_refresh(profile_id):
     profile_id = str(profile_id or "").strip()
     if profile_id not in routing.BUILTIN_IDS and not routing.find(st, profile_id):
         raise CommandFailure("unknown routing profile")
+    if routing.selected(st) != profile_id:
+        raise CommandFailure("routing profile is not selected")
     try:
         plan = routing.plan_for(st, profile_id)
     except routing.RoutingError as exc:

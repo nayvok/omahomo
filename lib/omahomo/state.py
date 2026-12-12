@@ -14,7 +14,7 @@ CAPTURE_KEYS = ("socks", "system", "tun")
 DEFAULT_LAYERS = {"socks": True, "system": False, "tun": False}
 
 DEFAULT_STATE = {
-    "version": 6,
+    "version": 7,
     "subscription": None,
     "profiles": [],
     "active_profile": "",

@@ -101,7 +101,7 @@ def modern_state(capture=None, layers=None, enabled=False, profiles_list=None, a
     if extra_settings:
         settings.update(extra_settings)
     return {
-        "version": 6,
+        "version": 7,
         "settings": settings,
         "runtime": {
             "enabled": bool(enabled),

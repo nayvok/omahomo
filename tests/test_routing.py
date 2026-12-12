@@ -1,10 +1,12 @@
 import json
+import os
+import time
 import unittest
 from unittest import mock
 
 from support import FakeEnvironment, IsolatedCase, modern_state
 
-from omahomo import commands, config, routing, state, subscription
+from omahomo import commands, config, paths, routing, state, subscription
 
 SOURCE = """\
 proxies:
@@ -37,6 +39,44 @@ rule-providers:
 rules:
   - RULE-SET,ads,REJECT
   - DOMAIN-SUFFIX,netflix.com,Streaming
+  - MATCH,PROXY
+"""
+
+
+FULLISH = """proxy-providers:
+  prov:
+    type: http
+    url: https://example.test/providers.yaml
+mixed-port: 7890
+mode: rule
+tun:
+  enable: true
+  stack: system
+dns:
+  enhanced-mode: fake-ip
+sniffer:
+  enable: true
+listeners: []
+proxy-groups:
+  - name: Custom
+    type: select
+    include-all: true
+    hidden: true
+    url: https://example.test/204
+    interval: 300
+    default-selected: DIRECT
+    proxies: [DIRECT]
+rule-providers:
+  ads:
+    type: http
+    behavior: domain
+    format: mrs
+    url: https://example.test/ads.mrs
+    interval: 3600
+rules:
+  - RULE-SET,ads,DIRECT,no-resolve
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT-DROP
   - MATCH,PROXY
 """
 
@@ -222,6 +262,34 @@ rules:
 """
             )
 
+    def test_config_blocks_explain_used_managed_and_ignored(self):
+        parsed = routing.parse_yaml(FULLISH)
+        blocks = {item["key"]: item for item in parsed["config_blocks"]}
+        self.assertEqual(blocks["rules"]["status"], "used")
+        self.assertEqual(blocks["proxy-groups"]["status"], "used")
+        self.assertEqual(blocks["rule-providers"]["status"], "used")
+        self.assertEqual(blocks["mixed-port"]["status"], "managed")
+        self.assertEqual(blocks["mixed-port"]["summary"], "7890")
+        self.assertEqual(blocks["tun"]["summary"], "system, on")
+        self.assertEqual(blocks["dns"]["summary"], "fake-ip")
+        self.assertEqual(blocks["proxy-providers"]["status"], "ignored")
+        self.assertEqual(blocks["listeners"]["status"], "unsupported")
+
+    def test_rule_meta_and_group_metadata(self):
+        parsed = routing.parse_yaml(FULLISH)
+        self.assertEqual(parsed["rule_meta"][0]["provider"], "ads")
+        self.assertEqual(parsed["rule_meta"][0]["provider_behavior"], "domain")
+        self.assertEqual(parsed["rule_meta"][0]["options"], ["no-resolve"])
+        self.assertEqual(parsed["rule_meta"][2]["type"], "AND")
+        self.assertEqual(parsed["rule_meta"][2]["target"], "REJECT-DROP")
+        group = parsed["group_meta"][0]
+        self.assertTrue(group["hidden"])
+        self.assertTrue(group["include_all"])
+        self.assertEqual(group["url"], "https://example.test/204")
+        self.assertEqual(group["interval"], 300)
+        self.assertEqual(group["default_selected"], "DIRECT")
+        self.assertEqual(group["member_count"], 1)
+
     def test_ignored_top_level_keys_are_reported(self):
         parsed = routing.parse_yaml(
             """\
@@ -357,9 +425,10 @@ class RoutingStateTests(IsolatedCase):
         with mock.patch.object(
             subscription, "fetch", return_value=(None, {}, "https://example.test/r.yaml")
         ):
-            same, changed = routing.refresh(st, record["id"])
+            same, changed = routing.refresh(st, record["id"], now=12_345)
         self.assertFalse(changed)
         self.assertEqual(same["id"], record["id"])
+        self.assertEqual(same["last_checked"], 12_345)
 
     def test_url_source_must_be_https(self):
         st = state.load()
@@ -374,6 +443,159 @@ class RoutingStateTests(IsolatedCase):
             record, _ = routing.import_value(st, "https://example.test/r.yaml", "Remote")
         with self.assertRaisesRegex(routing.RoutingError, "managed"):
             routing.update(st, record["id"], NATIVE)
+
+    def test_ruleset_summary_reports_cache_and_next_update(self):
+        now = 1_800_000_000
+        plan = {
+            "provider_meta": [
+                {"name": "ads", "path": "./ruleset/ads.mrs", "interval": 3600}
+            ]
+        }
+        target = paths.runtime_dir() / "ruleset" / "ads.mrs"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"x" * 10)
+        os.utime(target, (now - 100, now - 100))
+        summary = routing.ruleset_summary(plan, now=now)
+        self.assertEqual(summary["cached"], 1)
+        self.assertEqual(summary["missing"], 0)
+        provider = summary["providers"][0]
+        self.assertTrue(provider["cached"])
+        self.assertEqual(provider["next_update"], now + 3500)
+        self.assertFalse(provider["stale"])
+        later = routing.ruleset_summary(plan, now=now + 4000)
+        self.assertTrue(later["providers"][0]["stale"])
+
+    def test_url_profiles_default_to_daily_auto_update(self):
+        st = state.load()
+        with mock.patch.object(
+            subscription, "fetch", return_value=(NATIVE, {"etag": "1"}, "https://example.test/r.yaml")
+        ):
+            record, _ = routing.import_value(st, "https://example.test/r.yaml", "Remote")
+        self.assertTrue(record["auto_update"])
+        self.assertEqual(record["interval_hours"], 24)
+        self.assertEqual(record["last_checked"], 0)
+        record["last_checked"] = 1000
+        public = routing.public(record)
+        self.assertEqual(public["next_check"], 1000 + 24 * 3600)
+        updated, changed = routing.set_options(
+            st, record["id"], {"auto_update": False, "interval_hours": 6}
+        )
+        self.assertTrue(changed)
+        self.assertFalse(updated["auto_update"])
+        self.assertEqual(updated["interval_hours"], 6)
+        with self.assertRaisesRegex(routing.RoutingError, "built-in"):
+            routing.set_options(st, routing.BUILTIN_LAN, {"auto_update": True})
+        manual, _ = routing.import_value(st, NATIVE, "Manual")
+        with self.assertRaisesRegex(routing.RoutingError, "update url"):
+            routing.set_options(st, manual["id"], {"auto_update": True})
+
+    def test_refresh_due_handles_304_changes_and_errors(self):
+        st = state.load()
+        with mock.patch.object(
+            subscription, "fetch", return_value=(NATIVE, {}, "https://example.test/r.yaml")
+        ):
+            record, _ = routing.import_value(st, "https://example.test/r.yaml", "Remote")
+        record["auto_update"] = True
+        record["interval_hours"] = 24
+        record["last_checked"] = 0
+        with mock.patch.object(
+            routing,
+            "_fetch_yaml",
+            return_value=("rules:\n  - MATCH,DIRECT\n", {}, record["url"]),
+        ):
+            result = routing.refresh_due(st, now=10_000)
+        self.assertEqual(result["updated"], [record["id"]])
+        self.assertEqual(result["checked"], [record["id"]])
+        self.assertEqual(record["last_checked"], 10_000)
+        record["last_checked"] = 0
+        with mock.patch.object(
+            routing, "_fetch_yaml", return_value=(None, {}, record["url"])
+        ):
+            result = routing.refresh_due(st, now=20_000)
+        self.assertEqual(result["updated"], [])
+        self.assertEqual(result["checked"], [record["id"]])
+        self.assertEqual(record["last_checked"], 20_000)
+        record["last_checked"] = 0
+        with mock.patch.object(
+            routing, "_fetch_yaml", side_effect=routing.RoutingError("bad url")
+        ):
+            result = routing.refresh_due(st, now=30_000)
+        self.assertEqual(result["failed"][0]["id"], record["id"])
+        self.assertEqual(record["last_checked"], 0)
+        self.assertEqual(record["error"], "bad url")
+
+    def test_validate_command_and_show_metadata(self):
+        self.write_state(modern_state())
+        self.patch_environment(FakeEnvironment())
+        result = commands.routing_validate(FULLISH)
+        self.assertEqual(result["counts"], {"rules": 4, "groups": 1, "providers": 1})
+        self.assertTrue(result["config_blocks"])
+        invalid = commands.routing_validate("not a rule document")
+        self.assertFalse(invalid["ok"])
+        self.assertTrue(invalid["error"])
+        self.assertEqual(state.load()["meta"]["last_error"], "")
+        stored = commands.routing_import(NATIVE, "Native")
+        shown = commands.routing_show(stored["routing_added"])
+        self.assertTrue(shown["rule_meta"])
+        self.assertTrue(shown["config_blocks"])
+        self.assertIn("selected", shown["rulesets"])
+
+    def test_routing_set_options_command_keeps_source(self):
+        self.write_state(modern_state())
+        self.patch_environment(FakeEnvironment())
+        with mock.patch.object(
+            subscription, "fetch", return_value=(NATIVE, {}, "https://example.test/r.yaml")
+        ):
+            stored = commands.routing_import("https://example.test/r.yaml", "Remote")
+        profile_id = stored["routing_added"]
+        result = commands.routing_set_options(profile_id, {"interval_hours": 6})
+        self.assertEqual(result["summary"]["routing_options"], profile_id)
+        shown = commands.routing_show(profile_id)
+        self.assertEqual(shown["profile"]["interval_hours"], 6)
+        self.assertTrue(shown["profile"]["auto_update"])
+        self.assertEqual(shown["profile"]["url"], "https://example.test/r.yaml")
+
+    def test_profile_refresh_due_updates_routing_only(self):
+        self.write_state(modern_state())
+        self.patch_environment(FakeEnvironment(controller=False))
+        with mock.patch.object(
+            subscription, "fetch", return_value=(NATIVE, {}, "https://example.test/r.yaml")
+        ):
+            stored = commands.routing_import("https://example.test/r.yaml", "Remote")
+        profile_id = stored["routing_added"]
+        st = state.load()
+        record = routing.find(st, profile_id)
+        record["auto_update"] = True
+        record["interval_hours"] = 1
+        record["last_checked"] = 0
+        st["settings"]["routing"] = profile_id
+        state.save(st)
+        with mock.patch.object(
+            routing, "_fetch_yaml", return_value=("rules:\n  - MATCH,DIRECT\n", {}, record["url"])
+        ):
+            result = commands.profile_refresh_due()
+        self.assertEqual(result["summary"]["routing_updated"], [profile_id])
+        saved = state.load()
+        self.assertEqual(routing.find(saved, profile_id)["last_checked"] > 0, True)
+        self.assertEqual(routing.selected(saved), profile_id)
+
+    def test_normalize_state_persists_auto_fields(self):
+        data = modern_state()
+        data["routing_profiles"] = [
+            {
+                "id": "route-aaaaaaaaaaaa",
+                "name": "Remote",
+                "source": "url",
+                "url": "https://example.test/r.yaml",
+                "yaml": "rules:\n  - MATCH,PROXY\n",
+                "updated_at": 0,
+            }
+        ]
+        self.assertTrue(routing.needs_normalize(data))
+        self.assertTrue(routing.normalize_state(data))
+        self.assertEqual(data["routing_profiles"][0]["auto_update"], True)
+        self.assertEqual(data["routing_profiles"][0]["interval_hours"], 24)
+        self.assertEqual(data["routing_profiles"][0]["last_checked"], 0)
 
     def test_remove_selected_profile_falls_back_to_global(self):
         st = state.load()
@@ -398,7 +620,7 @@ class RoutingStateTests(IsolatedCase):
         self.assertEqual(result["routing"]["selected"], "builtin:lan")
         self.assertEqual(result["routing"]["profiles"], [])
         saved = self.read_state()
-        self.assertEqual(saved["version"], 6)
+        self.assertEqual(saved["version"], 7)
         self.assertNotIn("routing_switch", saved["settings"])
         self.assertNotIn("routing_suggestion", saved["settings"])
 
@@ -436,13 +658,18 @@ class RoutingStateTests(IsolatedCase):
         env = self.patch_environment(FakeEnvironment())
         stored = commands.routing_import(NATIVE, "Native")
         profile_id = stored["routing_added"]
+        commands.routing_set(profile_id)
         result = commands.routing_providers_refresh(profile_id)
         self.assertEqual(result["summary"]["providers_updated"], ["ads", "games"])
         self.assertEqual(env.api.update_rule_provider.call_count, 2)
         commands.routing_edit("builtin:lan", NATIVE, "Native LAN")
+        commands.routing_set("builtin:lan")
         result = commands.routing_providers_refresh("builtin:lan")
         self.assertEqual(result["summary"]["providers_updated"], ["ads", "games"])
         self.assertEqual(env.api.update_rule_provider.call_count, 4)
+        commands.routing_set("builtin:global")
+        with self.assertRaisesRegex(commands.CommandFailure, "not selected"):
+            commands.routing_providers_refresh("builtin:lan")
 
     def test_builtin_show_and_remove(self):
         self.write_state(modern_state())

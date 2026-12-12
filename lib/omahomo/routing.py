@@ -44,6 +44,58 @@ ALLOWED_BEHAVIORS = {"domain", "ipcidr", "classical"}
 ALLOWED_PROVIDER_TYPES = {"http"}
 TOP_LEVEL_KEYS = {"rules", "proxy-groups", "rule-providers"}
 
+# A routing profile is a full mihomo document, but Omahomo owns the inbound,
+# TUN, DNS and controller side.  Keep that boundary explicit in the details UI
+# instead of silently discarding most of the file.
+MANAGED_TOP_LEVEL = {
+    "mixed-port": "port",
+    "port": "port",
+    "socks-port": "port",
+    "redir-port": "port",
+    "tproxy-port": "port",
+    "allow-lan": "lan",
+    "bind-address": "lan",
+    "lan-allowed-ips": "lan",
+    "lan-disallowed-ips": "lan",
+    "mode": "mode",
+    "log-level": "log",
+    "ipv6": "ipv6",
+    "unified-delay": "performance",
+    "tcp-concurrent": "performance",
+    "find-process-mode": "process",
+    "external-controller": "controller",
+    "external-controller-tls": "controller",
+    "external-controller-unix": "controller",
+    "external-controller-pipe": "controller",
+    "external-controller-cors": "controller",
+    "external-controller-routing-mark": "controller",
+    "external-doh-server": "controller",
+    "external-ui": "controller",
+    "external-ui-name": "controller",
+    "external-ui-url": "controller",
+    "secret": "controller",
+    "profile": "cache",
+    "tun": "tun",
+    "dns": "dns",
+    "sniffer": "sniffer",
+    "hosts": "hosts",
+    "tls": "controller",
+}
+IGNORED_TOP_LEVEL = {
+    "proxies": "proxies",
+    "proxy-providers": "proxy_providers",
+}
+UNSUPPORTED_TOP_LEVEL = {
+    "listeners": "unsupported",
+    "tunnels": "unsupported",
+    "experimental": "unsupported",
+    "ntp": "unsupported",
+    "sub-rule": "unsupported",
+    "authentication": "unsupported",
+    "skip-auth-prefixes": "unsupported",
+    "custom-certifactes": "unsupported",
+}
+
 MAX_YAML_BYTES = 512 * 1024
 MAX_RULES = 5000
 MAX_RULE_LENGTH = 400
@@ -259,6 +311,155 @@ def _local_host(host):
 
 
 # ---------------------------------------------------------------------------
+# Top-level configuration report
+#
+# The detailed view answers "why is this key not applied?" without handing the
+# whole document to QML.  Only the values needed for a one-line summary leave
+# this module.
+# ---------------------------------------------------------------------------
+
+
+def _block_values(block):
+    values = {}
+    lines = list(block or [])
+    if lines:
+        match = TOP_KEY.match(lines[0])
+        if match and match.group(2).strip():
+            values[match.group(1)] = _unquote(match.group(2))
+    for line in lines[1:]:
+        match = re.match(r"^  ([a-z0-9-]+):\s*(.*?)\s*$", line)
+        if match:
+            values[match.group(1)] = _unquote(match.group(2))
+    return values
+
+
+def _block_summary(key, block, rules, groups, providers):
+    values = _block_values(block)
+    if key == "rules":
+        return str(len(rules))
+    if key == "proxy-groups":
+        return str(len(groups))
+    if key == "rule-providers":
+        return str(len(providers))
+    if key == "proxy-providers":
+        return str(
+            sum(
+                1
+                for line in _clean_lines(block)
+                if re.match(r"^  [A-Za-z0-9_-]{1,64}:\s*$", line)
+            )
+        )
+    if key == "proxies":
+        return str(
+            sum(1 for line in _clean_lines(block) if re.match(r"^\s*-\s+name:\s*", line))
+        )
+    if key == "tun":
+        stack = values.get("stack") or "gvisor"
+        return "%s, %s" % (stack, "on" if _bool(values.get("enable")) else "off")
+    if key == "dns":
+        mode = values.get("enhanced-mode") or ""
+        return mode or ("on" if _bool(values.get("enable")) else "off")
+    if key == "sniffer":
+        return "on" if _bool(values.get("enable")) else "off"
+    if key == "profile":
+        parts = []
+        if _bool(values.get("store-selected")):
+            parts.append("selected")
+        if _bool(values.get("store-fake-ip")):
+            parts.append("fake-ip")
+        return ", ".join(parts)
+    return values.get(key, "")
+
+
+def _config_blocks(blocks, order, rules, groups, providers):
+    result = []
+    seen = set()
+    for key in order:
+        if key in seen:
+            continue
+        seen.add(key)
+        if key in TOP_LEVEL_KEYS:
+            status, reason = "used", key
+        elif key in MANAGED_TOP_LEVEL:
+            status, reason = "managed", MANAGED_TOP_LEVEL[key]
+        elif key in IGNORED_TOP_LEVEL:
+            status, reason = "ignored", IGNORED_TOP_LEVEL[key]
+        else:
+            status, reason = "unsupported", UNSUPPORTED_TOP_LEVEL.get(key, "unknown")
+        result.append(
+            {
+                "key": key,
+                "status": status,
+                "summary": _block_summary(key, blocks.get(key, []), rules, groups, providers),
+                "reason": reason,
+            }
+        )
+    if "rules" not in seen and rules:
+        result.insert(
+            0,
+            {
+                "key": "rules",
+                "status": "used",
+                "summary": str(len(rules)),
+                "reason": "rules",
+            },
+        )
+    return result
+
+
+def _source_label(url):
+    try:
+        parsed = urllib.parse.urlsplit(str(url or ""))
+        host = (parsed.hostname or "").lower()
+        parts = [part for part in parsed.path.split("/") if part]
+    except ValueError:
+        return ""
+    if not parts:
+        return host
+    leaf = parts[-1]
+    if host == "cdn.jsdelivr.net" and "gh" in parts:
+        index = parts.index("gh")
+        if index + 2 < len(parts):
+            repo = parts[index + 2].split("@", 1)[0]
+            return ("jsDelivr · %s/%s" % (repo, leaf))[:120]
+    if host == "raw.githubusercontent.com" and len(parts) >= 2:
+        return ("GitHub · %s/%s" % (parts[1], leaf))[:120]
+    return ("%s · %s" % (host, leaf))[:120]
+
+
+def _rule_meta_for(rules, providers=None):
+    provider_map = {
+        str(provider.get("name") or ""): provider
+        for provider in (providers or [])
+        if isinstance(provider, dict)
+    }
+    result = []
+    for rule in rules or []:
+        try:
+            kind, payload, target = _rule_target(rule)
+        except RoutingError:
+            continue
+        parts = _rule_parts(rule)
+        options = []
+        if kind not in ("MATCH", "AND", "OR", "NOT"):
+            options = [part for part in parts[3:] if part]
+        provider = payload if kind == "RULE-SET" else ""
+        meta = provider_map.get(provider) or {}
+        result.append(
+            {
+                "text": rule,
+                "type": kind,
+                "payload": payload,
+                "target": target,
+                "options": options,
+                "provider": provider,
+                "provider_behavior": str(meta.get("behavior") or ""),
+            }
+        )
+    return result
+
+
+# ---------------------------------------------------------------------------
 # Rule and target parsing
 # ---------------------------------------------------------------------------
 
@@ -404,6 +605,12 @@ def _parse_groups(block):
         group_type = ""
         proxies = []
         include_all = False
+        include_all_proxies = False
+        include_all_providers = False
+        hidden = False
+        group_url = ""
+        group_interval = 0
+        default_selected = ""
         in_proxies = False
         proxies_indent = 0
         seen_use = False
@@ -425,6 +632,24 @@ def _parse_groups(block):
             match = re.match(r"^    (include-all|include-all-proxies):\s*(.+?)\s*$", line)
             if match:
                 include_all = _bool(_unquote(match.group(2)))
+                if match.group(1) == "include-all-proxies":
+                    include_all_proxies = include_all
+                continue
+            match = re.match(r"^    include-all-providers:\s*(.+?)\s*$", line)
+            if match:
+                include_all_providers = _bool(_unquote(match.group(1)))
+                continue
+            match = re.match(r"^    hidden:\s*(.+?)\s*$", line)
+            if match:
+                hidden = _bool(_unquote(match.group(1)))
+                continue
+            match = re.match(r"^    default-selected:\s*(.+?)\s*$", line)
+            if match:
+                default_selected = _unquote(match.group(1))
+                continue
+            match = re.match(r"^    interval:\s*(.+?)\s*$", line)
+            if match:
+                group_interval = _int(_unquote(match.group(1)), 0, 0, 86400)
                 continue
             match = re.match(r"^    proxies:\s*(.+?)\s*$", line)
             if match:
@@ -445,7 +670,7 @@ def _parse_groups(block):
                 continue
             match = re.match(r"^    url:\s*(.+?)\s*$", line)
             if match:
-                _https_url(match.group(1), "proxy group url")
+                group_url = _https_url(match.group(1), "proxy group url")
                 continue
         if seen_use:
             raise RoutingError("routing proxy group %s uses a proxy provider" % name)
@@ -463,6 +688,12 @@ def _parse_groups(block):
                 "type": group_type,
                 "proxies": proxies,
                 "include_all": include_all,
+                "include_all_proxies": include_all_proxies,
+                "include_all_providers": include_all_providers,
+                "hidden": hidden,
+                "url": group_url,
+                "interval": group_interval,
+                "default_selected": default_selected,
                 "text": "\n".join(lines).rstrip() + "\n",
             }
         )
@@ -531,6 +762,10 @@ def _parse_providers(block):
         path = _provider_path(name, fmt, values.get("path", ""))
         interval = _int(values.get("interval"), 86400, MIN_PROVIDER_INTERVAL, MAX_PROVIDER_INTERVAL)
         proxy = values.get("proxy") or "PROXY"
+        try:
+            source_host = (urllib.parse.urlsplit(url).hostname or "").lower()
+        except ValueError:
+            source_host = ""
         providers.append(
             {
                 "name": name,
@@ -541,6 +776,8 @@ def _parse_providers(block):
                 "path": path,
                 "interval": interval,
                 "proxy": proxy,
+                "source_host": source_host,
+                "source_label": _source_label(url),
                 "text": "\n".join(lines).rstrip() + "\n",
             }
         )
@@ -583,7 +820,7 @@ def parse_yaml(value, name="Mihomo routing"):
     ignored = sorted(key for key in order if key not in TOP_LEVEL_KEYS)
     if not order:
         rules = _parse_plain_rules(preamble)
-        return _finish_plan(name, rules, [], [], ignored)
+        return _finish_plan(name, rules, [], [], ignored, blocks=blocks, order=order)
 
     if "rules" not in blocks:
         raise RoutingError("routing yaml has no rules")
@@ -598,10 +835,28 @@ def parse_yaml(value, name="Mihomo routing"):
         providers = _parse_providers(
             _shift_block("rule-providers", blocks["rule-providers"])
         )
-    return _finish_plan(name, rules, groups, providers, ignored, group_names)
+    return _finish_plan(
+        name,
+        rules,
+        groups,
+        providers,
+        ignored,
+        group_names,
+        blocks=blocks,
+        order=order,
+    )
 
 
-def _finish_plan(name, rules, groups, providers, ignored, group_names=None):
+def _finish_plan(
+    name,
+    rules,
+    groups,
+    providers,
+    ignored,
+    group_names=None,
+    blocks=None,
+    order=None,
+):
     group_names = list(group_names or [group["name"] for group in groups])
     targets = set(group_names) | BUILTIN_TARGETS
     provider_names = {provider["name"] for provider in providers}
@@ -637,12 +892,23 @@ def _finish_plan(name, rules, groups, providers, ignored, group_names=None):
         provider_text = "rule-providers:\n" + "".join(
             _provider_text(provider) for provider in providers
         )
+    provider_meta = [
+        {key: value for key, value in provider.items() if key != "text"}
+        for provider in providers
+    ]
     group_meta = [
         {
             "name": group["name"],
             "type": group["type"],
             "proxies": list(group["proxies"]),
             "include_all": group["include_all"],
+            "include_all_proxies": group["include_all_proxies"],
+            "include_all_providers": group["include_all_providers"],
+            "hidden": group["hidden"],
+            "url": group["url"],
+            "interval": group["interval"],
+            "default_selected": group["default_selected"],
+            "member_count": len(group["proxies"]),
         }
         for group in groups
     ]
@@ -651,13 +917,14 @@ def _finish_plan(name, rules, groups, providers, ignored, group_names=None):
         "id": "",
         "name": str(name or "Mihomo routing")[:120],
         "rules": rules,
+        "rule_meta": _rule_meta_for(rules, provider_meta),
         "groups": group_text,
         "group_meta": group_meta,
         "providers": provider_text,
-        "provider_meta": [
-            {key: value for key, value in provider.items() if key != "text"}
-            for provider in providers
-        ],
+        "provider_meta": provider_meta,
+        "config_blocks": _config_blocks(
+            blocks or {}, order or [], rules, groups, providers
+        ),
         "ignored": ignored,
         "lan_bypass": False,
     }
@@ -730,26 +997,32 @@ def builtin_customized(st, profile_id):
 def builtin_plan(profile_id=BUILTIN_DEFAULT, st=None):
     """Return the effective built-in plan, including a saved override."""
     if profile_id == BUILTIN_LAN:
+        rules = list(BYPASS_LAN_RULES)
         base = {
             "id": BUILTIN_LAN,
             "name": "Bypass LAN",
-            "rules": list(BYPASS_LAN_RULES),
+            "rules": rules,
+            "rule_meta": _rule_meta_for(rules),
             "groups": [],
             "group_meta": [],
             "providers": "",
             "provider_meta": [],
+            "config_blocks": [],
             "ignored": [],
             "lan_bypass": True,
         }
     else:
+        rules = ["MATCH,PROXY"]
         base = {
             "id": BUILTIN_GLOBAL,
             "name": "Global",
-            "rules": ["MATCH,PROXY"],
+            "rules": rules,
+            "rule_meta": _rule_meta_for(rules),
             "groups": [],
             "group_meta": [],
             "providers": "",
             "provider_meta": [],
+            "config_blocks": [],
             "ignored": [],
             "lan_bypass": False,
         }
@@ -825,12 +1098,23 @@ def editable(profile):
 def public(profile):
     if not profile:
         return None
+    source = profile.get("source") or "manual"
+    auto_update = bool(profile.get("auto_update", source == "url"))
+    interval = _int(profile.get("interval_hours"), 24 if source == "url" else 0, 0, 168)
+    last_checked = _int(profile.get("last_checked"), 0, 0, 4102444800)
+    next_check = 0
+    if auto_update and interval > 0 and last_checked > 0:
+        next_check = last_checked + interval * 3600
     return {
         "id": profile.get("id") or "",
         "name": profile.get("name") or "Mihomo routing",
-        "source": profile.get("source") or "manual",
+        "source": source,
         "url": profile.get("url") or "",
         "updated_at": int(profile.get("updated_at") or 0),
+        "auto_update": auto_update,
+        "interval_hours": interval,
+        "last_checked": last_checked,
+        "next_check": next_check,
         "error": profile.get("error") or "",
         "editable": editable(profile),
     }
@@ -987,6 +1271,9 @@ def _store_profile(st, parsed, name, source, url, etag="", last_modified=""):
             "etag": "",
             "last_modified": "",
             "updated_at": 0,
+            "last_checked": 0,
+            "auto_update": source == "url",
+            "interval_hours": 24 if source == "url" else 0,
             "error": "",
         }
         _profiles(st).append(existing)
@@ -1147,7 +1434,40 @@ def reset_builtin(st, profile_id):
     return entries.pop(profile_id, None) is not None
 
 
-def refresh(st, profile_id):
+def set_options(st, profile_id, options):
+    """Update the background-check settings of a URL-backed routing profile."""
+    profile_id = str(profile_id or "")
+    if profile_id in BUILTIN_IDS:
+        raise RoutingError("built-in routing cannot auto-update")
+    profile = find(st, profile_id)
+    if profile is None:
+        raise RoutingError("unknown routing profile")
+    if profile.get("source") != "url" or not profile.get("url"):
+        raise RoutingError("routing profile has no update url")
+    options = options if isinstance(options, dict) else {}
+    changed = False
+    if "auto_update" in options:
+        value = bool(options.get("auto_update"))
+        if profile.get("auto_update") != value:
+            profile["auto_update"] = value
+            changed = True
+    if "interval_hours" in options:
+        try:
+            hours = int(options.get("interval_hours"))
+        except (TypeError, ValueError):
+            raise RoutingError("routing update interval is invalid")
+        hours = max(1, min(168, hours))
+        if profile.get("interval_hours") != hours:
+            profile["interval_hours"] = hours
+            changed = True
+    if profile.get("auto_update") and int(profile.get("interval_hours") or 0) <= 0:
+        profile["interval_hours"] = 24
+        changed = True
+    return profile, changed
+
+
+def refresh(st, profile_id, now=None):
+    now = int(time.time() if now is None else now)
     profile = find(st, profile_id)
     if profile is None:
         raise RoutingError("unknown routing profile")
@@ -1160,6 +1480,8 @@ def refresh(st, profile_id):
         str(profile.get("last_modified") or ""),
     )
     if body is None:
+        profile["last_checked"] = now
+        profile["error"] = ""
         return profile, False
     parsed = parse_yaml(body, profile.get("name") or _name_from_url(url))
     parsed["yaml"] = _text(body)
@@ -1172,7 +1494,68 @@ def refresh(st, profile_id):
         str(headers.get("etag") or ""),
         str(headers.get("last-modified") or ""),
     )
+    record["last_checked"] = now
+    record["error"] = ""
     return record, changed
+
+
+def refresh_due(st, now=None, force=False):
+    """Check URL routing profiles whose interval has elapsed.
+
+    Only the stored document is updated here; the caller decides whether the
+    selected profile needs a config reload.  A failed download keeps
+    ``last_checked`` unchanged, so the next periodic poll retries it.
+    """
+    now = int(time.time() if now is None else now)
+    due = []
+    for profile in _profiles(st):
+        if profile.get("source") != "url" or not profile.get("url"):
+            continue
+        if not profile.get("auto_update"):
+            continue
+        interval = _int(profile.get("interval_hours"), 24, 1, 168)
+        if interval <= 0:
+            continue
+        checked = _int(profile.get("last_checked"), 0, 0, 4102444800)
+        if force or checked <= 0 or now - checked >= interval * 3600:
+            due.append(profile)
+    checked_ids = []
+    updated_ids = []
+    failed = []
+    for profile in due:
+        url = str(profile.get("url") or "")
+        try:
+            body, headers, _final = _fetch_yaml(
+                url,
+                str(profile.get("etag") or ""),
+                str(profile.get("last_modified") or ""),
+            )
+            if body is None:
+                profile["last_checked"] = now
+                profile["error"] = ""
+                checked_ids.append(str(profile.get("id") or ""))
+                continue
+            parsed = parse_yaml(body, profile.get("name") or _name_from_url(url))
+            parsed["yaml"] = _text(body)
+        except RoutingError as exc:
+            profile["error"] = str(exc)[:400]
+            failed.append({"id": str(profile.get("id") or ""), "error": str(exc)[:400]})
+            continue
+        record, changed = _store_profile(
+            st,
+            parsed,
+            profile.get("name") or _name_from_url(url),
+            "url",
+            url,
+            str(headers.get("etag") or ""),
+            str(headers.get("last-modified") or ""),
+        )
+        record["last_checked"] = now
+        record["error"] = ""
+        checked_ids.append(str(record.get("id") or ""))
+        if changed:
+            updated_ids.append(str(record.get("id") or ""))
+    return {"checked": checked_ids, "updated": updated_ids, "failed": failed}
 
 
 def remove(st, profile_id):
@@ -1209,9 +1592,11 @@ def _cache_file(path):
     return paths.runtime_dir() / "ruleset" / name
 
 
-def ruleset_summary(plan_value):
+def ruleset_summary(plan_value, now=None):
+    now = int(time.time() if now is None else now)
     providers = []
     updated_at = 0
+    next_update = 0
     cached = 0
     for meta in (plan_value or {}).get("provider_meta") or []:
         if not isinstance(meta, dict):
@@ -1221,6 +1606,8 @@ def ruleset_summary(plan_value):
         item["cached"] = False
         item["size"] = 0
         item["updated_at"] = 0
+        item["next_update"] = 0
+        item["stale"] = False
         if target is not None:
             try:
                 stat = target.stat()
@@ -1232,11 +1619,23 @@ def ruleset_summary(plan_value):
                 item["updated_at"] = int(stat.st_mtime)
                 cached += 1
                 updated_at = max(updated_at, int(stat.st_mtime))
+                interval = _int(
+                    item.get("interval"),
+                    86400,
+                    MIN_PROVIDER_INTERVAL,
+                    MAX_PROVIDER_INTERVAL,
+                )
+                item["next_update"] = int(stat.st_mtime) + interval
+                item["stale"] = now > item["next_update"]
+                if next_update == 0 or item["next_update"] < next_update:
+                    next_update = item["next_update"]
         providers.append(item)
     return {
         "sets": len(providers),
         "cached": cached,
+        "missing": max(0, len(providers) - cached),
         "updated_at": updated_at,
+        "next_update": next_update,
         "providers": providers,
         "warnings": [],
     }
@@ -1290,7 +1689,7 @@ def needs_normalize(st):
         version = int(st.get("version") or 1)
     except (TypeError, ValueError):
         version = 1
-    if version < 6:
+    if version < 7:
         return True
     settings = st.get("settings") if isinstance(st.get("settings"), dict) else {}
     if "routing_switch" in settings or "routing_suggestion" in settings:
@@ -1303,6 +1702,13 @@ def needs_normalize(st):
         return True
     if any(not isinstance(item, dict) or not item.get("yaml") for item in profiles):
         return True
+    for item in profiles:
+        if not isinstance(item.get("auto_update"), bool):
+            return True
+        if not isinstance(item.get("interval_hours"), int):
+            return True
+        if not isinstance(item.get("last_checked"), int):
+            return True
     if value and value not in BUILTIN_IDS and not find(st, value):
         return True
     if not value:
@@ -1317,8 +1723,8 @@ def normalize_state(st):
         version = int(st.get("version") or 1)
     except (TypeError, ValueError):
         version = 1
-    if version < 6:
-        st["version"] = 6
+    if version < 7:
+        st["version"] = 7
         changed = True
     settings = st.get("settings")
     if not isinstance(settings, dict):
@@ -1352,6 +1758,23 @@ def normalize_state(st):
         if source == "url" and not url:
             changed = True
             source = "manual"
+        auto_update = item.get("auto_update")
+        if not isinstance(auto_update, bool):
+            auto_update = source == "url"
+            changed = True
+        interval = _int(
+            item.get("interval_hours"),
+            24 if source == "url" else 0,
+            0,
+            168,
+        )
+        if source == "url" and interval <= 0:
+            interval = 24
+        if item.get("interval_hours") != interval:
+            changed = True
+        last_checked = _int(item.get("last_checked"), 0, 0, 4102444800)
+        if item.get("last_checked") != last_checked:
+            changed = True
         clean.append(
             {
                 "id": profile_id,
@@ -1363,10 +1786,13 @@ def normalize_state(st):
                 "etag": str(item.get("etag") or "")[:512],
                 "last_modified": str(item.get("last_modified") or "")[:128],
                 "updated_at": _int(item.get("updated_at"), 0, 0, 4102444800),
+                "last_checked": last_checked,
+                "auto_update": auto_update,
+                "interval_hours": interval,
                 "error": str(item.get("error") or "")[:400],
             }
         )
-    if len(clean) != len(profiles):
+    if clean != profiles:
         st["routing_profiles"] = clean
         changed = True
     builtins, builtins_changed = _clean_builtin_entries(st)

@@ -92,7 +92,7 @@ class StateRobustnessTests(IsolatedCase):
             }
         }
         self.assertTrue(routing.normalize_state(data))
-        self.assertEqual(data["version"], 6)
+        self.assertEqual(data["version"], 7)
         self.assertEqual(data["routing_builtin"]["builtin:global"]["name"], "Work")
 
     def test_legacy_routing_settings_are_removed(self):

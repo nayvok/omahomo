@@ -156,6 +156,10 @@ def main(argv=None):
     routing_rename.add_argument("name")
     routing_refresh = routing_sub.add_parser("refresh")
     routing_refresh.add_argument("id", nargs="?")
+    routing_set_options = routing_sub.add_parser("set-options")
+    routing_set_options.add_argument("id")
+    routing_set_options.add_argument("--stdin", action="store_true")
+    routing_sub.add_parser("validate").add_argument("--stdin", action="store_true")
     routing_sub.add_parser("providers-refresh").add_argument("id")
     routing_show = routing_sub.add_parser("show")
     routing_show.add_argument("id")
@@ -320,6 +324,18 @@ def main(argv=None):
                 result = commands.routing_rename(args.id, args.name)
             elif args.routing_command == "refresh":
                 result = commands.routing_refresh(args.id)
+            elif args.routing_command == "set-options":
+                try:
+                    options = json.loads(read_stdin_text().strip() or "{}")
+                except ValueError:
+                    parser.error("routing set-options expects JSON on stdin")
+                    return 2
+                if not isinstance(options, dict):
+                    parser.error("routing set-options expects a JSON object")
+                    return 2
+                result = commands.routing_set_options(args.id, options)
+            elif args.routing_command == "validate":
+                result = commands.routing_validate(read_stdin_text())
             elif args.routing_command == "providers-refresh":
                 result = commands.routing_providers_refresh(args.id)
             elif args.routing_command == "show":
