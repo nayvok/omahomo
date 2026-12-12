@@ -144,9 +144,8 @@ interval, and **Refresh rule sets** forces an update now. Pasted profiles and
 both built-ins are editable in place; an imported profile can be renamed from
 its details page without changing its source or YAML. The editor keeps the
 profile name in an editable field, with **Cancel** and **Save** in the header.
-The link field clears after a successful add, and the pencil on an imported row
-opens the name field directly. The URL must be public, use HTTPS and return at
-most 512 KiB.
+The link field clears after a successful add. The URL must be public, use HTTPS
+and return at most 512 KiB.
 
 Top-level keys outside `rules`, `proxy-groups` and `rule-providers` are
 ignored and listed in the details page, so a full mihomo profile can be used as
