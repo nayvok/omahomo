@@ -195,6 +195,151 @@ function statusTitle(vpn, tr) {
   return t("vpn.disconnected", "Disconnected")
 }
 
+
+// Build one native mihomo rule from a domain, IP or subnet.  The panel uses
+// this for the "quick rule" form so a newcomer does not have to learn the
+// rule syntax before adding a first rule.
+function routingRule(value, target) {
+  var action = String(target || "").toUpperCase()
+  if (action !== "DIRECT" && action !== "PROXY" && action !== "REJECT") return { ok: false }
+  var text = String(value || "").trim()
+  if (text === "") return { ok: false }
+  text = text.replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//, "")
+  if (text.indexOf("//") === 0) text = text.slice(2)
+  if (text.indexOf("@") !== -1) text = text.slice(text.lastIndexOf("@") + 1)
+  if (text === "") return { ok: false }
+
+  var v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/.exec(text)
+  if (v4) {
+    for (var i = 1; i <= 4; i++) {
+      if (Number(v4[i]) > 255) return { ok: false }
+    }
+    var prefix = v4[5] === undefined ? 32 : Number(v4[5])
+    if (prefix > 32) return { ok: false }
+    return {
+      ok: true,
+      rule: "IP-CIDR," + v4[1] + "." + v4[2] + "." + v4[3] + "." + v4[4] + "/" + prefix + "," + action + ",no-resolve"
+    }
+  }
+
+  if (text.charAt(0) === "[") {
+    var bracket = text.indexOf("]")
+    if (bracket > 0) text = text.slice(1, bracket)
+  }
+  var v6 = /^([0-9A-Fa-f:]+)(?:\/(\d{1,3}))?$/.exec(text)
+  if (v6 && text.indexOf(":") !== -1 && text.split(":").length >= 3) {
+    if (text.indexOf(":::") !== -1) return { ok: false }
+    var v6prefix = v6[2] === undefined ? 128 : Number(v6[2])
+    if (v6prefix > 128) return { ok: false }
+    return {
+      ok: true,
+      rule: "IP-CIDR6," + v6[1] + "/" + v6prefix + "," + action + ",no-resolve"
+    }
+  }
+
+  var cut = text.search(/[\/?#]/)
+  if (cut >= 0) text = text.slice(0, cut)
+  var port = /^([^:]+):(\d{1,5})$/.exec(text)
+  if (port) text = port[1]
+  var late4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(text)
+  if (late4) {
+    for (var k = 1; k <= 4; k++) {
+      if (Number(late4[k]) > 255) return { ok: false }
+    }
+    return {
+      ok: true,
+      rule: "IP-CIDR," + late4[1] + "." + late4[2] + "." + late4[3] + "." + late4[4] + "/32," + action + ",no-resolve"
+    }
+  }
+  text = text.replace(/^\*\./, "").replace(/^\.+/, "").replace(/\.+$/, "").toLowerCase()
+  if (text === "" || text.length > 253 || text.indexOf("..") !== -1) return { ok: false }
+  if (!/^[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?$/.test(text)) return { ok: false }
+  var labels = text.split(".")
+  for (var j = 0; j < labels.length; j++) {
+    if (labels[j].length > 63 || /^-|-$/.test(labels[j])) return { ok: false }
+  }
+  return { ok: true, rule: "DOMAIN-SUFFIX," + text + "," + action }
+}
+
+// Insert a rule into the rules list, before a trailing MATCH.  Keeping MATCH
+// last is what makes the generated list behave predictably.
+function insertRoutingRule(yaml, rule) {
+  var text = String(yaml || "").replace(/\r\n/g, "\n")
+  var line = String(rule || "").trim()
+  if (line === "" || line.indexOf("\n") !== -1) return text
+  var trailing = text.charAt(text.length - 1) === "\n"
+  var lines = text.split("\n")
+  if (trailing) lines.pop()
+  var rulesIndex = -1
+  for (var i = 0; i < lines.length; i++) {
+    if (/^rules:\s*$/.test(lines[i])) { rulesIndex = i; break }
+  }
+  if (rulesIndex === -1) {
+    while (lines.length > 0 && lines[lines.length - 1].trim() === "") lines.pop()
+    lines.push("rules:", "  - " + line)
+    return lines.join("\n") + "\n"
+  }
+  var end = rulesIndex + 1
+  var prefix = "  - "
+  var foundItem = false
+  for (i = rulesIndex + 1; i < lines.length; i++) {
+    var item = /^(\s*)-\s+/.exec(lines[i])
+    if (item) {
+      if (!foundItem) { prefix = item[1] + "- "; foundItem = true }
+      end = i + 1
+      continue
+    }
+    if (lines[i].trim() === "" || /^\s*#/.test(lines[i])) continue
+    break
+  }
+  var insertAt = end
+  for (i = rulesIndex + 1; i < end; i++) {
+    if (/^\s*-\s*MATCH(?:,|\s|$)/.test(lines[i])) { insertAt = i; break }
+  }
+  lines.splice(insertAt, 0, prefix + line)
+  return lines.join("\n") + (trailing ? "\n" : "")
+}
+
+
+// Normalise the indentation of the rules list.  A hand-written rule often
+// starts with "- " at column zero; mihomo accepts it, but the editor and the
+// generated document look tidier with the same two-space indent.
+function formatRoutingRules(yaml) {
+  var text = String(yaml || "").replace(/\r\n/g, "\n")
+  var lines = text.split("\n")
+  var inRules = false
+  var changed = false
+  for (var i = 0; i < lines.length; i++) {
+    if (/^rules:\s*$/.test(lines[i])) { inRules = true; continue }
+    if (!inRules) continue
+    var item = /^\s*-\s+(.+)$/.exec(lines[i])
+    if (item) {
+      var next = "  - " + item[1]
+      if (next !== lines[i]) { lines[i] = next; changed = true }
+      continue
+    }
+    if (lines[i].trim() === "" || /^\s*#/.test(lines[i])) continue
+    break
+  }
+  return changed ? lines.join("\n") : text
+}
+
+// The indentation a new line should get after Enter in the YAML editor.
+function routingNewlineIndent(text, cursor) {
+  var value = String(text || "")
+  var pos = Math.max(0, Math.min(Number(cursor) || 0, value.length))
+  var start = value.lastIndexOf("\n", pos - 1) + 1
+  var line = value.slice(start, pos)
+  var indent = (line.match(/^ */) || [""])[0]
+  var trimmed = line.trim()
+  if (trimmed === "rules:" || trimmed === "proxy-groups:") return "  - "
+  if (trimmed === "proxies:") return indent + "  - "
+  if (/^-\s/.test(trimmed) || trimmed === "-") return indent + "- "
+  if (trimmed === "") return indent
+  if (/:\s*$/.test(trimmed)) return indent + "  "
+  return indent
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     intValue: intValue,
@@ -216,6 +361,10 @@ if (typeof module !== "undefined") {
     protocolNetwork: protocolNetwork,
     nodeProtocolLine: nodeProtocolLine,
     nodeTitle: nodeTitle,
-    statusTitle: statusTitle
+    statusTitle: statusTitle,
+    routingRule: routingRule,
+    insertRoutingRule: insertRoutingRule,
+    formatRoutingRules: formatRoutingRules,
+    routingNewlineIndent: routingNewlineIndent
   }
 }

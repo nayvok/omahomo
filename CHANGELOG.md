@@ -46,6 +46,12 @@ All notable changes to Omahomo are documented here. The format is based on
   asks the system resolver for local names instead of returning fake IPs.
 - The routing editor keeps the name in an editable field and puts **Cancel**
   and **Save** in the header instead of a title and a full-width Save button.
+  It also gains **Add a rule** for a domain, IP or subnet with Direct, Via VPN
+  and Block actions, a **Format rules** action, and Enter/Tab auto-indentation.
+- Cancelling the routing editor now returns to the same details scroll position
+  and cursor without reloading the profile.
+- Delete confirmation replaces the details action row instead of adding a
+  second row, so **Delete** is not repeated next to **Delete profile**.
 - TUN now excludes RFC1918 ranges only in **Bypass LAN**. **Global** routes
   them through the tunnel like any other destination.
 - Routing details for an unselected built-in policy now point to the routing

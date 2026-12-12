@@ -90,6 +90,13 @@ Panel {
   property string routingEditSource: ""
   property bool routingEditPending: false
   property string routingEditError: ""
+  property bool routingQuickOpen: false
+  property string routingQuickDraft: ""
+  property string routingQuickError: ""
+  property string routingQuickNotice: ""
+  property real routingDetailScrollY: 0
+  property string routingDetailCursorKey: ""
+  property bool routingDetailRestore: false
   property string captureNotice: ""
   property string hoveredProfile: ""
   property string hoveredRoute: ""
@@ -582,21 +589,31 @@ Panel {
         }
         if (root.routingDetailGroups().length > 0) keys.push("routing-detail-section:groups")
       }
-      if (root.routingDetailEditable() && !root.routingDetailLoading()) keys.push("routing-detail-edit")
-      if (root.routingDetailBuiltin() && root.routingDetailCustomized()
-        && !root.routingDetailLoading()) keys.push("routing-detail-reset")
-      if (root.routingDetailUrl() !== "" && !root.routingDetailLoading()) keys.push("routing-detail-refresh")
-      if (!root.routingDetailBuiltin() && !root.routingDetailLoading() && root.routingDetailError() === "") {
-        keys.push("routing-detail-delete")
-      }
       if (root.routingDetailDeletePrompt) {
         keys.push("routing-detail-remove")
         keys.push("routing-detail-keep")
+      } else if (!root.routingDetailLoading()) {
+        if (root.routingDetailEditable()) keys.push("routing-detail-edit")
+        if (root.routingDetailBuiltin() && root.routingDetailCustomized()) {
+          keys.push("routing-detail-reset")
+        }
+        if (root.routingDetailUrl() !== "") keys.push("routing-detail-refresh")
+        if (!root.routingDetailBuiltin() && root.routingDetailError() === "") {
+          keys.push("routing-detail-delete")
+        }
       }
     } else if (page === 7) {
       keys.push("editor-cancel")
       keys.push("editor-save")
       keys.push("editor-name")
+      keys.push("editor-quick-toggle")
+      keys.push("editor-format")
+      if (root.routingQuickOpen) {
+        keys.push("editor-quick")
+        keys.push("editor-quick-direct")
+        keys.push("editor-quick-proxy")
+        keys.push("editor-quick-block")
+      }
       keys.push("editor-yaml")
     }
     return keys
@@ -825,17 +842,31 @@ Panel {
     } else if (key === "routing-detail-refresh") {
       if (root.vpn) root.vpn.refreshRouting(root.routingDetailId)
     } else if (key === "routing-detail-delete") {
-      root.routingDetailDeletePrompt = !root.routingDetailDeletePrompt
+      root.routingDetailDeletePrompt = true
+      root.pageCursorKey = "routing-detail-remove"
     } else if (key === "routing-detail-remove") {
       root.deleteRoutingDetail()
     } else if (key === "routing-detail-keep") {
       root.routingDetailDeletePrompt = false
+      root.pageCursorKey = "routing-detail-delete"
     } else if (key === "editor-cancel") {
       root.closeRoutingEditor()
     } else if (key === "editor-save") {
       root.saveRoutingEditor()
     } else if (key === "editor-name") {
       root.focusPageField(key, content ? content.routingEditNameField : null)
+    } else if (key === "editor-quick-toggle") {
+      root.toggleRoutingQuick()
+    } else if (key === "editor-format") {
+      root.formatRoutingYaml()
+    } else if (key === "editor-quick") {
+      root.focusPageField(key, content ? content.routingQuickField : null)
+    } else if (key === "editor-quick-direct") {
+      root.addRoutingQuick("DIRECT")
+    } else if (key === "editor-quick-proxy") {
+      root.addRoutingQuick("PROXY")
+    } else if (key === "editor-quick-block") {
+      root.addRoutingQuick("REJECT")
     } else if (key === "editor-yaml") {
       root.focusPageField(key, content ? content.routingEditYamlField : null)
     }
@@ -978,6 +1009,7 @@ Panel {
     routingDetailRulesOpen = false
     routingDetailProvidersOpen = false
     routingDetailGroupsOpen = false
+    routingDetailRestore = false
     vpn.loadRoutingDetail(routingDetailId)
   }
 
@@ -989,6 +1021,7 @@ Panel {
     routingDetailRulesOpen = false
     routingDetailProvidersOpen = false
     routingDetailGroupsOpen = false
+    routingDetailRestore = false
     root.focusContent()
   }
 
@@ -1145,6 +1178,11 @@ Panel {
     routingEditError = ""
     routingEditPending = false
     routingEditId = profileId
+    routingQuickOpen = false
+    routingQuickDraft = ""
+    routingQuickError = ""
+    routingQuickNotice = ""
+    routingDetailRestore = false
     if (profileId === "") {
       routingEditReturnPage = 5
       routingEditName = ""
@@ -1154,6 +1192,12 @@ Panel {
       var current = root.routingDetailCurrent()
       if (!current || !current.editable) return
       routingEditReturnPage = 6
+      var details = root.contentItem()
+      if (details && details.routingDetailsFlick) {
+        routingDetailScrollY = details.routingDetailsFlick.contentY
+        routingDetailCursorKey = root.cursorActive ? root.pageCursorKey : ""
+        routingDetailRestore = true
+      }
       routingEditName = root.routingDetailBuiltin()
         ? root.routingDetailName()
         : String(current.profile.name || "")
@@ -1166,11 +1210,61 @@ Panel {
   function closeRoutingEditor() {
     if (root.routingEditPending) return
     page = root.routingEditReturnPage
-    if (root.page === 6) {
-      if (root.routingDetailId !== "" && root.vpn) root.vpn.loadRoutingDetail(root.routingDetailId)
-    } else {
+    if (root.page === 5) {
+      root.routingDetailRestore = false
       root.focusContent()
     }
+  }
+
+  function toggleRoutingQuick() {
+    root.routingQuickOpen = !root.routingQuickOpen
+    root.routingQuickError = ""
+    root.routingQuickNotice = ""
+    if (!root.routingQuickOpen) {
+      root.pageCursorKey = "editor-quick-toggle"
+      root.cursorActive = true
+      return
+    }
+    Qt.callLater(function() {
+      var content = root.contentItem()
+      if (content && content.routingQuickField) {
+        root.focusPageField("editor-quick", content.routingQuickField)
+      }
+    })
+  }
+
+  function addRoutingQuick(target) {
+    var built = Model.routingRule(root.routingQuickDraft, target)
+    if (!built || built.ok !== true) {
+      root.routingQuickError = root.t("vpn.routingQuickInvalid", "Enter a domain, IP or subnet")
+      root.routingQuickNotice = ""
+      return
+    }
+    var before = root.routingEditYaml
+    var after = Model.insertRoutingRule(before, built.rule)
+    if (after === before) {
+      root.routingQuickError = root.t("vpn.routingQuickInvalid", "Enter a domain, IP or subnet")
+      return
+    }
+    root.routingEditYaml = after
+    root.routingQuickDraft = ""
+    root.routingQuickError = ""
+    root.routingQuickNotice = root.t("vpn.routingQuickAdded", "Rule added")
+    var content = root.contentItem()
+    if (content && content.routingEditYamlField) {
+      content.routingEditYamlField.text = after
+    }
+    if (content && content.routingQuickField) {
+      root.focusPageField("editor-quick", content.routingQuickField)
+    }
+  }
+
+  function formatRoutingYaml() {
+    var after = Model.formatRoutingRules(root.routingEditYaml)
+    if (after === root.routingEditYaml) return
+    root.routingEditYaml = after
+    var content = root.contentItem()
+    if (content && content.routingEditYamlField) content.routingEditYamlField.text = after
   }
 
   function saveRoutingEditor() {
@@ -1397,6 +1491,11 @@ Panel {
       routingEditSource = ""
       routingEditPending = false
       routingEditError = ""
+      routingQuickOpen = false
+      routingQuickDraft = ""
+      routingQuickError = ""
+      routingQuickNotice = ""
+      routingDetailRestore = false
       captureNotice = ""
       profileNotice = ""
       routingNotice = ""
@@ -1461,11 +1560,26 @@ Panel {
         }
       })
     } else if (page === 6) {
+      var restoreDetails = root.routingDetailRestore
+      var savedY = root.routingDetailScrollY
+      var savedKey = root.routingDetailCursorKey
+      root.routingDetailRestore = false
+      if (restoreDetails && savedKey !== "") {
+        root.pageCursorKey = savedKey
+        root.cursorActive = true
+      }
+      var detailsNow = contentItem()
+      if (restoreDetails && detailsNow && detailsNow.routingDetailsFlick) {
+        detailsNow.routingDetailsFlick.contentY = savedY
+      }
       Qt.callLater(function() {
         var content = contentItem()
-        if (content && content.routingDetailsFlick) {
-          content.routingDetailsFlick.contentY = 0
-          content.routingDetailsFlick.forceActiveFocus()
+        if (!content || !content.routingDetailsFlick) return
+        content.routingDetailsFlick.contentY = restoreDetails ? savedY : 0
+        content.routingDetailsFlick.forceActiveFocus()
+        if (restoreDetails && savedKey !== "") {
+          root.pageCursorKey = savedKey
+          root.cursorActive = true
         }
       })
     } else if (page === 7) {
@@ -1685,11 +1799,13 @@ Panel {
       property alias routingField: routingField
       property alias routingEditNameField: routingEditNameField
       property alias routingEditYamlField: routingEditYamlField
+      property alias routingQuickField: routingQuickField
       property alias portField: portField
       blocked: addInput.activeFocus
         || detailsYamlField.activeFocus || detailsNameField.activeFocus || detailsIntervalField.activeFocus
         || tunMtuField.activeFocus || routingField.activeFocus || portField.activeFocus || searchField.activeFocus
         || routingEditNameField.activeFocus || routingEditYamlField.activeFocus
+        || routingQuickField.activeFocus
 
       onMoveRequested: function(dx, dy) { root.moveCursor(dx, dy) }
       onActivateRequested: root.activateCursor()
@@ -3413,7 +3529,8 @@ Panel {
 
               Button {
                 id: routingDetailEdit
-                visible: root.routingDetailEditable() && !root.routingDetailLoading()
+                visible: !root.routingDetailDeletePrompt && root.routingDetailEditable()
+                  && !root.routingDetailLoading()
                 Layout.fillWidth: true
                 text: root.t("vpn.routingEdit", "Edit")
                 foreground: root.foreground
@@ -3429,8 +3546,8 @@ Panel {
 
               Button {
                 id: routingDetailReset
-                visible: root.routingDetailBuiltin() && root.routingDetailCustomized()
-                  && !root.routingDetailLoading()
+                visible: !root.routingDetailDeletePrompt && root.routingDetailBuiltin()
+                  && root.routingDetailCustomized() && !root.routingDetailLoading()
                 Layout.fillWidth: true
                 text: root.t("vpn.routingReset", "Reset")
                 foreground: root.foreground
@@ -3447,7 +3564,8 @@ Panel {
 
               Button {
                 id: routingDetailRefresh
-                visible: root.routingDetailUrl() !== "" && !root.routingDetailLoading()
+                visible: !root.routingDetailDeletePrompt && root.routingDetailUrl() !== ""
+                  && !root.routingDetailLoading()
                 Layout.fillWidth: true
                 text: root.t("vpn.routingRefresh", "Refresh from source")
                 foreground: root.foreground
@@ -3464,7 +3582,8 @@ Panel {
 
               Button {
                 id: routingDetailDelete
-                visible: !root.routingDetailBuiltin() && !root.routingDetailLoading()
+                visible: !root.routingDetailDeletePrompt && !root.routingDetailBuiltin()
+                  && !root.routingDetailLoading()
                 Layout.fillWidth: true
                 text: root.t("vpn.routingDelete", "Delete")
                 foreground: root.urgent
@@ -3475,17 +3594,15 @@ Panel {
                 hasCursor: root.cursorActive && root.pageCursorKey === "routing-detail-delete"
                 onHovered: function(on) { if (on) root.setPageCursorKey("routing-detail-delete") }
                 onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailDelete)
-                onClicked: root.routingDetailDeletePrompt = !root.routingDetailDeletePrompt
+                onClicked: {
+                  root.routingDetailDeletePrompt = true
+                  root.pageCursorKey = "routing-detail-remove"
+                }
               }
-            }
-
-            RowLayout {
-              visible: root.routingDetailDeletePrompt
-              width: parent.width
-              spacing: Style.space(6)
 
               Button {
                 id: routingDetailRemove
+                visible: root.routingDetailDeletePrompt
                 Layout.fillWidth: true
                 text: root.t("vpn.routingDeleteConfirm", "Delete profile")
                 foreground: root.urgent
@@ -3501,6 +3618,7 @@ Panel {
 
               Button {
                 id: routingDetailKeep
+                visible: root.routingDetailDeletePrompt
                 Layout.fillWidth: true
                 text: root.t("vpn.cancel", "Cancel")
                 foreground: root.foreground
@@ -3511,7 +3629,10 @@ Panel {
                 hasCursor: root.cursorActive && root.pageCursorKey === "routing-detail-keep"
                 onHovered: function(on) { if (on) root.setPageCursorKey("routing-detail-keep") }
                 onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailKeep)
-                onClicked: root.routingDetailDeletePrompt = false
+                onClicked: {
+                  root.routingDetailDeletePrompt = false
+                  root.pageCursorKey = "routing-detail-delete"
+                }
               }
             }
           }
@@ -3644,11 +3765,161 @@ Panel {
             Text {
               width: parent.width
               textFormat: Text.PlainText
-              text: root.t("vpn.routingEditorHint", "Paste native mihomo routing: rules, proxy-groups, rule-providers. Other keys are ignored.")
+              text: root.t("vpn.routingEditorHint", "Native mihomo routing: rules, proxy-groups, rule-providers. Other keys are ignored.")
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               wrapMode: Text.Wrap
+            }
+
+            RowLayout {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Button {
+                id: routingQuickToggle
+                Layout.fillWidth: true
+                text: root.routingQuickOpen
+                  ? root.t("vpn.routingQuickHide", "Hide")
+                  : root.t("vpn.routingQuickOpen", "Add a rule")
+                iconText: root.routingQuickOpen ? "󰅃" : "󰐕"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                verticalPadding: Style.space(6)
+                bordered: true
+                hasCursor: root.cursorActive && root.pageCursorKey === "editor-quick-toggle"
+                onHovered: function(on) { if (on) root.setPageCursorKey("editor-quick-toggle") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingQuickToggle)
+                onClicked: root.toggleRoutingQuick()
+              }
+
+              Button {
+                id: routingFormatButton
+                Layout.fillWidth: true
+                text: root.t("vpn.routingFormat", "Format rules")
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                verticalPadding: Style.space(6)
+                bordered: true
+                enabled: root.routingEditYaml !== ""
+                opacity: enabled ? 1 : 0.55
+                hasCursor: root.cursorActive && root.pageCursorKey === "editor-format"
+                onHovered: function(on) { if (on) root.setPageCursorKey("editor-format") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingFormatButton)
+                onClicked: root.formatRoutingYaml()
+              }
+            }
+
+            Column {
+              visible: root.routingQuickOpen
+              width: parent.width
+              spacing: Style.space(6)
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.t("vpn.routingQuickHint", "Domain with subdomains, IP or subnet. The new rule is inserted before MATCH.")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              TextField {
+                id: routingQuickField
+                width: parent.width
+                text: root.routingQuickDraft
+                placeholderText: root.t("vpn.routingQuickPlaceholder", "example.com or 192.168.1.0/24")
+                foreground: root.foreground
+                accent: root.accent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                verticalPadding: Style.space(7)
+                hasCursor: root.cursorActive && root.pageCursorKey === "editor-quick"
+                onTextChanged: {
+                  root.routingQuickDraft = text
+                  root.routingQuickError = ""
+                  root.routingQuickNotice = ""
+                }
+                Keys.onEscapePressed: function(event) {
+                  root.leavePageField("editor-quick", routingQuickField)
+                  event.accepted = true
+                }
+              }
+
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(6)
+
+                Button {
+                  id: routingQuickDirect
+                  Layout.fillWidth: true
+                  text: root.t("vpn.routingQuickDirect", "Direct")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  verticalPadding: Style.space(6)
+                  bordered: true
+                  hasCursor: root.cursorActive && root.pageCursorKey === "editor-quick-direct"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("editor-quick-direct") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingQuickDirect)
+                  onClicked: root.addRoutingQuick("DIRECT")
+                }
+
+                Button {
+                  id: routingQuickProxy
+                  Layout.fillWidth: true
+                  text: root.t("vpn.routingQuickProxy", "Via VPN")
+                  foreground: root.accent
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  verticalPadding: Style.space(6)
+                  bordered: true
+                  hasCursor: root.cursorActive && root.pageCursorKey === "editor-quick-proxy"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("editor-quick-proxy") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingQuickProxy)
+                  onClicked: root.addRoutingQuick("PROXY")
+                }
+
+                Button {
+                  id: routingQuickBlock
+                  Layout.fillWidth: true
+                  text: root.t("vpn.routingQuickBlock", "Block")
+                  foreground: root.urgent
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  verticalPadding: Style.space(6)
+                  bordered: true
+                  hasCursor: root.cursorActive && root.pageCursorKey === "editor-quick-block"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("editor-quick-block") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingQuickBlock)
+                  onClicked: root.addRoutingQuick("REJECT")
+                }
+              }
+
+              Text {
+                visible: root.routingQuickError !== ""
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.routingQuickError
+                color: root.urgent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                visible: root.routingQuickNotice !== ""
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.routingQuickNotice
+                color: root.accent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
             }
 
             BorderSurface {
@@ -3681,6 +3952,18 @@ Panel {
                   wrapMode: TextArea.NoWrap
                   selectByMouse: true
                   background: null
+                  Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Tab) {
+                      routingEditYamlField.insert(routingEditYamlField.cursorPosition, "  ")
+                      event.accepted = true
+                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                      if (event.modifiers & Qt.ShiftModifier) return
+                      var pos = routingEditYamlField.cursorPosition
+                      var prefix = Model.routingNewlineIndent(routingEditYamlField.text, pos)
+                      routingEditYamlField.insert(pos, "\n" + prefix)
+                      event.accepted = true
+                    }
+                  }
                   Keys.onEscapePressed: function(event) {
                     root.leavePageField("editor-yaml", routingEditYamlField)
                     event.accepted = true

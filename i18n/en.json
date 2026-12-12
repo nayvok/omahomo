@@ -96,7 +96,7 @@
   "vpn.routingAddPlaceholder": "https://… (mihomo YAML)",
   "vpn.routingAdded": "Routing profile added",
   "vpn.routingRefresh": "Refresh profile",
-  "vpn.routingDelete": "Delete profile",
+  "vpn.routingDelete": "Delete",
   "vpn.routingFailed": "Routing profile could not be loaded",
   "vpn.routingManual": "Custom profile",
   "vpn.routingDetails": "Profile details",
@@ -221,5 +221,15 @@
   "vpn.routingRuleSetsCount": "Rule sets: %1",
   "vpn.coreUnavailable": "Connect first: the core is not running",
   "vpn.routingProviderEveryDays": "every %1 d",
-  "vpn.routingReset": "Reset"
+  "vpn.routingReset": "Reset",
+  "vpn.routingQuickOpen": "Add a rule",
+  "vpn.routingQuickHide": "Hide",
+  "vpn.routingQuickHint": "Domain with subdomains, IP or subnet. The new rule is inserted before MATCH.",
+  "vpn.routingQuickPlaceholder": "example.com or 192.168.1.0/24",
+  "vpn.routingQuickDirect": "Direct",
+  "vpn.routingQuickProxy": "Via VPN",
+  "vpn.routingQuickBlock": "Block",
+  "vpn.routingQuickInvalid": "Enter a domain, IP or subnet",
+  "vpn.routingFormat": "Format rules",
+  "vpn.routingQuickAdded": "Rule added"
 }

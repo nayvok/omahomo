@@ -98,7 +98,7 @@
   "vpn.routingAddPlaceholder": "https://… (mihomo YAML)",
   "vpn.routingAdded": "Профиль маршрутизации добавлен",
   "vpn.routingRefresh": "Обновить профиль",
-  "vpn.routingDelete": "Удалить профиль",
+  "vpn.routingDelete": "Удалить",
   "vpn.routingFailed": "Не удалось загрузить профиль маршрутизации",
   "vpn.routingManual": "Свой профиль",
   "vpn.routingDetails": "Детали профиля",
@@ -223,5 +223,15 @@
   "vpn.routingRuleSetsCount": "Наборов: %1",
   "vpn.coreUnavailable": "Сначала подключись: ядро не запущено",
   "vpn.routingProviderEveryDays": "каждые %1 дн.",
-  "vpn.routingReset": "Сбросить"
+  "vpn.routingReset": "Сбросить",
+  "vpn.routingQuickOpen": "Добавить правило",
+  "vpn.routingQuickHide": "Скрыть",
+  "vpn.routingQuickHint": "Домен с поддоменами, IP или подсеть. Новое правило встанет перед MATCH.",
+  "vpn.routingQuickPlaceholder": "example.com или 192.168.1.0/24",
+  "vpn.routingQuickDirect": "Напрямую",
+  "vpn.routingQuickProxy": "Через VPN",
+  "vpn.routingQuickBlock": "Блок",
+  "vpn.routingQuickInvalid": "Введи домен, IP или подсеть",
+  "vpn.routingFormat": "Выровнять",
+  "vpn.routingQuickAdded": "Правило добавлено"
 }

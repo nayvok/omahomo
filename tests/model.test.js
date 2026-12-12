@@ -64,3 +64,58 @@ assert.strictEqual(Model.statusTitle({ statusReady: true, installed: true, lastE
 assert.strictEqual(Model.statusTitle({ statusReady: true, installed: true, lastError: "", busy: true }, (k, e) => e), "Working…")
 assert.strictEqual(Model.statusTitle({ statusReady: true, installed: true, lastError: "", busy: false }, (k, e) => e), "No profiles")
 assert.strictEqual(Model.statusTitle({ statusReady: true, installed: true, lastError: "", busy: false, profile: { id: "x" }, connected: true }, (k, e) => e), "Connected")
+
+// Quick routing rule builder and YAML insertion.
+assert.deepStrictEqual(Model.routingRule("https://Example.com/path?q=1", "DIRECT"), {
+  ok: true,
+  rule: "DOMAIN-SUFFIX,example.com,DIRECT"
+})
+assert.deepStrictEqual(Model.routingRule("192.168.1.10:8080", "PROXY"), {
+  ok: true,
+  rule: "IP-CIDR,192.168.1.10/32,PROXY,no-resolve"
+})
+assert.deepStrictEqual(Model.routingRule("192.168.1.0/24", "DIRECT"), {
+  ok: true,
+  rule: "IP-CIDR,192.168.1.0/24,DIRECT,no-resolve"
+})
+assert.deepStrictEqual(Model.routingRule("fd00::/8", "DIRECT"), {
+  ok: true,
+  rule: "IP-CIDR6,fd00::/8,DIRECT,no-resolve"
+})
+assert.deepStrictEqual(Model.routingRule("::1", "REJECT"), {
+  ok: true,
+  rule: "IP-CIDR6,::1/128,REJECT,no-resolve"
+})
+assert.deepStrictEqual(Model.routingRule("*.example.com", "PROXY"), {
+  ok: true,
+  rule: "DOMAIN-SUFFIX,example.com,PROXY"
+})
+assert.deepStrictEqual(Model.routingRule("", "DIRECT"), { ok: false })
+assert.deepStrictEqual(Model.routingRule("not a domain", "DIRECT"), { ok: false })
+assert.deepStrictEqual(Model.routingRule("999.1.1.1", "DIRECT"), { ok: false })
+
+const rulesYaml = "rules:\n  - DOMAIN-SUFFIX,old.test,DIRECT\n  - MATCH,PROXY\n"
+assert.strictEqual(
+  Model.insertRoutingRule(rulesYaml, "DOMAIN-SUFFIX,example.com,PROXY"),
+  "rules:\n  - DOMAIN-SUFFIX,old.test,DIRECT\n  - DOMAIN-SUFFIX,example.com,PROXY\n  - MATCH,PROXY\n"
+)
+assert.strictEqual(
+  Model.insertRoutingRule("rules:\n", "DOMAIN,example.com,DIRECT"),
+  "rules:\n  - DOMAIN,example.com,DIRECT\n"
+)
+assert.strictEqual(
+  Model.insertRoutingRule("", "MATCH,DIRECT"),
+  "rules:\n  - MATCH,DIRECT\n"
+)
+assert.strictEqual(Model.routingNewlineIndent("rules:", 6), "  - ")
+assert.strictEqual(Model.routingNewlineIndent("  - DOMAIN,a.test,DIRECT", 24), "  - ")
+assert.strictEqual(Model.routingNewlineIndent("    proxies:", 12), "      - ")
+assert.strictEqual(Model.routingNewlineIndent("    type: select", 16), "    ")
+console.log("routing model tests passed")
+
+assert.strictEqual(
+  Model.formatRoutingRules("rules:\n- DOMAIN,a.test,DIRECT\n  - MATCH,PROXY\n"),
+  "rules:\n  - DOMAIN,a.test,DIRECT\n  - MATCH,PROXY\n"
+)
+assert.strictEqual(Model.formatRoutingRules("rules:\n  - MATCH,PROXY\n"), "rules:\n  - MATCH,PROXY\n")
+console.log("routing format tests passed")
