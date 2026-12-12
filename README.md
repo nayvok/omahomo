@@ -135,16 +135,20 @@ shape as the Clash/Mihomo routing field in panels such as 3x-ui. App-specific
 JSON, base64 links, deeplinks and Xray routing are not converted; if a provider
 does not publish mihomo YAML, there is nothing to import.
 
-Add a profile from one HTTPS URL or paste the YAML in the editor. URL profiles
-refresh from their source; pasted profiles and both built-ins are editable in
-place. The editor keeps the profile name in an editable field, with **Cancel**
-and **Save** in the header. For a common edit, **Add a rule** takes a domain, IP
-or subnet and inserts the native rule before `MATCH`; **Format rules** aligns
-the rules list; **Save** applies the same alignment automatically. Enter and Tab
-keep the two-space indentation while typing YAML.
-The URL must be public, use HTTPS and return at most 512 KiB. Other top-level
-keys are ignored and listed in the details page, so a full mihomo profile can
-be used as a routing source:
+Add a profile from one HTTPS URL or paste the YAML in the editor. GitHub file
+pages are accepted too: a `github.com/.../blob/...` address is rewritten to the
+raw URL before download. URL profiles refresh only when **Refresh from source**
+is pressed; their YAML is not fetched in the background. Rule sets declared by
+the profile are different: mihomo refreshes them itself on their declared
+interval, and **Refresh rule sets** forces an update now. Pasted profiles and
+both built-ins are editable in place; an imported profile can be renamed from
+its details page without changing its source or YAML. The editor keeps the
+profile name in an editable field, with **Cancel** and **Save** in the header.
+The URL must be public, use HTTPS and return at most 512 KiB.
+
+Top-level keys outside `rules`, `proxy-groups` and `rule-providers` are
+ignored and listed in the details page, so a full mihomo profile can be used as
+a routing source:
 
 ```yaml
 proxy-groups:
@@ -178,7 +182,9 @@ before the config is applied.
 `url`, `format`, `behavior`, `path` and `interval`; mihomo downloads it on use,
 refreshes it on that interval and caches it under
 `~/.config/omarchy-vpn/mihomo/ruleset/`. **Refresh rule sets** in the details
-page asks the running core to update them immediately. Omahomo does not bundle
+page asks the running core to update them immediately; the profile must be
+selected, because the core only loads rule providers for the active config.
+Omahomo does not bundle
 rule data, does not keep a second GeoIP/GeoSite downloader and has no
 hard-coded catalogue URLs.
 

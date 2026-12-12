@@ -80,6 +80,9 @@ Panel {
   property string routingDetailId: ""
   property string routingDetailPendingId: ""
   property bool routingDetailDeletePrompt: false
+  property bool routingRenameOpen: false
+  property string routingRenameDraft: ""
+  property string routingRenameError: ""
   property bool routingDetailRulesOpen: false
   property bool routingDetailProvidersOpen: false
   property bool routingDetailGroupsOpen: false
@@ -589,11 +592,18 @@ Panel {
         }
         if (root.routingDetailGroups().length > 0) keys.push("routing-detail-section:groups")
       }
-      if (root.routingDetailDeletePrompt) {
+      if (root.routingRenameOpen) {
+        keys.push("routing-detail-rename-field")
+        keys.push("routing-detail-rename-save")
+        keys.push("routing-detail-rename-cancel")
+      } else if (root.routingDetailDeletePrompt) {
         keys.push("routing-detail-remove")
         keys.push("routing-detail-keep")
       } else if (!root.routingDetailLoading()) {
         if (root.routingDetailEditable()) keys.push("routing-detail-edit")
+        if (!root.routingDetailBuiltin() && root.routingDetailCurrent() !== null) {
+          keys.push("routing-detail-rename")
+        }
         if (root.routingDetailBuiltin() && root.routingDetailCustomized()) {
           keys.push("routing-detail-reset")
         }
@@ -837,6 +847,14 @@ Panel {
       if (root.vpn) root.vpn.refreshRoutingProviders(root.routingDetailId)
     } else if (key === "routing-detail-edit") {
       root.openRoutingEditor(root.routingDetailId)
+    } else if (key === "routing-detail-rename") {
+      root.openRoutingRename()
+    } else if (key === "routing-detail-rename-field") {
+      root.focusPageField(key, content ? content.routingRenameField : null)
+    } else if (key === "routing-detail-rename-save") {
+      root.saveRoutingRename()
+    } else if (key === "routing-detail-rename-cancel") {
+      root.closeRoutingRename()
     } else if (key === "routing-detail-reset") {
       if (root.vpn) root.vpn.resetRouting(root.routingDetailId)
     } else if (key === "routing-detail-refresh") {
@@ -1006,6 +1024,9 @@ Panel {
     routingDetailId = String(id || "")
     routingDetailPendingId = routingDetailId
     routingDetailDeletePrompt = false
+    routingRenameOpen = false
+    routingRenameDraft = ""
+    routingRenameError = ""
     routingDetailRulesOpen = false
     routingDetailProvidersOpen = false
     routingDetailGroupsOpen = false
@@ -1018,6 +1039,9 @@ Panel {
     routingDetailId = ""
     routingDetailPendingId = ""
     routingDetailDeletePrompt = false
+    routingRenameOpen = false
+    routingRenameDraft = ""
+    routingRenameError = ""
     routingDetailRulesOpen = false
     routingDetailProvidersOpen = false
     routingDetailGroupsOpen = false
@@ -1183,6 +1207,8 @@ Panel {
     routingQuickError = ""
     routingQuickNotice = ""
     routingDetailRestore = false
+    routingRenameOpen = false
+    routingRenameError = ""
     if (profileId === "") {
       routingEditReturnPage = 5
       routingEditName = ""
@@ -1289,10 +1315,52 @@ Panel {
     if (!routingEditPending) routingEditError = root.t("vpn.actionFailed", "Action failed")
   }
 
+  function openRoutingRename() {
+    var current = root.routingDetailCurrent()
+    if (!current || root.routingDetailBuiltin() || root.routingDetailLoading()) return
+    root.routingRenameDraft = String(root.routingDetailName() || "")
+    root.routingRenameError = ""
+    root.routingDetailDeletePrompt = false
+    root.routingRenameOpen = true
+    Qt.callLater(function() {
+      var content = root.contentItem()
+      if (content && content.routingRenameField) {
+        root.focusPageField("routing-detail-rename-field", content.routingRenameField)
+      }
+    })
+  }
+
+  function closeRoutingRename() {
+    root.routingRenameOpen = false
+    root.routingRenameError = ""
+    root.focusContent()
+    root.pageCursorKey = "routing-detail-rename"
+    root.cursorActive = true
+  }
+
+  function saveRoutingRename() {
+    var name = root.routingRenameDraft.trim()
+    if (name === "") {
+      root.routingRenameError = root.t("vpn.routingCreateEmpty", "Enter a profile name")
+      return
+    }
+    if (!root.vpn || root.vpn.busy) return
+    root.routingRenameError = ""
+    if (!root.vpn.renameRouting(root.routingDetailId, name)) {
+      root.routingRenameError = root.t("vpn.actionFailed", "Action failed")
+      return
+    }
+    root.routingRenameOpen = false
+    root.focusContent()
+    root.pageCursorKey = "routing-detail-rename"
+    root.cursorActive = true
+  }
+
   function deleteRoutingDetail() {
     if (!vpn || root.routingDetailId === "") return
     var id = root.routingDetailId
     routingDetailDeletePrompt = false
+    routingRenameOpen = false
     page = 5
     routingDetailId = ""
     vpn.removeRouting(id)
@@ -1802,6 +1870,7 @@ Panel {
       property alias detailsIntervalField: detailsIntervalField
       property alias tunMtuField: tunMtuField
       property alias routingField: routingField
+      property alias routingRenameField: routingRenameField
       property alias routingEditNameField: routingEditNameField
       property alias routingEditYamlField: routingEditYamlField
       property alias routingQuickField: routingQuickField
@@ -1809,6 +1878,7 @@ Panel {
       blocked: addInput.activeFocus
         || detailsYamlField.activeFocus || detailsNameField.activeFocus || detailsIntervalField.activeFocus
         || tunMtuField.activeFocus || routingField.activeFocus || portField.activeFocus || searchField.activeFocus
+        || routingRenameField.activeFocus
         || routingEditNameField.activeFocus || routingEditYamlField.activeFocus
         || routingQuickField.activeFocus
 
@@ -3531,7 +3601,97 @@ Panel {
                   || !root.routingDetailBuiltin())
             }
 
+            Column {
+              visible: root.routingRenameOpen
+              width: parent.width
+              spacing: Style.space(6)
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.t("vpn.routingRenameHint", "The source and YAML stay unchanged.")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              TextField {
+                id: routingRenameField
+                width: parent.width
+                text: root.routingRenameDraft
+                placeholderText: root.t("vpn.routingNamePlaceholder", "Profile name")
+                foreground: root.foreground
+                accent: root.accent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                verticalPadding: Style.space(7)
+                hasCursor: root.cursorActive && root.pageCursorKey === "routing-detail-rename-field"
+                onTextChanged: {
+                  root.routingRenameDraft = text
+                  root.routingRenameError = ""
+                }
+                Keys.onEscapePressed: function(event) {
+                  root.closeRoutingRename()
+                  event.accepted = true
+                }
+                Keys.onReturnPressed: function(event) {
+                  root.saveRoutingRename()
+                  event.accepted = true
+                }
+              }
+
+              Text {
+                visible: root.routingRenameError !== ""
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.routingRenameError
+                color: root.urgent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(6)
+
+                Button {
+                  id: routingRenameSave
+                  Layout.fillWidth: true
+                  text: root.t("vpn.save", "Save")
+                  foreground: root.accent
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.bodySmall
+                  verticalPadding: Style.space(6)
+                  bordered: true
+                  enabled: !!root.vpn && !root.vpn.busy
+                  opacity: enabled ? 1 : 0.55
+                  hasCursor: root.cursorActive && root.pageCursorKey === "routing-detail-rename-save"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("routing-detail-rename-save") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingRenameSave)
+                  onClicked: root.saveRoutingRename()
+                }
+
+                Button {
+                  id: routingRenameCancel
+                  Layout.fillWidth: true
+                  text: root.t("vpn.cancel", "Cancel")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.bodySmall
+                  verticalPadding: Style.space(6)
+                  bordered: true
+                  hasCursor: root.cursorActive && root.pageCursorKey === "routing-detail-rename-cancel"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("routing-detail-rename-cancel") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingRenameCancel)
+                  onClicked: root.closeRoutingRename()
+                }
+              }
+            }
+
             RowLayout {
+              visible: !root.routingRenameOpen
               width: parent.width
               spacing: Style.space(6)
 
@@ -3568,6 +3728,23 @@ Panel {
                 onHovered: function(on) { if (on) root.setPageCursorKey("routing-detail-reset") }
                 onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailReset)
                 onClicked: if (root.vpn) root.vpn.resetRouting(root.routingDetailId)
+              }
+
+              Button {
+                id: routingDetailRename
+                visible: !root.routingDetailDeletePrompt && !root.routingDetailBuiltin()
+                  && root.routingDetailCurrent() !== null && !root.routingDetailLoading()
+                Layout.fillWidth: true
+                text: root.t("vpn.routingRename", "Rename")
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                verticalPadding: Style.space(6)
+                bordered: true
+                hasCursor: root.cursorActive && root.pageCursorKey === "routing-detail-rename"
+                onHovered: function(on) { if (on) root.setPageCursorKey("routing-detail-rename") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailRename)
+                onClicked: root.openRoutingRename()
               }
 
               Button {

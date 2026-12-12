@@ -151,6 +151,9 @@ def main(argv=None):
     routing_edit.add_argument("id")
     routing_edit.add_argument("--stdin", action="store_true", help="read the profile from stdin")
     routing_edit.add_argument("--name", default="")
+    routing_rename = routing_sub.add_parser("rename")
+    routing_rename.add_argument("id")
+    routing_rename.add_argument("name")
     routing_refresh = routing_sub.add_parser("refresh")
     routing_refresh.add_argument("id", nargs="?")
     routing_sub.add_parser("providers-refresh").add_argument("id")
@@ -313,6 +316,8 @@ def main(argv=None):
             elif args.routing_command == "edit":
                 value = read_stdin_text().strip()
                 result = commands.routing_edit(args.id, value, args.name or None)
+            elif args.routing_command == "rename":
+                result = commands.routing_rename(args.id, args.name)
             elif args.routing_command == "refresh":
                 result = commands.routing_refresh(args.id)
             elif args.routing_command == "providers-refresh":

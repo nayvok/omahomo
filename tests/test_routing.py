@@ -262,6 +262,60 @@ class RoutingStateTests(IsolatedCase):
         self.assertTrue(routing.reset_builtin(st, routing.BUILTIN_LAN))
         self.assertEqual(routing.builtin_name(st, routing.BUILTIN_LAN), "")
 
+    def test_github_page_url_is_normalized_to_raw(self):
+        self.assertEqual(
+            routing.normalize_source(
+                "https://github.com/hydraponique/roscomvpn-routing/blob/main/MIHOMO/default.yaml"
+            ),
+            "https://raw.githubusercontent.com/hydraponique/roscomvpn-routing/main/MIHOMO/default.yaml",
+        )
+        self.assertEqual(
+            routing.normalize_source(
+                "https://raw.githubusercontent.com/hydraponique/roscomvpn-routing/refs/heads/main/MIHOMO/default.yaml"
+            ),
+            "https://raw.githubusercontent.com/hydraponique/roscomvpn-routing/refs/heads/main/MIHOMO/default.yaml",
+        )
+
+    def test_github_import_uses_raw_url_and_repository_name(self):
+        st = state.load()
+        headers = {}
+        with mock.patch.object(
+            subscription,
+            "fetch",
+            return_value=(NATIVE, headers, "https://raw.githubusercontent.com/o/r/main/default.yaml"),
+        ) as fetch:
+            record, changed = routing.import_value(
+                st,
+                "https://github.com/o/r/blob/main/MIHOMO/default.yaml",
+            )
+        self.assertTrue(changed)
+        self.assertEqual(record["name"], "r/default")
+        self.assertEqual(record["url"], "https://raw.githubusercontent.com/o/r/main/MIHOMO/default.yaml")
+        fetch.assert_called_once()
+        self.assertEqual(
+            fetch.call_args.args[0],
+            "https://raw.githubusercontent.com/o/r/main/MIHOMO/default.yaml",
+        )
+
+    def test_url_profile_can_be_renamed_without_changing_source(self):
+        st = state.load()
+        with mock.patch.object(
+            subscription, "fetch", return_value=(NATIVE, {}, "https://example.test/r.yaml")
+        ):
+            record, _ = routing.import_value(st, "https://example.test/r.yaml", "Remote")
+        before = (record["url"], record["yaml"])
+        renamed, changed = routing.rename(st, record["id"], "  RoscomVPN   default  ")
+        self.assertTrue(changed)
+        self.assertEqual(renamed["name"], "RoscomVPN default")
+        self.assertEqual((renamed["url"], renamed["yaml"]), before)
+        same, changed = routing.rename(st, record["id"], "RoscomVPN default")
+        self.assertFalse(changed)
+        self.assertEqual(same["id"], record["id"])
+        with self.assertRaisesRegex(routing.RoutingError, "empty"):
+            routing.rename(st, record["id"], "  ")
+        with self.assertRaisesRegex(routing.RoutingError, "built-in"):
+            routing.rename(st, routing.BUILTIN_LAN, "Home")
+
     def test_url_import_and_refresh(self):
         st = state.load()
         headers = {"etag": "\"1\"", "last-modified": "date"}
@@ -320,6 +374,20 @@ class RoutingStateTests(IsolatedCase):
         self.assertEqual(saved["version"], 6)
         self.assertNotIn("routing_switch", saved["settings"])
         self.assertNotIn("routing_suggestion", saved["settings"])
+
+    def test_routing_rename_command_keeps_source(self):
+        data = modern_state()
+        self.write_state(data)
+        self.patch_environment(FakeEnvironment())
+        stored = commands.routing_import(NATIVE, "Native")
+        profile_id = stored["routing_added"]
+        result = commands.routing_rename(profile_id, "RoscomVPN default")
+        self.assertEqual(result["summary"]["routing_renamed"], profile_id)
+        shown = commands.routing_show(profile_id)
+        self.assertEqual(shown["profile"]["name"], "RoscomVPN default")
+        self.assertTrue(shown["yaml"].startswith("proxy-groups:"))
+        with self.assertRaisesRegex(commands.CommandFailure, "built-in"):
+            commands.routing_rename("builtin:lan", "Home")
 
     def test_routing_show_reports_native_metadata(self):
         data = modern_state()

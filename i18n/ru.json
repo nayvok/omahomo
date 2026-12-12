@@ -233,5 +233,7 @@
   "vpn.routingQuickBlock": "Блок",
   "vpn.routingQuickInvalid": "Введи домен, IP или подсеть",
   "vpn.routingFormat": "Выровнять",
-  "vpn.routingQuickAdded": "Правило добавлено"
+  "vpn.routingQuickAdded": "Правило добавлено",
+  "vpn.routingRename": "Переименовать",
+  "vpn.routingRenameHint": "Ссылка и YAML не изменятся."
 }

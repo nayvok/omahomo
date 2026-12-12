@@ -685,6 +685,13 @@ Item {
     return startAction(args, text + "\n", "routing")
   }
 
+  function renameRouting(id, name) {
+    var value = String(id || "")
+    var label = String(name || "").trim()
+    if (value === "" || label === "" || busy) return false
+    return startAction(["routing", "rename", value, label], "", "routing")
+  }
+
   function removeRouting(id) {
     var value = String(id || "")
     if (value === "" || busy) return false

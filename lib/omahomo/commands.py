@@ -1897,6 +1897,21 @@ def routing_edit(profile_id, value, name=None):
 
 
 @mutating
+def routing_rename(profile_id, name):
+    """Rename a stored routing profile without touching its source or YAML."""
+    st = _load()
+    try:
+        profile, changed = routing.rename(st, profile_id, name)
+    except routing.RoutingError as exc:
+        raise CommandFailure(str(exc)) from exc
+    if changed:
+        state.save(st)
+    result = _status(st)
+    result["summary"] = {"routing_renamed": profile["id"] if changed else ""}
+    return result
+
+
+@mutating
 def routing_remove(profile_id):
     st = _load()
     profile_id = str(profile_id or "").strip()

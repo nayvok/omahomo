@@ -57,6 +57,11 @@ All notable changes to Omahomo are documented here. The format is based on
   bordered controls instead of plain text.
 - TUN now excludes RFC1918 ranges only in **Bypass LAN**. **Global** routes
   them through the tunnel like any other destination.
+- Routing sources accept GitHub file pages and rewrite them to the raw URL, so
+  copying the browser address bar works. Imported profiles can be renamed from
+  their details page without touching the source or YAML.
+- Managed routing now keeps a `private-domains` rule set out of the fake-IP
+  range, matching the DNS behaviour the profile asks for.
 - Routing details for an unselected built-in policy now point to the routing
   list, matching the hint on imported profiles.
 - Every panel page now shares the main page's keyboard cursor: `j`/`k` and

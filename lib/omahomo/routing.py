@@ -886,10 +886,44 @@ def plan(st):
     return plan_for(st, selected(st))
 
 
+def normalize_source(url):
+    """Turn a GitHub file page into the raw URL that actually returns YAML.
+
+    Users often copy the address bar (``github.com/.../blob/...``) instead of
+    the raw link.  Fetching that page returns HTML, so accept it and rewrite it
+    before the HTTPS checks and the download.
+    """
+    text = str(url or "").strip()
+    try:
+        parsed = urllib.parse.urlsplit(text)
+    except ValueError:
+        return text
+    host = (parsed.hostname or "").lower()
+    parts = [part for part in parsed.path.split("/") if part]
+    if host in ("github.com", "www.github.com") and len(parts) >= 5:
+        if parts[2] in ("blob", "raw"):
+            owner, repo, ref = parts[0], parts[1], parts[3]
+            rest = parts[4:]
+            if rest:
+                quoted = "/".join(
+                    urllib.parse.quote(urllib.parse.unquote(part), safe="")
+                    for part in rest
+                )
+                return "https://raw.githubusercontent.com/%s/%s/%s/%s" % (
+                    urllib.parse.quote(urllib.parse.unquote(owner), safe=""),
+                    urllib.parse.quote(urllib.parse.unquote(repo), safe=""),
+                    urllib.parse.quote(urllib.parse.unquote(ref), safe=""),
+                    quoted,
+                )
+    return text
+
+
 def _name_from_url(url):
     try:
-        path = urllib.parse.urlsplit(url).path
+        parsed = urllib.parse.urlsplit(url)
+        path = parsed.path
     except ValueError:
+        parsed = None
         path = ""
     parts = [part for part in path.split("/") if part]
     if not parts:
@@ -897,8 +931,13 @@ def _name_from_url(url):
     stem = parts[-1]
     if "." in stem:
         stem = stem.rsplit(".", 1)[0]
-    parent = parts[-2] if len(parts) > 1 else ""
-    name = "%s/%s" % (parent, stem) if parent and parent.lower() not in ("main", "master") else stem
+    host = (parsed.hostname or "").lower() if parsed else ""
+    if host == "raw.githubusercontent.com" and len(parts) >= 2:
+        # owner/repository/refs/heads/branch/dir/file.yaml -> repository/file
+        name = "%s/%s" % (parts[1], stem)
+    else:
+        parent = parts[-2] if len(parts) > 1 else ""
+        name = "%s/%s" % (parent, stem) if parent and parent.lower() not in ("main", "master") else stem
     return name[:80] or "Mihomo routing"
 
 
@@ -982,7 +1021,7 @@ def import_value(st, value, name=""):
     if not text:
         raise RoutingError("routing profile is empty")
     if text.startswith(("http://", "https://")) and "\n" not in text:
-        url = _https_url(text)
+        url = _https_url(normalize_source(text))
         body, headers, _final = _fetch_yaml(url)
         if body is None:
             raise RoutingError("routing source returned no content")
@@ -1028,6 +1067,23 @@ def _update_builtin(st, profile_id, value, name=None):
         "error": "",
         "editable": True,
     }, changed
+
+
+def rename(st, profile_id, name):
+    """Change only the display name; the source and YAML stay untouched."""
+    profile_id = str(profile_id or "")
+    if profile_id in BUILTIN_IDS:
+        raise RoutingError("built-in routing is renamed while editing it")
+    profile = find(st, profile_id)
+    if profile is None:
+        raise RoutingError("unknown routing profile")
+    clean = " ".join(str(name or "").split())[:120]
+    if not clean:
+        raise RoutingError("routing profile name is empty")
+    if profile.get("name") == clean:
+        return profile, False
+    profile["name"] = clean
+    return profile, True
 
 
 def update(st, profile_id, value, name=None):

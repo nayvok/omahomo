@@ -788,7 +788,18 @@ def build_from_proxies(
 
     chunks.append(_tun_block(settings, bool(plan.get("lan_bypass"))))
 
-    chunks.append(_dns_block(plan.get("dns") or {}, lan_bypass=bool(plan.get("lan_bypass"))))
+    private_filter = any(
+        str(provider.get("name") or "") == "private-domains"
+        for provider in (plan.get("provider_meta") or [])
+        if isinstance(provider, dict)
+    )
+    chunks.append(
+        _dns_block(
+            plan.get("dns") or {},
+            lan_bypass=bool(plan.get("lan_bypass")),
+            private_filter=private_filter,
+        )
+    )
 
     chunks.append(SNIFFER_BLOCK)
 

@@ -231,5 +231,7 @@
   "vpn.routingQuickBlock": "Block",
   "vpn.routingQuickInvalid": "Enter a domain, IP or subnet",
   "vpn.routingFormat": "Format rules",
-  "vpn.routingQuickAdded": "Rule added"
+  "vpn.routingQuickAdded": "Rule added",
+  "vpn.routingRename": "Rename",
+  "vpn.routingRenameHint": "The source and YAML stay unchanged."
 }

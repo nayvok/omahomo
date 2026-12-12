@@ -142,6 +142,25 @@ proxies:
         text = config.build(source, "s", "/tmp/sock")
         self.assertIn('name: "Wide"', text)
 
+    def test_private_domains_provider_keeps_private_names_out_of_fake_ip(self):
+        plan = {
+            "lan_bypass": False,
+            "dns": {},
+            "groups": [],
+            "providers": "rule-providers:\n  private-domains:\n    type: http\n",
+            "provider_meta": [{"name": "private-domains"}],
+            "rules": ["RULE-SET,private-domains,DIRECT", "MATCH,PROXY"],
+        }
+        text = config.build(
+            SAMPLE,
+            "secret-token",
+            "/tmp/ctrl.sock",
+            routing_plan=plan,
+        )
+        self.assertIn("    - rule-set:private-domains\n", text)
+        plain = config.build(SAMPLE, "secret-token", "/tmp/ctrl.sock")
+        self.assertNotIn("rule-set:private-domains", plain)
+
     def test_build_from_proxies_renders_manual_node(self):
         parsed = nodes.parse_link(REALITY_LINK)
         block = nodes.proxies_block([{"proxy": parsed["proxy"]}])
