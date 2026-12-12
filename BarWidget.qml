@@ -5543,7 +5543,7 @@ Panel {
     Timer { id: flash; interval: 900; repeat: false }
     Connections {
       target: bar.flick
-      function onContentYChanged() { if (bar.visible) bar.flash.restart() }
+      function onContentYChanged() { if (bar.visible) flash.restart() }
     }
   }
 

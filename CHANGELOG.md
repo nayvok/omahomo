@@ -65,6 +65,8 @@ All notable changes to Omahomo are documented here. The format is based on
   add, and a stale routing row no longer raises a VPN error banner.
 - Refreshing a routing profile keeps the current details drawn until the new
   document arrives, instead of collapsing the page into its loading state.
+- Scrolling a page no longer makes the scrollbar fade timer throw a QML
+  `TypeError`; the fade works again.
 - The profile row in Settings uses a gear for its details page. Routing rows
   keep only that settings action; rename stays in the profile details.
 - Managed routing now keeps a `private-domains` rule set out of the fake-IP
