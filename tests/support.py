@@ -101,7 +101,7 @@ def modern_state(capture=None, layers=None, enabled=False, profiles_list=None, a
     if extra_settings:
         settings.update(extra_settings)
     return {
-        "version": 5,
+        "version": 6,
         "settings": settings,
         "runtime": {
             "enabled": bool(enabled),
@@ -113,6 +113,8 @@ def modern_state(capture=None, layers=None, enabled=False, profiles_list=None, a
         },
         "profiles": list(profiles_list or []),
         "active_profile": active,
+        "routing_profiles": [],
+        "routing_builtin": {},
         "sysproxy": None,
         "meta": {"last_error": "", "last_error_at": 0, "exit_ip": "", "exit_ip_at": 0},
     }

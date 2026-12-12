@@ -111,12 +111,8 @@
   "vpn.routingSaved": "Routing profile saved",
   "vpn.routingSelected": "Selected",
   "vpn.routingPickHint": "Select this profile in the routing list.",
-  "vpn.routingEdit": "Edit profile",
-  "vpn.routingEditProfile": "Edit profile",
-  "vpn.routingNewProfile": "New profile",
-  "vpn.routingNewName": "New profile",
-  "vpn.routingMain": "Main",
-  "vpn.routingEditorHint": "Paste native mihomo routing: rules, proxy-groups, rule-providers. Other keys are ignored.",
+  "vpn.routingEdit": "Edit",
+  "vpn.routingEditorHint": "Native mihomo routing: rules, proxy-groups, rule-providers. Other keys are ignored.",
   "vpn.routingMoreItems": "and %1 more",
   "vpn.cancel": "Cancel",
   "vpn.save": "Save",
@@ -210,7 +206,7 @@
   "vpn.ipv6": "IPv6",
   "vpn.ipv6Hint": "Let mihomo use IPv6. Turn it off if your provider or network has no IPv6 support.",
   "vpn.routingLan": "Bypass LAN",
-  "vpn.routingLanHint": "Local addresses stay direct.",
+  "vpn.routingLanHint": "Local names and addresses stay direct.",
   "vpn.routingYamlEmpty": "Paste a mihomo routing YAML",
   "vpn.routingYamlInvalid": "Check the mihomo routing YAML",
   "vpn.routingDeleteConfirm": "Delete profile",
@@ -224,5 +220,6 @@
   "vpn.routingRuleSetsCached": "cached: %1",
   "vpn.routingRuleSetsCount": "Rule sets: %1",
   "vpn.coreUnavailable": "Connect first: the core is not running",
-  "vpn.routingProviderEveryDays": "every %1 d"
+  "vpn.routingProviderEveryDays": "every %1 d",
+  "vpn.routingReset": "Reset"
 }

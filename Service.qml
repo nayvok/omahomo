@@ -697,6 +697,12 @@ Item {
     return startAction(["routing", "refresh", value], "", "routing")
   }
 
+  function resetRouting(id) {
+    var value = String(id || "")
+    if (value === "" || busy) return false
+    return startAction(["routing", "reset", value], "", "routing")
+  }
+
   function refreshRoutingProviders(id) {
     var value = String(id || "")
     if (value === "" || busy) return false

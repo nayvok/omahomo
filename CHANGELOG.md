@@ -36,6 +36,16 @@ All notable changes to Omahomo are documented here. The format is based on
   the profile, refreshed by the core and can be updated manually from the
   details page. The built-in MRS catalogue code and its hard-coded sources are
   removed.
+- Both built-in policies can now be renamed, edited as native mihomo YAML and
+  reset to defaults. Their details page uses the same rules/providers/groups
+  view and action row as imported profiles; the empty bottom area is gone.
+- **Bypass LAN** defaults now cover local names (`.local`, `.lan`, `.home.arpa`,
+  `.internal`, `.home`, `.localdomain`, `localhost` and single-label hosts),
+  RFC1918, CGNAT/Tailscale (including MagicDNS `.ts.net`), loopback,
+  link-local, multicast/broadcast and IPv6 local ranges. Managed Bypass LAN
+  asks the system resolver for local names instead of returning fake IPs.
+- The routing editor keeps the name in an editable field and puts **Cancel**
+  and **Save** in the header instead of a title and a full-width Save button.
 - TUN now excludes RFC1918 ranges only in **Bypass LAN**. **Global** routes
   them through the tunnel like any other destination.
 - Routing details for an unselected built-in policy now point to the routing

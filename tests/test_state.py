@@ -66,6 +66,35 @@ class StateRobustnessTests(IsolatedCase):
         self.assertEqual(data["routing_profiles"], [])
         self.assertFalse(routing.needs_normalize(data))
 
+    def test_builtin_routing_overrides_are_validated(self):
+        data = modern_state()
+        data["routing_builtin"] = {
+            "builtin:lan": {
+                "name": "Home LAN",
+                "yaml": "rules:\n  - MATCH,DIRECT\n",
+                "updated_at": 1,
+            }
+        }
+        self.assertFalse(routing.needs_normalize(data))
+        data["routing_builtin"]["builtin:lan"]["yaml"] = "not a routing document"
+        self.assertTrue(routing.needs_normalize(data))
+        self.assertTrue(routing.normalize_state(data))
+        self.assertEqual(data["routing_builtin"], {})
+
+    def test_builtin_override_survives_schema_migration(self):
+        data = modern_state()
+        data["version"] = 5
+        data["routing_builtin"] = {
+            "builtin:global": {
+                "name": "Work",
+                "yaml": "rules:\n  - MATCH,PROXY\n",
+                "updated_at": 2,
+            }
+        }
+        self.assertTrue(routing.normalize_state(data))
+        self.assertEqual(data["version"], 6)
+        self.assertEqual(data["routing_builtin"]["builtin:global"]["name"], "Work")
+
     def test_legacy_routing_settings_are_removed(self):
         data = modern_state()
         data["settings"]["routing_switch"] = "ask"

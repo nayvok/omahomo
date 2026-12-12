@@ -1787,18 +1787,21 @@ def routing_show(profile_id):
     st = _load()
     profile_id = str(profile_id or "").strip()
     builtin = profile_id in routing.BUILTIN_IDS
+    customized = builtin and routing.builtin_customized(st, profile_id)
     if builtin:
-        plan = routing.builtin_plan(profile_id)
+        plan = routing.plan_for(st, profile_id)
+        entry = routing.builtin_override(st, profile_id)
         profile = {
             "id": profile_id,
-            "name": plan.get("name") or "Routing",
+            "name": routing.builtin_name(st, profile_id) or plan.get("name") or "Routing",
             "source": "builtin",
             "url": "",
-            "updated_at": 0,
+            "updated_at": int((entry or {}).get("updated_at") or 0),
             "error": "",
-            "editable": False,
+            "editable": True,
+            "customized": customized,
         }
-        raw_yaml = ""
+        raw_yaml = str((entry or {}).get("yaml") or routing.builtin_yaml(profile_id))
     else:
         record = routing.find(st, profile_id)
         if not record:
@@ -1828,6 +1831,7 @@ def routing_show(profile_id):
         "ok": True,
         "profile": profile,
         "builtin": builtin,
+        "customized": customized,
         "editable": bool(profile.get("editable")),
         "yaml": raw_yaml,
         "rules": rules,
@@ -1868,7 +1872,7 @@ def routing_import(value, name=""):
 
 @mutating
 def routing_edit(profile_id, value, name=None):
-    """Update a locally owned routing profile in place."""
+    """Update a built-in or locally owned routing profile in place."""
     profile_id = str(profile_id or "").strip()
     if profile_id == "":
         raise CommandFailure("unknown routing profile")
@@ -1911,6 +1915,26 @@ def routing_remove(profile_id):
 
 
 @mutating
+def routing_reset(profile_id):
+    """Remove a local edit from a built-in routing policy."""
+    st = _load()
+    profile_id = str(profile_id or "").strip()
+    if profile_id not in routing.BUILTIN_IDS:
+        raise CommandFailure("unknown routing profile")
+    before_state = copy.deepcopy(st)
+    before_config = _snapshot_config()
+    changed = routing.reset_builtin(st, profile_id)
+    _meta(st)["routing_error"] = ""
+    if changed and routing.selected(st) == profile_id:
+        _routing_apply(st, before_state, before_config)
+    else:
+        state.save(st)
+    result = _status(st)
+    result["summary"] = {"routing_reset": profile_id if changed else ""}
+    return result
+
+
+@mutating
 def routing_refresh(profile_id=None):
     st = _load()
     before_state = copy.deepcopy(st)
@@ -1933,13 +1957,10 @@ def routing_providers_refresh(profile_id):
     """Refresh every native rule provider of a routing profile via mihomo."""
     st = _load()
     profile_id = str(profile_id or "").strip()
-    record = routing.find(st, profile_id)
-    if not record:
+    if profile_id not in routing.BUILTIN_IDS and not routing.find(st, profile_id):
         raise CommandFailure("unknown routing profile")
     try:
-        plan = routing.parse_yaml(
-            record.get("yaml") or "", record.get("name") or "Mihomo routing"
-        )
+        plan = routing.plan_for(st, profile_id)
     except routing.RoutingError as exc:
         raise CommandFailure(str(exc)) from exc
     providers = plan.get("provider_meta") or []

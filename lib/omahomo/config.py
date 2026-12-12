@@ -23,6 +23,7 @@ ALWAYS_EXCLUDE = [
     "127.0.0.0/8",
     "169.254.0.0/16",
     "224.0.0.0/3",
+    "::1/128",
     "fc00::/7",
     "fe80::/10",
     "ff00::/8",
@@ -623,7 +624,7 @@ def _has_rule_provider(source, key):
     return bool(re.search(r"^  %s:\s*$" % re.escape(key), block, re.MULTILINE))
 
 
-def _dns_block(overrides, proxy_group="PROXY", private_filter=False):
+def _dns_block(overrides, proxy_group="PROXY", private_filter=False, lan_bypass=False):
     overrides = overrides if isinstance(overrides, dict) else {}
 
     def values(key, fallback):
@@ -642,6 +643,38 @@ def _dns_block(overrides, proxy_group="PROXY", private_filter=False):
     remote_ns = values(
         "nameserver", ["https://8.8.8.8/dns-query#%s" % (proxy_group or "PROXY")]
     )
+    local_filter = [
+        '    - "+.lan"\n',
+        '    - "+.local"\n',
+        '    - "+.home.arpa"\n',
+        '    - "localhost"\n',
+    ]
+    local_policy = []
+    if lan_bypass:
+        # A hostname without a dot is a local name on a home network.  Resolve
+        # it through the system resolver and never hand it a fake IP.
+        local_filter = [
+            '    - "*"\n',
+            '    - "+.lan"\n',
+            '    - "+.local"\n',
+            '    - "+.home.arpa"\n',
+            '    - "+.internal"\n',
+            '    - "+.home"\n',
+            '    - "+.localdomain"\n',
+            '    - "+.ts.net"\n',
+            '    - "localhost"\n',
+        ]
+        local_policy = [
+            "*",
+            "+.lan",
+            "+.local",
+            "+.home.arpa",
+            "+.internal",
+            "+.home",
+            "+.localdomain",
+            "+.ts.net",
+            "localhost",
+        ]
     lines = [
         "dns:\n",
         "  enable: true\n",
@@ -651,12 +684,15 @@ def _dns_block(overrides, proxy_group="PROXY", private_filter=False):
         "  use-hosts: true\n",
         "  fake-ip-filter:\n",
         ("    - rule-set:private-domains\n" if private_filter else ""),
-        "    - \"*.lan\"\n",
-        "    - \"*.local\"\n",
-        "    - \"*.msftconnecttest.com\"\n",
-        "    - \"*.msftncsi.com\"\n",
-        "  default-nameserver:\n",
     ]
+    lines.extend(local_filter)
+    lines.extend(
+        [
+            '    - "*.msftconnecttest.com"\n',
+            '    - "*.msftncsi.com"\n',
+            "  default-nameserver:\n",
+        ]
+    )
     lines.extend("    - %s\n" % item for item in default_ns)
     lines.append("  proxy-server-nameserver:\n")
     lines.extend(["    - 77.88.8.8\n", "    - 1.1.1.1\n"])
@@ -664,6 +700,10 @@ def _dns_block(overrides, proxy_group="PROXY", private_filter=False):
     lines.extend("    - %s\n" % item for item in direct_ns)
     lines.append("  nameserver:\n")
     lines.extend("    - %s\n" % item for item in remote_ns)
+    if lan_bypass:
+        lines.append("  nameserver-policy:\n")
+        for domain in local_policy:
+            lines.append("    %s: system\n" % json.dumps(domain))
     hosts = overrides.get("hosts")
     if isinstance(hosts, dict) and hosts:
         lines.append("  hosts:\n")
@@ -748,7 +788,7 @@ def build_from_proxies(
 
     chunks.append(_tun_block(settings, bool(plan.get("lan_bypass"))))
 
-    chunks.append(_dns_block(plan.get("dns") or {}))
+    chunks.append(_dns_block(plan.get("dns") or {}, lan_bypass=bool(plan.get("lan_bypass"))))
 
     chunks.append(SNIFFER_BLOCK)
 

@@ -24,6 +24,10 @@ BUILTIN_GLOBAL = "builtin:global"
 BUILTIN_LAN = "builtin:lan"
 BUILTIN_DEFAULT = BUILTIN_GLOBAL
 BUILTIN_IDS = (BUILTIN_GLOBAL, BUILTIN_LAN)
+BUILTIN_NAMES = {
+    BUILTIN_GLOBAL: "Global",
+    BUILTIN_LAN: "Bypass LAN",
+}
 
 BUILTIN_TARGETS = {
     "PROXY",
@@ -664,6 +668,19 @@ def _finish_plan(name, rules, groups, providers, ignored, group_names=None):
 # ---------------------------------------------------------------------------
 
 BYPASS_LAN_RULES = [
+    # Local names, including mDNS and single-label hosts such as ``nas``.
+    "DOMAIN,localhost,DIRECT",
+    "DOMAIN-SUFFIX,localhost,DIRECT",
+    "DOMAIN-SUFFIX,local,DIRECT",
+    "DOMAIN-SUFFIX,lan,DIRECT",
+    "DOMAIN-SUFFIX,home.arpa,DIRECT",
+    "DOMAIN-SUFFIX,internal,DIRECT",
+    "DOMAIN-SUFFIX,home,DIRECT",
+    "DOMAIN-SUFFIX,localdomain,DIRECT",
+    # Tailscale MagicDNS names resolve to the CGNAT range above.
+    "DOMAIN-SUFFIX,ts.net,DIRECT",
+    "DOMAIN-REGEX,^[^.]+$,DIRECT",
+    # Private, carrier-grade NAT, loopback, link-local and multicast.
     "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
     "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
     "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
@@ -672,19 +689,48 @@ BYPASS_LAN_RULES = [
     "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
     "IP-CIDR,224.0.0.0/4,DIRECT,no-resolve",
     "IP-CIDR,255.255.255.255/32,DIRECT,no-resolve",
+    "IP-CIDR6,::/128,DIRECT,no-resolve",
     "IP-CIDR6,::1/128,DIRECT,no-resolve",
     "IP-CIDR6,fc00::/7,DIRECT,no-resolve",
     "IP-CIDR6,fe80::/10,DIRECT,no-resolve",
-    "DOMAIN-SUFFIX,local,DIRECT",
-    "DOMAIN-SUFFIX,lan,DIRECT",
-    "DOMAIN-SUFFIX,home.arpa,DIRECT",
+    "IP-CIDR6,ff00::/8,DIRECT,no-resolve",
     "MATCH,PROXY",
 ]
 
 
-def builtin_plan(profile_id=BUILTIN_DEFAULT):
+def _builtin_entries(st):
+    value = st.get("routing_builtin")
+    if not isinstance(value, dict):
+        value = {}
+        st["routing_builtin"] = value
+    return value
+
+
+def builtin_override(st, profile_id):
+    if profile_id not in BUILTIN_IDS:
+        return None
+    entry = _builtin_entries(st).get(profile_id)
+    if not isinstance(entry, dict):
+        return None
+    yaml = entry.get("yaml")
+    if not isinstance(yaml, str) or not yaml.strip():
+        return None
+    return entry
+
+
+def builtin_name(st, profile_id):
+    entry = builtin_override(st, profile_id)
+    return str(entry.get("name") or "") if entry else ""
+
+
+def builtin_customized(st, profile_id):
+    return builtin_override(st, profile_id) is not None
+
+
+def builtin_plan(profile_id=BUILTIN_DEFAULT, st=None):
+    """Return the effective built-in plan, including a saved override."""
     if profile_id == BUILTIN_LAN:
-        return {
+        base = {
             "id": BUILTIN_LAN,
             "name": "Bypass LAN",
             "rules": list(BYPASS_LAN_RULES),
@@ -695,17 +741,43 @@ def builtin_plan(profile_id=BUILTIN_DEFAULT):
             "ignored": [],
             "lan_bypass": True,
         }
-    return {
-        "id": BUILTIN_GLOBAL,
-        "name": "Global",
-        "rules": ["MATCH,PROXY"],
-        "groups": [],
-        "group_meta": [],
-        "providers": "",
-        "provider_meta": [],
-        "ignored": [],
-        "lan_bypass": False,
-    }
+    else:
+        base = {
+            "id": BUILTIN_GLOBAL,
+            "name": "Global",
+            "rules": ["MATCH,PROXY"],
+            "groups": [],
+            "group_meta": [],
+            "providers": "",
+            "provider_meta": [],
+            "ignored": [],
+            "lan_bypass": False,
+        }
+    if st is None:
+        return base
+    entry = builtin_override(st, profile_id)
+    if entry is None:
+        return base
+    try:
+        parsed = parse_yaml(entry.get("yaml") or "", entry.get("name") or base["name"])
+    except RoutingError:
+        return base
+    parsed["id"] = profile_id
+    parsed["name"] = entry.get("name") or base["name"]
+    parsed["lan_bypass"] = base["lan_bypass"]
+    return parsed
+
+
+def builtin_yaml(profile_id=BUILTIN_DEFAULT):
+    """A valid starting document for editing a built-in policy."""
+    plan = builtin_plan(profile_id)
+    if profile_id == BUILTIN_LAN:
+        comment = "# Local names and addresses stay direct."
+    else:
+        comment = "# All traffic uses the selected server."
+    rows = [comment, "rules:"]
+    rows.extend("  - %s" % rule for rule in plan["rules"])
+    return "\n".join(rows) + "\n"
 
 
 def builtin_ids():
@@ -784,23 +856,34 @@ def status(st):
     if selected_id not in BUILTIN_IDS:
         active = next((item for item in profiles if item["id"] == selected_id), None)
     meta = st.get("meta") if isinstance(st.get("meta"), dict) else {}
+    builtin_names = {}
+    builtin_custom = {}
+    for profile_id in BUILTIN_IDS:
+        builtin_names[profile_id] = builtin_name(st, profile_id)
+        builtin_custom[profile_id] = builtin_customized(st, profile_id)
     return {
         "selected": selected_id,
         "builtins": builtin_ids(),
+        "builtin_names": builtin_names,
+        "builtin_customized": builtin_custom,
         "profiles": profiles,
         "active": active,
         "error": str(meta.get("routing_error") or ""),
     }
 
 
-def plan(st):
-    selected_id = selected(st)
-    if selected_id in BUILTIN_IDS:
-        return builtin_plan(selected_id)
-    profile = find(st, selected_id)
+def plan_for(st, profile_id):
+    profile_id = str(profile_id or "")
+    if profile_id in BUILTIN_IDS:
+        return builtin_plan(profile_id, st)
+    profile = find(st, profile_id)
     if not profile:
         return builtin_plan()
     return parse_yaml(profile.get("yaml") or "", profile.get("name") or "Mihomo routing")
+
+
+def plan(st):
+    return plan_for(st, selected(st))
 
 
 def _name_from_url(url):
@@ -919,7 +1002,38 @@ def import_value(st, value, name=""):
     return _store_profile(st, parsed, name or "Mihomo routing", "manual", "")
 
 
+def _update_builtin(st, profile_id, value, name=None):
+    current_name = (str(name or "").strip()
+                    or builtin_name(st, profile_id)
+                    or BUILTIN_NAMES[profile_id])
+    parsed = parse_yaml(value, current_name)
+    yaml = _text(value)
+    parsed["yaml"] = yaml
+    entries = _builtin_entries(st)
+    before = entries.get(profile_id) if isinstance(entries.get(profile_id), dict) else {}
+    changed = before.get("yaml") != yaml or before.get("name") != parsed["name"]
+    now = int(time.time())
+    entry = {
+        "name": parsed["name"],
+        "yaml": yaml,
+        "updated_at": now if changed or not before else int(before.get("updated_at") or 0),
+    }
+    entries[profile_id] = entry
+    return {
+        "id": profile_id,
+        "name": parsed["name"],
+        "source": "builtin",
+        "url": "",
+        "updated_at": entry["updated_at"],
+        "error": "",
+        "editable": True,
+    }, changed
+
+
 def update(st, profile_id, value, name=None):
+    profile_id = str(profile_id or "")
+    if profile_id in BUILTIN_IDS:
+        return _update_builtin(st, profile_id, value, name)
     profile = find(st, profile_id)
     if profile is None:
         raise RoutingError("unknown routing profile")
@@ -935,6 +1049,13 @@ def update(st, profile_id, value, name=None):
     if changed:
         profile["updated_at"] = int(time.time())
     return profile, changed
+
+
+def reset_builtin(st, profile_id):
+    if profile_id not in BUILTIN_IDS:
+        raise RoutingError("unknown routing profile")
+    entries = _builtin_entries(st)
+    return entries.pop(profile_id, None) is not None
 
 
 def refresh(st, profile_id):
@@ -982,6 +1103,8 @@ def remove(st, profile_id):
 
 def describe(profile_id, st=None):
     if profile_id in BUILTIN_IDS:
+        if st is not None and builtin_name(st, profile_id):
+            return builtin_name(st, profile_id)
         return builtin_plan(profile_id)["name"]
     if st is not None:
         profile = find(st, profile_id)
@@ -1035,6 +1158,42 @@ def ruleset_summary(plan_value):
 # ---------------------------------------------------------------------------
 
 
+def _clean_builtin_entries(st):
+    raw = st.get("routing_builtin")
+    changed = not isinstance(raw, dict)
+    if not isinstance(raw, dict):
+        raw = {}
+    clean = {}
+    for profile_id in BUILTIN_IDS:
+        item = raw.get(profile_id)
+        if item is None:
+            continue
+        if not isinstance(item, dict):
+            changed = True
+            continue
+        name = str(item.get("name") or "").strip()[:120]
+        yaml = item.get("yaml")
+        if not isinstance(yaml, str) or not yaml.strip():
+            changed = True
+            continue
+        try:
+            parsed = parse_yaml(yaml, name or BUILTIN_NAMES[profile_id])
+        except RoutingError:
+            changed = True
+            continue
+        clean_item = {
+            "name": name or parsed["name"],
+            "yaml": yaml,
+            "updated_at": _int(item.get("updated_at"), 0, 0, 4102444800),
+        }
+        clean[profile_id] = clean_item
+        if clean_item != item:
+            changed = True
+    if set(clean) != set(raw):
+        changed = True
+    return clean, changed
+
+
 def needs_normalize(st):
     if not isinstance(st, dict):
         return False
@@ -1042,7 +1201,7 @@ def needs_normalize(st):
         version = int(st.get("version") or 1)
     except (TypeError, ValueError):
         version = 1
-    if version < 5:
+    if version < 6:
         return True
     settings = st.get("settings") if isinstance(st.get("settings"), dict) else {}
     if "routing_switch" in settings or "routing_suggestion" in settings:
@@ -1057,7 +1216,10 @@ def needs_normalize(st):
         return True
     if value and value not in BUILTIN_IDS and not find(st, value):
         return True
-    return not value
+    if not value:
+        return True
+    _clean, changed = _clean_builtin_entries(st)
+    return changed
 
 
 def normalize_state(st):
@@ -1066,8 +1228,8 @@ def normalize_state(st):
         version = int(st.get("version") or 1)
     except (TypeError, ValueError):
         version = 1
-    if version < 5:
-        st["version"] = 5
+    if version < 6:
+        st["version"] = 6
         changed = True
     settings = st.get("settings")
     if not isinstance(settings, dict):
@@ -1117,6 +1279,10 @@ def normalize_state(st):
         )
     if len(clean) != len(profiles):
         st["routing_profiles"] = clean
+        changed = True
+    builtins, builtins_changed = _clean_builtin_entries(st)
+    if builtins_changed:
+        st["routing_builtin"] = builtins
         changed = True
     value = str(settings.get("routing") or "")
     if value == "builtin:direct":

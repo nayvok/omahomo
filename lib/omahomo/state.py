@@ -14,11 +14,12 @@ CAPTURE_KEYS = ("socks", "system", "tun")
 DEFAULT_LAYERS = {"socks": True, "system": False, "tun": False}
 
 DEFAULT_STATE = {
-    "version": 5,
+    "version": 6,
     "subscription": None,
     "profiles": [],
     "active_profile": "",
     "routing_profiles": [],
+    "routing_builtin": {},
     "settings": {
         "port": 7890,
         "capture": dict(DEFAULT_LAYERS),
@@ -215,6 +216,7 @@ def normalize_state(st):
         if len(clean_routes) >= 200:
             break
     st["routing_profiles"] = clean_routes
+    st["routing_builtin"] = _dict(st.get("routing_builtin"))
 
     meta = _dict(st.get("meta"))
     meta["last_error"] = _text(meta.get("last_error"), "", 600)

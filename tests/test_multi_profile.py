@@ -263,6 +263,30 @@ class MultiVlessTests(IsolatedCase):
         self.assertIn("DOMAIN-SUFFIX,b.example,DIRECT", self.read_config())
         self.assertNotIn("Reality", self.read_config())
 
+    def test_builtin_lan_can_be_edited_while_selected(self):
+        headers = headers_for("Sub")
+        self.patch_fetch((SUB_A, headers, "sub"))
+        commands.profile_add_subscription("https://example.test/sub")
+        commands.routing_set("builtin:lan")
+        self.assertIn('    - "*"\n', self.read_config())
+        custom = (
+            "rules:\n"
+            "  - DOMAIN-SUFFIX,example.test,DIRECT\n"
+            "  - MATCH,PROXY\n"
+        )
+        commands.routing_edit("builtin:lan", custom, "Home LAN")
+        self.assertEqual(commands.status()["routing"]["selected"], "builtin:lan")
+        self.assertEqual(
+            commands.status()["routing"]["builtin_names"]["builtin:lan"], "Home LAN"
+        )
+        text = self.read_config()
+        self.assertIn("DOMAIN-SUFFIX,example.test,DIRECT", text)
+        self.assertIn("nameserver-policy:", text)
+        commands.routing_reset("builtin:lan")
+        text = self.read_config()
+        self.assertIn("DOMAIN-SUFFIX,lan,DIRECT", text)
+        self.assertNotIn("DOMAIN-SUFFIX,example.test,DIRECT", text)
+
     def test_last_manual_node_falls_back_to_subscription(self):
         headers = headers_for("Sub")
         self.patch_fetch((SUB_A, headers, "sub"))

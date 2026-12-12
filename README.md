@@ -114,12 +114,20 @@ security-sensitive keys.
 ## Routing
 
 A routing profile is a standalone policy, not a provider setting. Two built-in
-policies are always present:
+policies are always present and can be renamed, edited and reset to their
+defaults:
 
 - **Global** — everything goes through the selected server. LAN traffic is not
   excluded.
-- **Bypass LAN** — private, link-local, loopback and local-domain traffic stays
-  direct; everything else goes through the server.
+- **Bypass LAN** — local names and private destinations stay direct. The
+  built-in rules cover RFC1918, CGNAT (including Tailscale), loopback,
+  link-local, multicast/broadcast and IPv6 ULA/link-local, plus `.local`,
+  `.lan`, `.home.arpa`, `.internal`, `.home`, `.localdomain`, Tailscale
+  MagicDNS (`.ts.net`), `localhost` and single-label hostnames.
+
+In managed mode Bypass LAN also asks the system resolver for local names and
+keeps them out of the fake-IP range; TUN excludes the same LAN ranges. A native
+full profile owns its own DNS and is not changed this way.
 
 Imported policies live alongside them. Omahomo accepts **native mihomo routing
 YAML** only: `rules`, `proxy-groups` and `rule-providers`. This is the same
@@ -128,10 +136,11 @@ JSON, base64 links, deeplinks and Xray routing are not converted; if a provider
 does not publish mihomo YAML, there is nothing to import.
 
 Add a profile from one HTTPS URL or paste the YAML in the editor. URL profiles
-refresh from their source; pasted profiles are editable in place. The URL must
-be public, use HTTPS and return at most 512 KiB. Other top-level keys are
-ignored and listed in the details page, so a full mihomo profile can be used as
-a routing source:
+refresh from their source; pasted profiles and both built-ins are editable in
+place. The editor keeps the profile name in an editable field, with **Cancel**
+and **Save** in the header. The URL must be public, use HTTPS and return at most
+512 KiB. Other top-level keys are ignored and listed in the details page, so a
+full mihomo profile can be used as a routing source:
 
 ```yaml
 proxy-groups:
@@ -254,7 +263,7 @@ Local state:
 
 | Path | Contents |
 | --- | --- |
-| `~/.config/omarchy-vpn/state.json` | Profiles, settings, runtime state; schema 5, upgrades keep `.vN.bak` |
+| `~/.config/omarchy-vpn/state.json` | Profiles, settings, runtime state; schema 6, upgrades keep `.vN.bak` |
 | `~/.cache/omarchy-vpn/profiles/<profile>.yaml` | One YAML source per profile |
 | `~/.config/omarchy-vpn/mihomo/config.yaml` | Generated config, validated with `mihomo -t` |
 | `~/.config/omarchy-vpn/mihomo/ctrl.sock` | Controller socket; never on TCP |

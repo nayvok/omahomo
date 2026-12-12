@@ -583,6 +583,8 @@ Panel {
         if (root.routingDetailGroups().length > 0) keys.push("routing-detail-section:groups")
       }
       if (root.routingDetailEditable() && !root.routingDetailLoading()) keys.push("routing-detail-edit")
+      if (root.routingDetailBuiltin() && root.routingDetailCustomized()
+        && !root.routingDetailLoading()) keys.push("routing-detail-reset")
       if (root.routingDetailUrl() !== "" && !root.routingDetailLoading()) keys.push("routing-detail-refresh")
       if (!root.routingDetailBuiltin() && !root.routingDetailLoading() && root.routingDetailError() === "") {
         keys.push("routing-detail-delete")
@@ -818,6 +820,8 @@ Panel {
       if (root.vpn) root.vpn.refreshRoutingProviders(root.routingDetailId)
     } else if (key === "routing-detail-edit") {
       root.openRoutingEditor(root.routingDetailId)
+    } else if (key === "routing-detail-reset") {
+      if (root.vpn) root.vpn.resetRouting(root.routingDetailId)
     } else if (key === "routing-detail-refresh") {
       if (root.vpn) root.vpn.refreshRouting(root.routingDetailId)
     } else if (key === "routing-detail-delete") {
@@ -943,17 +947,27 @@ Panel {
     return null
   }
 
+  function routingBuiltinCustomName(id) {
+    var state = vpn ? vpn.routingState : null
+    var names = state && state.builtin_names && typeof state.builtin_names === "object"
+      ? state.builtin_names : null
+    if (!names) return ""
+    return String(names[String(id || "")] || "")
+  }
+
   function routingSummary() {
     if (!vpn) return ""
     if (vpn.routingSource === "provider") return root.t("vpn.routingFromYaml", "Rules from YAML")
-    if (vpn.routingId === "builtin:lan") return root.t("vpn.routingLan", "Bypass LAN")
+    if (vpn.routingId === "builtin:lan") {
+      return root.routingBuiltinCustomName("builtin:lan") || root.t("vpn.routingLan", "Bypass LAN")
+    }
     if (vpn.routingId !== "builtin:global") {
       var items = Array.isArray(vpn.routingProfiles) ? vpn.routingProfiles : []
       for (var i = 0; i < items.length; i++) {
         if (String(items[i].id || "") === String(vpn.routingId)) return String(items[i].name || "")
       }
     }
-    return root.t("vpn.routingGlobal", "Global")
+    return root.routingBuiltinCustomName("builtin:global") || root.t("vpn.routingGlobal", "Global")
   }
 
   function openRoutingDetails(id) {
@@ -987,8 +1001,17 @@ Panel {
 
   function routingDetailName() {
     var id = String(root.routingDetailId || "")
-    if (id === "builtin:global") return root.t("vpn.routingGlobal", "Global")
-    if (id === "builtin:lan") return root.t("vpn.routingLan", "Bypass LAN")
+    if (id === "builtin:global" || id === "builtin:lan") {
+      var custom = root.routingBuiltinCustomName(id)
+      if (custom !== "") return custom
+      var builtinDetail = root.routingDetailCurrent()
+      if (builtinDetail && builtinDetail.customized === true && builtinDetail.profile) {
+        return String(builtinDetail.profile.name || "")
+      }
+      return id === "builtin:lan"
+        ? root.t("vpn.routingLan", "Bypass LAN")
+        : root.t("vpn.routingGlobal", "Global")
+    }
     var listed = root.routingProfileById(id)
     if (listed) return String(listed.name || "")
     var current = root.routingDetailCurrent()
@@ -1041,6 +1064,10 @@ Panel {
 
   function routingDetailEditable() {
     return !!(root.routingDetailCurrent() && root.routingDetail.editable === true)
+  }
+
+  function routingDetailCustomized() {
+    return !!(root.routingDetailCurrent() && root.routingDetail.customized === true)
   }
 
   function routingDetailRules() {
@@ -1120,14 +1147,16 @@ Panel {
     routingEditId = profileId
     if (profileId === "") {
       routingEditReturnPage = 5
-      routingEditName = root.t("vpn.routingNewName", "Mihomo routing")
+      routingEditName = ""
       routingEditYaml = "rules:\n  - MATCH,PROXY\n"
       routingEditSource = ""
     } else {
       var current = root.routingDetailCurrent()
       if (!current || !current.editable) return
       routingEditReturnPage = 6
-      routingEditName = String(current.profile.name || "")
+      routingEditName = root.routingDetailBuiltin()
+        ? root.routingDetailName()
+        : String(current.profile.name || "")
       routingEditYaml = String(current.yaml || "")
       routingEditSource = String(current.profile.url || "")
     }
@@ -1178,12 +1207,14 @@ Panel {
     var options = []
     options.push({
       id: "builtin:global",
-      title: root.t("vpn.routingGlobal", "Global"),
+      title: root.routingBuiltinCustomName("builtin:global")
+        || root.t("vpn.routingGlobal", "Global"),
       subtitle: root.t("vpn.routingGlobalHint", "All traffic through the VPN.")
     })
     options.push({
       id: "builtin:lan",
-      title: root.t("vpn.routingLan", "Bypass LAN"),
+      title: root.routingBuiltinCustomName("builtin:lan")
+        || root.t("vpn.routingLan", "Bypass LAN"),
       subtitle: root.t("vpn.routingLanHint", "Local addresses stay direct.")
     })
     var items = vpn && Array.isArray(vpn.routingProfiles) ? vpn.routingProfiles : []
@@ -3080,19 +3111,6 @@ Panel {
             }
 
             Text {
-              visible: root.routingDetailBuiltin() && !root.routingDetailLoading()
-              width: parent.width
-              textFormat: Text.PlainText
-              text: root.routingDetailId === "builtin:lan"
-                ? root.t("vpn.routingLanHint", "Local addresses stay direct; everything else goes through VPN.")
-                : root.t("vpn.routingGlobalHint", "All traffic goes through the VPN.")
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.bodySmall
-              wrapMode: Text.Wrap
-            }
-
-            Text {
               visible: !root.routingDetailLoading()
                 && root.routingDetailCurrent() !== null
                 && !root.routingOptionSelected(root.routingDetailId)
@@ -3382,7 +3400,12 @@ Panel {
               }
             }
 
-            PanelSeparator { foreground: root.foreground }
+            PanelSeparator {
+              foreground: root.foreground
+              visible: !root.routingDetailLoading()
+                && (root.routingDetailEditable() || root.routingDetailUrl() !== ""
+                  || !root.routingDetailBuiltin())
+            }
 
             RowLayout {
               width: parent.width
@@ -3402,6 +3425,24 @@ Panel {
                 onHovered: function(on) { if (on) root.setPageCursorKey("routing-detail-edit") }
                 onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailEdit)
                 onClicked: root.openRoutingEditor(root.routingDetailId)
+              }
+
+              Button {
+                id: routingDetailReset
+                visible: root.routingDetailBuiltin() && root.routingDetailCustomized()
+                  && !root.routingDetailLoading()
+                Layout.fillWidth: true
+                text: root.t("vpn.routingReset", "Reset")
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                verticalPadding: Style.space(6)
+                bordered: true
+                enabled: !!root.vpn && !root.vpn.busy
+                hasCursor: root.cursorActive && root.pageCursorKey === "routing-detail-reset"
+                onHovered: function(on) { if (on) root.setPageCursorKey("routing-detail-reset") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailReset)
+                onClicked: if (root.vpn) root.vpn.resetRouting(root.routingDetailId)
               }
 
               Button {
@@ -3513,7 +3554,7 @@ Panel {
 
             Item {
               width: parent.width
-              implicitHeight: Math.max(routingEditorCancel.implicitHeight, routingEditorTitle.implicitHeight)
+              implicitHeight: Math.max(routingEditorCancel.implicitHeight, routingEditorSave.implicitHeight)
 
               Button {
                 id: routingEditorCancel
@@ -3530,39 +3571,23 @@ Panel {
                 onClicked: root.closeRoutingEditor()
               }
 
-              Text {
-                id: routingEditorTitle
+              Button {
+                id: routingEditorSave
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                width: Math.max(0, parent.width - routingEditorCancel.implicitWidth - Style.space(12))
-                textFormat: Text.PlainText
-                text: (root.routingEditId === ""
-                  ? root.t("vpn.routingNewProfile", "New profile")
-                  : root.t("vpn.routingEditProfile", "Edit profile")).toUpperCase()
-                color: root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.title
-                font.bold: true
-                elide: Text.ElideRight
-                horizontalAlignment: Text.AlignRight
+                text: root.t("vpn.save", "Save")
+                foreground: root.accent
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                verticalPadding: Style.space(6)
+                bordered: true
+                enabled: !!root.vpn && !root.vpn.busy
+                opacity: enabled ? 1 : 0.55
+                hasCursor: root.cursorActive && root.pageCursorKey === "editor-save"
+                onHovered: function(on) { if (on) root.setPageCursorKey("editor-save") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingEditorSave)
+                onClicked: root.saveRoutingEditor()
               }
-            }
-
-            Button {
-              id: routingEditorSave
-              width: parent.width
-              text: root.t("vpn.save", "Save")
-              foreground: root.accent
-              fontFamily: root.fontFamily
-              fontSize: Style.font.bodySmall
-              verticalPadding: Style.space(7)
-              bordered: true
-              enabled: !!root.vpn && !root.vpn.busy
-              opacity: enabled ? 1 : 0.55
-              hasCursor: root.cursorActive && root.pageCursorKey === "editor-save"
-              onHovered: function(on) { if (on) root.setPageCursorKey("editor-save") }
-              onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingEditorSave)
-              onClicked: root.saveRoutingEditor()
             }
 
             Text {
@@ -3577,12 +3602,6 @@ Panel {
             }
 
             PanelSeparator { foreground: root.foreground }
-
-            PanelSectionHeader {
-              text: root.t("vpn.routingMain", "Main").toUpperCase()
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-            }
 
             TextField {
               id: routingEditNameField

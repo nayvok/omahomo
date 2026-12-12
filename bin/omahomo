@@ -140,6 +140,8 @@ def main(argv=None):
     routing_set.add_argument("id")
     routing_remove = routing_sub.add_parser("remove")
     routing_remove.add_argument("id")
+    routing_reset = routing_sub.add_parser("reset")
+    routing_reset.add_argument("id")
     routing_use = routing_sub.add_parser("use")
     routing_use.add_argument("value")
     routing_import = routing_sub.add_parser("import")
@@ -301,6 +303,8 @@ def main(argv=None):
                 result = commands.routing_set(args.id)
             elif args.routing_command == "remove":
                 result = commands.routing_remove(args.id)
+            elif args.routing_command == "reset":
+                result = commands.routing_reset(args.id)
             elif args.routing_command == "use":
                 result = commands.routing_use(args.value)
             elif args.routing_command == "import":

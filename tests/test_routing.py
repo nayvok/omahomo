@@ -47,9 +47,19 @@ class RoutingParseTests(unittest.TestCase):
         self.assertEqual(routing.builtin_plan("builtin:global")["rules"], ["MATCH,PROXY"])
         lan = routing.builtin_plan("builtin:lan")
         self.assertTrue(lan["lan_bypass"])
-        self.assertIn("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve", lan["rules"])
+        for rule in (
+            "DOMAIN-SUFFIX,lan,DIRECT",
+            "DOMAIN-SUFFIX,home.arpa,DIRECT",
+            "DOMAIN-REGEX,^[^.]+$,DIRECT",
+            "DOMAIN-SUFFIX,ts.net,DIRECT",
+            "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
+            "IP-CIDR6,ff00::/8,DIRECT,no-resolve",
+        ):
+            self.assertIn(rule, lan["rules"])
         self.assertEqual(lan["rules"][-1], "MATCH,PROXY")
         self.assertEqual(lan["providers"], "")
+        parsed = routing.parse_yaml(routing.builtin_yaml("builtin:lan"))
+        self.assertEqual(parsed["rules"], lan["rules"])
 
     def test_parse_plain_rules_and_yaml_list(self):
         self.assertEqual(
@@ -243,6 +253,14 @@ class RoutingStateTests(IsolatedCase):
         self.assertTrue(changed)
         self.assertEqual(updated["name"], "Renamed")
         self.assertEqual(routing.parse_yaml(updated["yaml"])["rules"], ["MATCH,DIRECT"])
+        builtin, _ = routing.update(
+            st, routing.BUILTIN_LAN, "rules:\n  - MATCH,DIRECT\n", "Home"
+        )
+        self.assertEqual(builtin["id"], routing.BUILTIN_LAN)
+        self.assertFalse(routing.needs_normalize(st))
+        self.assertEqual(routing.builtin_name(st, routing.BUILTIN_LAN), "Home")
+        self.assertTrue(routing.reset_builtin(st, routing.BUILTIN_LAN))
+        self.assertEqual(routing.builtin_name(st, routing.BUILTIN_LAN), "")
 
     def test_url_import_and_refresh(self):
         st = state.load()
@@ -299,7 +317,7 @@ class RoutingStateTests(IsolatedCase):
         self.assertEqual(result["routing"]["selected"], "builtin:lan")
         self.assertEqual(result["routing"]["profiles"], [])
         saved = self.read_state()
-        self.assertEqual(saved["version"], 5)
+        self.assertEqual(saved["version"], 6)
         self.assertNotIn("routing_switch", saved["settings"])
         self.assertNotIn("routing_suggestion", saved["settings"])
 
@@ -326,15 +344,48 @@ class RoutingStateTests(IsolatedCase):
         result = commands.routing_providers_refresh(profile_id)
         self.assertEqual(result["summary"]["providers_updated"], ["ads", "games"])
         self.assertEqual(env.api.update_rule_provider.call_count, 2)
+        commands.routing_edit("builtin:lan", NATIVE, "Native LAN")
+        result = commands.routing_providers_refresh("builtin:lan")
+        self.assertEqual(result["summary"]["providers_updated"], ["ads", "games"])
+        self.assertEqual(env.api.update_rule_provider.call_count, 4)
 
     def test_builtin_show_and_remove(self):
         self.write_state(modern_state())
         self.patch_environment(FakeEnvironment())
         shown = commands.routing_show("builtin:lan")
         self.assertTrue(shown["builtin"])
+        self.assertTrue(shown["editable"])
+        self.assertFalse(shown["customized"])
+        self.assertIn("DOMAIN-REGEX,^[^.]+$,DIRECT", shown["rules"])
+        self.assertTrue(shown["yaml"].startswith("# Local names and addresses stay direct."))
         self.assertEqual(shown["rules"][-1], "MATCH,PROXY")
         with self.assertRaisesRegex(commands.CommandFailure, "built-in"):
             commands.routing_remove("builtin:lan")
+
+    def test_builtin_can_be_renamed_edited_and_reset(self):
+        self.write_state(modern_state())
+        self.patch_environment(FakeEnvironment())
+        custom = (
+            "rules:\n"
+            "  - DOMAIN-SUFFIX,example.test,DIRECT\n"
+            "  - IP-CIDR,192.168.50.0/24,DIRECT,no-resolve\n"
+            "  - MATCH,PROXY\n"
+        )
+        edited = commands.routing_edit("builtin:lan", custom, "My LAN")
+        self.assertEqual(edited["summary"]["routing_updated"], "builtin:lan")
+        shown = commands.routing_show("builtin:lan")
+        self.assertTrue(shown["editable"])
+        self.assertTrue(shown["customized"])
+        self.assertEqual(shown["profile"]["name"], "My LAN")
+        self.assertEqual(shown["rules"][0], "DOMAIN-SUFFIX,example.test,DIRECT")
+        status = commands.status()["routing"]
+        self.assertEqual(status["builtin_names"]["builtin:lan"], "My LAN")
+        self.assertTrue(status["builtin_customized"]["builtin:lan"])
+        self.assertTrue(routing.plan_for(state.load(), "builtin:lan")["lan_bypass"])
+        commands.routing_reset("builtin:lan")
+        restored = commands.routing_show("builtin:lan")
+        self.assertFalse(restored["customized"])
+        self.assertIn("DOMAIN-SUFFIX,lan,DIRECT", restored["rules"])
 
 
 class RoutingConfigTests(unittest.TestCase):
@@ -362,7 +413,20 @@ class RoutingConfigTests(unittest.TestCase):
             SOURCE, "s", "/tmp/sock", routing_plan=routing.builtin_plan()
         )
         self.assertNotIn("rule-set:private-domains", text)
-        self.assertIn("*.lan", text)
+        self.assertIn("+.lan", text)
+
+    def test_lan_bypass_dns_resolves_local_names_directly(self):
+        text = config.build_from_proxies(
+            SOURCE, "s", "/tmp/sock", routing_plan=routing.builtin_plan("builtin:lan")
+        )
+        self.assertIn('    - "*"\n', text)
+        self.assertIn('    - "+.home.arpa"\n', text)
+        self.assertIn("  nameserver-policy:\n", text)
+        self.assertIn('    "*": system\n', text)
+        self.assertIn('    "+.lan": system\n', text)
+        self.assertNotIn("nameserver-policy", config.build_from_proxies(
+            SOURCE, "s", "/tmp/sock", routing_plan=routing.builtin_plan()
+        ))
 
     def test_unsafe_provider_path_is_rewritten(self):
         plan = routing.parse_yaml(NATIVE)

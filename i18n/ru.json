@@ -113,12 +113,8 @@
   "vpn.routingSaved": "Профиль маршрутизации сохранён",
   "vpn.routingSelected": "Выбран",
   "vpn.routingPickHint": "Выбери этот профиль в списке маршрутизации.",
-  "vpn.routingEdit": "Изменить профиль",
-  "vpn.routingEditProfile": "Изменить профиль",
-  "vpn.routingNewProfile": "Новый профиль",
-  "vpn.routingNewName": "Новый профиль",
-  "vpn.routingMain": "Основные",
-  "vpn.routingEditorHint": "Вставь нативную маршрутизацию mihomo: rules, proxy-groups, rule-providers. Остальные ключи игнорируются.",
+  "vpn.routingEdit": "Изменить",
+  "vpn.routingEditorHint": "Нативная маршрутизация mihomo: rules, proxy-groups, rule-providers. Остальные ключи игнорируются.",
   "vpn.routingMoreItems": "и ещё %1",
   "vpn.cancel": "Отмена",
   "vpn.save": "Сохранить",
@@ -212,7 +208,7 @@
   "vpn.ipv6": "IPv6",
   "vpn.ipv6Hint": "Разрешить mihomo использовать IPv6. Выключи, если провайдер или сеть не поддерживают IPv6.",
   "vpn.routingLan": "Обход LAN",
-  "vpn.routingLanHint": "Локальные адреса идут напрямую.",
+  "vpn.routingLanHint": "Локальные имена и адреса идут напрямую.",
   "vpn.routingYamlEmpty": "Вставь YAML маршрутизации mihomo",
   "vpn.routingYamlInvalid": "Проверь YAML маршрутизации mihomo",
   "vpn.routingDeleteConfirm": "Удалить профиль",
@@ -226,5 +222,6 @@
   "vpn.routingRuleSetsCached": "в кэше: %1",
   "vpn.routingRuleSetsCount": "Наборов: %1",
   "vpn.coreUnavailable": "Сначала подключись: ядро не запущено",
-  "vpn.routingProviderEveryDays": "каждые %1 дн."
+  "vpn.routingProviderEveryDays": "каждые %1 дн.",
+  "vpn.routingReset": "Сбросить"
 }

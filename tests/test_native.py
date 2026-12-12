@@ -122,7 +122,7 @@ rule-providers:
             "/tmp/sock",
         )
         self.assertNotIn("rule-set:private-domains", text)
-        self.assertIn("*.lan", text)
+        self.assertIn("+.lan", text)
 
     def test_native_rule_provider_paths_are_kept_inside_the_runtime_dir(self):
         source = """\
