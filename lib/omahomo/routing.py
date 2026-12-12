@@ -1025,12 +1025,23 @@ def import_value(st, value, name=""):
         body, headers, _final = _fetch_yaml(url)
         if body is None:
             raise RoutingError("routing source returned no content")
-        parsed = parse_yaml(body, name or _name_from_url(url))
+        existing = next(
+            (item for item in _profiles(st) if item.get("url") == url),
+            None,
+        )
+        # Re-importing the same source must not overwrite a name the user has
+        # already chosen; only an explicit --name does that.
+        profile_name = (
+            str(name or "").strip()
+            or str((existing or {}).get("name") or "").strip()
+            or _name_from_url(url)
+        )
+        parsed = parse_yaml(body, profile_name)
         parsed["yaml"] = _text(body)
         return _store_profile(
             st,
             parsed,
-            name or _name_from_url(url),
+            profile_name,
             "url",
             url,
             str(headers.get("etag") or ""),

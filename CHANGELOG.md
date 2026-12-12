@@ -59,7 +59,9 @@ All notable changes to Omahomo are documented here. The format is based on
   them through the tunnel like any other destination.
 - Routing sources accept GitHub file pages and rewrite them to the raw URL, so
   copying the browser address bar works. Imported profiles can be renamed from
-  their details page without touching the source or YAML.
+  their details page or with the pencil in the routing list; re-importing the
+  same source keeps the chosen name. The link field clears after a successful
+  add, and a stale routing row no longer raises a VPN error banner.
 - Managed routing now keeps a `private-domains` rule set out of the fake-IP
   range, matching the DNS behaviour the profile asks for.
 - Routing details for an unselected built-in policy now point to the routing

@@ -315,6 +315,11 @@ class RoutingStateTests(IsolatedCase):
             routing.rename(st, record["id"], "  ")
         with self.assertRaisesRegex(routing.RoutingError, "built-in"):
             routing.rename(st, routing.BUILTIN_LAN, "Home")
+        with mock.patch.object(
+            subscription, "fetch", return_value=(NATIVE, {}, "https://example.test/r.yaml")
+        ):
+            again, _ = routing.import_value(st, "https://example.test/r.yaml")
+        self.assertEqual(again["name"], "RoscomVPN default")
 
     def test_url_import_and_refresh(self):
         st = state.load()

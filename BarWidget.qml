@@ -29,6 +29,14 @@ Panel {
       root.routingDetailPendingId = ""
       root.page = 6
       root.focusContent()
+      if (root.routingRenameAfterOpen) {
+        root.routingRenameAfterOpen = false
+        Qt.callLater(root.openRoutingRename)
+      }
+    }
+    function onRoutingStateChanged() {
+      if (root.page !== 6 || root.routingDetailId === "") return
+      if (!vpnService.hasRoutingId(root.routingDetailId)) root.closeRoutingDetails()
     }
   }
 
@@ -81,6 +89,7 @@ Panel {
   property string routingDetailPendingId: ""
   property bool routingDetailDeletePrompt: false
   property bool routingRenameOpen: false
+  property bool routingRenameAfterOpen: false
   property string routingRenameDraft: ""
   property string routingRenameError: ""
   property bool routingDetailRulesOpen: false
@@ -1019,10 +1028,16 @@ Panel {
     return root.routingBuiltinCustomName("builtin:global") || root.t("vpn.routingGlobal", "Global")
   }
 
-  function openRoutingDetails(id) {
+  function openRoutingDetails(id, renameAfter) {
     if (!vpn || String(id || "") === "") return
-    routingDetailId = String(id || "")
+    var wanted = String(id || "")
+    if (!vpn.hasRoutingId(wanted)) {
+      vpn.refresh()
+      return
+    }
+    routingDetailId = wanted
     routingDetailPendingId = routingDetailId
+    routingRenameAfterOpen = renameAfter === true
     routingDetailDeletePrompt = false
     routingRenameOpen = false
     routingRenameDraft = ""
@@ -1040,12 +1055,14 @@ Panel {
     routingDetailPendingId = ""
     routingDetailDeletePrompt = false
     routingRenameOpen = false
+    routingRenameAfterOpen = false
     routingRenameDraft = ""
     routingRenameError = ""
     routingDetailRulesOpen = false
     routingDetailProvidersOpen = false
     routingDetailGroupsOpen = false
     routingDetailRestore = false
+    if (vpn) vpn.clearRoutingDetail()
     root.focusContent()
   }
 
@@ -1363,6 +1380,7 @@ Panel {
     routingRenameOpen = false
     page = 5
     routingDetailId = ""
+    if (vpn) vpn.clearRoutingDetail()
     vpn.removeRouting(id)
   }
 
@@ -1398,9 +1416,14 @@ Panel {
   }
 
   function applyRouting(id) {
-    if (!vpn || vpn.busy || String(id) === "") return
-    if (root.routingOptionSelected(id)) return
-    vpn.setRoutingMode(String(id))
+    var wanted = String(id || "")
+    if (!vpn || vpn.busy || wanted === "") return
+    if (!vpn.hasRoutingId(wanted)) {
+      vpn.refresh()
+      return
+    }
+    if (root.routingOptionSelected(wanted)) return
+    vpn.setRoutingMode(wanted)
   }
 
   function deleteDetailsProfile() {
@@ -1433,6 +1456,12 @@ Panel {
       "tun_iface": root.t("vpn.checkTunIface", "TUN interface")
     }
     return labels[String(id)] || String(id || "")
+  }
+
+  function clearRoutingDraft() {
+    root.routingDraft = ""
+    var content = root.contentItem()
+    if (content && content.routingField) content.routingField.text = ""
   }
 
   function addRoutingDraft() {
@@ -1550,10 +1579,14 @@ Panel {
       detailsProfileId = ""
       root.resetDetailsSource()
       detailsDeletePrompt = false
-      routingDraft = ""
+      root.clearRoutingDraft()
       routingPending = false
       routingDetailId = ""
       routingDetailPendingId = ""
+      routingRenameAfterOpen = false
+      routingRenameOpen = false
+      routingRenameDraft = ""
+      routingRenameError = ""
       routingDetailDeletePrompt = false
       routingDetailRulesOpen = false
       routingDetailProvidersOpen = false
@@ -1579,6 +1612,11 @@ Panel {
     } else {
       serverListOpen = false
       search = ""
+      routingRenameAfterOpen = false
+      routingRenameOpen = false
+      routingRenameDraft = ""
+      routingRenameError = ""
+      if (vpn) vpn.clearRoutingDetail()
     }
   }
 
@@ -1592,7 +1630,7 @@ Panel {
     }
     if (page !== 5 && page !== 6) routingDetailPendingId = ""
     if (page === 1) {
-      routingDraft = ""
+      root.clearRoutingDraft()
       portDraft = vpn ? String(vpn.port) : ""
       tunMtuDraft = vpn ? String(vpn.settingsState.tun_mtu || 1500) : "1500"
       portError = ""
@@ -1713,8 +1751,9 @@ Panel {
       }
       if (root.routingPending && root.vpn && !root.vpn.busy) {
         root.routingPending = false
-        if (root.vpn.lastError === "") {
-          root.routingDraft = ""
+        var routingSummary = root.vpn.lastSummary
+        if ((routingSummary && routingSummary.routing_added) || root.vpn.lastError === "") {
+          root.clearRoutingDraft()
           root.showRoutingNotice(root.t("vpn.routingAdded", "Routing profile added"))
         }
       }
@@ -3059,6 +3098,17 @@ Panel {
                         font.pixelSize: Style.font.caption
                         elide: Text.ElideRight
                       }
+                    }
+
+                    PanelActionButton {
+                      visible: String(routingOption.modelData.id || "").indexOf("builtin:") !== 0
+                      iconText: "󰏫"
+                      tooltipText: root.t("vpn.routingRename", "Rename")
+                      foreground: root.foreground
+                      fontFamily: root.fontFamily
+                      enabled: !!root.vpn
+                      Layout.alignment: Qt.AlignVCenter
+                      onClicked: root.openRoutingDetails(routingOption.modelData.id, true)
                     }
 
                     PanelActionButton {

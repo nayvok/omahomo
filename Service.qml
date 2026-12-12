@@ -514,9 +514,15 @@ Item {
           root.lastSummary = payload.summary
         }
         if (payload.ok === false) {
-          // Another bar instance winning the shared helper lock is transient;
-          // do not paint the widget red for it.
-          if (payload.code !== "busy" && root.actionName !== "refresh-due") {
+          var actionError = String(payload.error || "")
+          // A row can outlive a profile for one status poll.  Treat that as a
+          // stale UI, not a VPN failure: refresh the list instead of painting
+          // an error banner that survives the next screen change.
+          if (actionError.indexOf("unknown routing profile") !== -1) {
+            Qt.callLater(function() { root.refresh() })
+          } else if (payload.code !== "busy" && root.actionName !== "refresh-due") {
+            // Another bar instance winning the shared helper lock is transient;
+            // do not paint the widget red for it.
             root.lastError = String(payload.error || root.t("vpn.actionFailed", "Action failed")).slice(0, 400)
           }
         } else if (root.actionName === "doctor") {
@@ -659,9 +665,30 @@ Item {
     else if (!connected) latencyProbeKey = ""
   }
 
+  function hasRoutingId(id) {
+    var value = String(id || "")
+    if (value === "builtin:global" || value === "builtin:lan") return true
+    if (value === "" || value.indexOf("builtin:") === 0) return false
+    for (var i = 0; i < routingProfiles.length; i++) {
+      if (String(routingProfiles[i].id || "") === value) return true
+    }
+    return false
+  }
+
+  function clearRoutingDetail() {
+    routingDetailFor = ""
+    routingDetailRequest = ""
+    routingDetailPending = ""
+    routingDetail = null
+  }
+
   function setRoutingMode(value) {
     var mode = String(value || "")
     if (mode === "" || busy) return false
+    if (!hasRoutingId(mode)) {
+      root.refresh()
+      return false
+    }
     return startAction(["routing", "use", mode], "", "routing")
   }
 
@@ -688,37 +715,40 @@ Item {
   function renameRouting(id, name) {
     var value = String(id || "")
     var label = String(name || "").trim()
-    if (value === "" || label === "" || busy) return false
+    if (value === "" || label === "" || busy || !hasRoutingId(value)) return false
     return startAction(["routing", "rename", value, label], "", "routing")
   }
 
   function removeRouting(id) {
     var value = String(id || "")
-    if (value === "" || busy) return false
+    if (value === "" || busy || !hasRoutingId(value)) return false
     return startAction(["routing", "remove", value], "", "routing")
   }
 
   function refreshRouting(id) {
     var value = String(id || "")
-    if (value === "" || busy) return false
+    if (value === "" || busy || !hasRoutingId(value)) return false
     return startAction(["routing", "refresh", value], "", "routing")
   }
 
   function resetRouting(id) {
     var value = String(id || "")
-    if (value === "" || busy) return false
+    if (value === "" || busy || !hasRoutingId(value)) return false
     return startAction(["routing", "reset", value], "", "routing")
   }
 
   function refreshRoutingProviders(id) {
     var value = String(id || "")
-    if (value === "" || busy) return false
+    if (value === "" || busy || !hasRoutingId(value)) return false
     return startAction(["routing", "providers-refresh", value], "", "routing")
   }
 
   function loadRoutingDetail(id) {
     var value = String(id || "")
-    if (value === "") return false
+    if (value === "" || !hasRoutingId(value)) {
+      clearRoutingDetail()
+      return false
+    }
     routingDetailFor = value
     routingDetail = null
     if (routingDetailProcess.running) {
