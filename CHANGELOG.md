@@ -60,10 +60,13 @@ All notable changes to Omahomo are documented here. The format is based on
 - Routing sources accept GitHub file pages and rewrite them to the raw URL, so
   copying the browser address bar works. The blob page and the `refs/heads`
   raw URL count as one source, so they cannot create duplicate profiles.
-  Imported profiles can be renamed from their details page or with the pencil
-  in the routing list; re-importing the same source keeps the chosen name. The
-  link field clears after a successful add, and a stale routing row no longer
-  raises a VPN error banner.
+  Imported profiles can be renamed from their details page; re-importing the
+  same source keeps the chosen name. The link field clears after a successful
+  add, and a stale routing row no longer raises a VPN error banner.
+- Refreshing a routing profile keeps the current details drawn until the new
+  document arrives, instead of collapsing the page into its loading state.
+- The profile row in Settings uses a gear for its details page. Routing rows
+  keep only that settings action; rename stays in the profile details.
 - Managed routing now keeps a `private-domains` rule set out of the fake-IP
   range, matching the DNS behaviour the profile asks for.
 - Routing details for an unselected built-in policy now point to the routing

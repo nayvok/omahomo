@@ -749,8 +749,11 @@ Item {
       clearRoutingDetail()
       return false
     }
+    var previous = routingDetailFor
     routingDetailFor = value
-    routingDetail = null
+    // Refreshing the same profile must not collapse the details page into its
+    // loading state: keep the current document until the new one arrives.
+    if (previous !== value) routingDetail = null
     if (routingDetailProcess.running) {
       routingDetailPending = value
       return true

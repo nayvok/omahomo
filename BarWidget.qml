@@ -29,10 +29,6 @@ Panel {
       root.routingDetailPendingId = ""
       root.page = 6
       root.focusContent()
-      if (root.routingRenameAfterOpen) {
-        root.routingRenameAfterOpen = false
-        Qt.callLater(root.openRoutingRename)
-      }
     }
     function onRoutingStateChanged() {
       if (root.page !== 6 || root.routingDetailId === "") return
@@ -89,7 +85,6 @@ Panel {
   property string routingDetailPendingId: ""
   property bool routingDetailDeletePrompt: false
   property bool routingRenameOpen: false
-  property bool routingRenameAfterOpen: false
   property string routingRenameDraft: ""
   property string routingRenameError: ""
   property bool routingDetailRulesOpen: false
@@ -1028,7 +1023,7 @@ Panel {
     return root.routingBuiltinCustomName("builtin:global") || root.t("vpn.routingGlobal", "Global")
   }
 
-  function openRoutingDetails(id, renameAfter) {
+  function openRoutingDetails(id) {
     if (!vpn || String(id || "") === "") return
     var wanted = String(id || "")
     if (!vpn.hasRoutingId(wanted)) {
@@ -1037,7 +1032,6 @@ Panel {
     }
     routingDetailId = wanted
     routingDetailPendingId = routingDetailId
-    routingRenameAfterOpen = renameAfter === true
     routingDetailDeletePrompt = false
     routingRenameOpen = false
     routingRenameDraft = ""
@@ -1055,7 +1049,6 @@ Panel {
     routingDetailPendingId = ""
     routingDetailDeletePrompt = false
     routingRenameOpen = false
-    routingRenameAfterOpen = false
     routingRenameDraft = ""
     routingRenameError = ""
     routingDetailRulesOpen = false
@@ -1583,7 +1576,6 @@ Panel {
       routingPending = false
       routingDetailId = ""
       routingDetailPendingId = ""
-      routingRenameAfterOpen = false
       routingRenameOpen = false
       routingRenameDraft = ""
       routingRenameError = ""
@@ -1612,7 +1604,6 @@ Panel {
     } else {
       serverListOpen = false
       search = ""
-      routingRenameAfterOpen = false
       routingRenameOpen = false
       routingRenameDraft = ""
       routingRenameError = ""
@@ -2715,7 +2706,7 @@ Panel {
                       }
 
                       PanelActionButton {
-                        iconText: "󰏫"
+                        iconText: "󰒓"
                         tooltipText: root.t("vpn.profileDetails", "Profile details")
                         foreground: root.foreground
                         fontFamily: root.fontFamily
@@ -3098,17 +3089,6 @@ Panel {
                         font.pixelSize: Style.font.caption
                         elide: Text.ElideRight
                       }
-                    }
-
-                    PanelActionButton {
-                      visible: String(routingOption.modelData.id || "").indexOf("builtin:") !== 0
-                      iconText: "󰏫"
-                      tooltipText: root.t("vpn.routingRename", "Rename")
-                      foreground: root.foreground
-                      fontFamily: root.fontFamily
-                      enabled: !!root.vpn
-                      Layout.alignment: Qt.AlignVCenter
-                      onClicked: root.openRoutingDetails(routingOption.modelData.id, true)
                     }
 
                     PanelActionButton {
