@@ -103,7 +103,8 @@ interval comes from the provider's `profile-update-interval` header when valid;
 otherwise Omahomo uses 6 hours. ETag/Last-Modified are sent when available and a
 `304` leaves the cached profile untouched. After a reboot, auto-updating
 subscriptions are fetched once when the shell starts, then on their normal
-interval. **Refresh all** reports partial failures instead of hiding them.
+interval. Auto-updating routing YAML sources use the same startup cycle.
+**Refresh all** reports partial failures instead of hiding them.
 
 A subscription is **managed** by default: Omahomo uses its servers but builds
 its own `PROXY`/`AUTO` groups and routes. A full local YAML profile keeps its
@@ -137,19 +138,34 @@ does not publish mihomo YAML, there is nothing to import.
 
 Add a profile from one HTTPS URL or paste the YAML in the editor. GitHub file
 pages are accepted too: a `github.com/.../blob/...` address is rewritten to the
-raw URL before download. URL profiles refresh only when **Refresh from source**
-is pressed; their YAML is not fetched in the background. Rule sets declared by
-the profile are different: mihomo refreshes them itself on their declared
-interval, and **Refresh rule sets** forces an update now. Pasted profiles and
-both built-ins are editable in place; an imported profile can be renamed from
-its details page without changing its source or YAML. The editor keeps the
+raw URL before download. URL profiles update in the background: **Update this
+profile automatically** is on by default with a 24-hour interval (1–168 hours
+in the details page). ETag/Last-Modified are sent when available; a `304` only
+moves the next-check time. **Refresh from source** remains available for a
+manual check. Rule sets declared by the profile are different: mihomo refreshes
+them itself on their declared interval, and **Refresh rule sets** forces an
+update now; that button requires the profile to be selected. Pasted profiles
+and both built-ins are editable in place; an imported profile can be renamed
+from its details page without changing its source or YAML. The editor keeps the
 profile name in an editable field, with **Cancel** and **Save** in the header.
-The link field clears after a successful add. The URL must be public, use HTTPS
-and return at most 512 KiB.
+It also starts from **Global**, **Rule sets** or **Empty** templates and can add
+a rule set through a small form instead of hand-writing `rule-providers`.
+**Check YAML** parses the draft without saving and reports rule, set and group
+counts. The link field clears after a successful add. The URL must be public,
+use HTTPS and return at most 512 KiB.
 
-Top-level keys outside `rules`, `proxy-groups` and `rule-providers` are
-ignored and listed in the details page, so a full mihomo profile can be used as
-a routing source:
+Routing profiles are deliberately routing-only. The details page classifies
+every top-level block:
+
+| Block | What happens |
+| --- | --- |
+| `rules`, `proxy-groups`, `rule-providers` | Applied by the profile |
+| `mixed-port`, `port`, `socks-port`, `redir-port`, `tproxy-port`, `allow-lan`, `bind-address`, `mode`, `log-level`, `ipv6`, `unified-delay`, `tcp-concurrent`, `find-process-mode`, `profile`, `tun`, `dns`, `sniffer`, `hosts`, controller/secret/tls/external-ui keys | Shown with the value from the YAML, but managed by Omahomo; change them in **Advanced** |
+| `proxies`, `proxy-providers` | Ignored; servers come from the active profile |
+| `listeners`, `tunnels`, `experimental`, `ntp`, `sub-rule`, `authentication` | Not part of routing and ignored |
+
+That keeps a full mihomo document usable as a routing source without letting it
+widen the local control surface. For example:
 
 ```yaml
 proxy-groups:
@@ -182,12 +198,12 @@ before the config is applied.
 `rule-providers` are mihomo's native geo data. Each entry declares its own
 `url`, `format`, `behavior`, `path` and `interval`; mihomo downloads it on use,
 refreshes it on that interval and caches it under
-`~/.config/omarchy-vpn/mihomo/ruleset/`. **Refresh rule sets** in the details
-page asks the running core to update them immediately; the profile must be
-selected, because the core only loads rule providers for the active config.
-Omahomo does not bundle
-rule data, does not keep a second GeoIP/GeoSite downloader and has no
-hard-coded catalogue URLs.
+`~/.config/omarchy-vpn/mihomo/ruleset/`. The details page shows the declared
+interval (24 hours, 30 days and so on), the cache size/date and an approximate
+next refresh. **Refresh rule sets** asks the running core to update them
+immediately; the profile must be selected, because the core only loads rule
+providers for the active config. Omahomo does not bundle rule data, does not
+keep a second GeoIP/GeoSite downloader and has no hard-coded catalogue URLs.
 
 ## Capture layers
 

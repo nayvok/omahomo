@@ -90,6 +90,22 @@ Panel {
   property bool routingDetailRulesOpen: false
   property bool routingDetailProvidersOpen: false
   property bool routingDetailGroupsOpen: false
+  property bool routingDetailConfigOpen: false
+  property string routingRuleFilter: "all"
+  property string routingAutoIntervalDraft: "24"
+  property string routingAutoNotice: ""
+  property bool routingProviderOpen: false
+  property string routingProviderName: ""
+  property string routingProviderUrl: ""
+  property string routingProviderBehavior: "domain"
+  property string routingProviderFormat: "mrs"
+  property string routingProviderInterval: "24"
+  property string routingProviderTarget: "DIRECT"
+  property string routingProviderError: ""
+  property string routingProviderNotice: ""
+  property string routingCheckNotice: ""
+  property string routingCheckError: ""
+  property bool routingCheckRunning: false
   property int routingEditReturnPage: 5
   property string routingEditId: ""
   property string routingEditName: ""
@@ -589,12 +605,27 @@ Panel {
     } else if (page === 6) {
       keys.push("routing-detail-back")
       if (!root.routingDetailLoading()) {
+        if (root.routingDetailUrl() !== "") {
+          keys.push("routing-detail-auto")
+          if (root.routingDetailAutoUpdate()) {
+            keys.push("routing-detail-auto-interval")
+            keys.push("routing-detail-auto-apply")
+          }
+        }
         keys.push("routing-detail-section:rules")
+        if (root.routingDetailRulesOpen) {
+          keys.push("routing-rule-filter:all")
+          keys.push("routing-rule-filter:direct")
+          keys.push("routing-rule-filter:proxy")
+          keys.push("routing-rule-filter:block")
+          keys.push("routing-rule-filter:groups")
+        }
         if (root.routingDetailProviders().length > 0) {
           keys.push("routing-detail-section:providers")
           if (root.routingDetailProvidersOpen) keys.push("routing-detail-providers-refresh")
         }
         if (root.routingDetailGroups().length > 0) keys.push("routing-detail-section:groups")
+        if (root.routingDetailConfigBlocks().length > 0) keys.push("routing-detail-section:config")
       }
       if (root.routingRenameOpen) {
         keys.push("routing-detail-rename-field")
@@ -620,8 +651,29 @@ Panel {
       keys.push("editor-cancel")
       keys.push("editor-save")
       keys.push("editor-name")
+      if (root.routingEditId === "") {
+        keys.push("editor-template:global")
+        keys.push("editor-template:rule-sets")
+        keys.push("editor-template:empty")
+      }
       keys.push("editor-quick-toggle")
       keys.push("editor-format")
+      keys.push("editor-provider-toggle")
+      keys.push("editor-check")
+      if (root.routingProviderOpen) {
+        keys.push("editor-provider-name")
+        keys.push("editor-provider-url")
+        keys.push("editor-provider-behavior:domain")
+        keys.push("editor-provider-behavior:ipcidr")
+        keys.push("editor-provider-behavior:classical")
+        keys.push("editor-provider-format:mrs")
+        keys.push("editor-provider-format:yaml")
+        keys.push("editor-provider-format:text")
+        keys.push("editor-provider-interval")
+        keys.push("editor-provider-target")
+        keys.push("editor-provider-add")
+        keys.push("editor-provider-cancel")
+      }
       if (root.routingQuickOpen) {
         keys.push("editor-quick")
         keys.push("editor-quick-direct")
@@ -845,6 +897,14 @@ Panel {
       root.openRoutingEditor("")
     } else if (key === "routing-detail-back") {
       root.closeRoutingDetails()
+    } else if (key === "routing-detail-auto") {
+      root.setRoutingAuto(!root.routingDetailAutoUpdate())
+    } else if (key === "routing-detail-auto-interval") {
+      root.focusPageField(key, content ? content.routingAutoIntervalField : null)
+    } else if (key === "routing-detail-auto-apply") {
+      root.applyRoutingInterval()
+    } else if (key.indexOf("routing-rule-filter:") === 0) {
+      root.routingRuleFilter = key.slice("routing-rule-filter:".length)
     } else if (key.indexOf("routing-detail-section:") === 0) {
       root.toggleRoutingDetailSection(key.slice("routing-detail-section:".length))
     } else if (key === "routing-detail-providers-refresh") {
@@ -877,10 +937,33 @@ Panel {
       root.saveRoutingEditor()
     } else if (key === "editor-name") {
       root.focusPageField(key, content ? content.routingEditNameField : null)
+    } else if (key.indexOf("editor-template:") === 0) {
+      root.applyRoutingTemplate(key.slice("editor-template:".length))
     } else if (key === "editor-quick-toggle") {
       root.toggleRoutingQuick()
     } else if (key === "editor-format") {
       root.formatRoutingYaml()
+    } else if (key === "editor-provider-toggle") {
+      if (root.routingProviderOpen) root.closeRoutingProviderForm()
+      else root.openRoutingProviderForm()
+    } else if (key === "editor-check") {
+      root.checkRoutingDraft()
+    } else if (key === "editor-provider-name") {
+      root.focusPageField(key, content ? content.routingProviderNameField : null)
+    } else if (key === "editor-provider-url") {
+      root.focusPageField(key, content ? content.routingProviderUrlField : null)
+    } else if (key.indexOf("editor-provider-behavior:") === 0) {
+      root.routingProviderBehavior = key.slice("editor-provider-behavior:".length)
+    } else if (key.indexOf("editor-provider-format:") === 0) {
+      root.routingProviderFormat = key.slice("editor-provider-format:".length)
+    } else if (key === "editor-provider-interval") {
+      root.focusPageField(key, content ? content.routingProviderIntervalField : null)
+    } else if (key === "editor-provider-target") {
+      root.focusPageField(key, content ? content.routingProviderTargetField : null)
+    } else if (key === "editor-provider-add") {
+      root.addRoutingProvider()
+    } else if (key === "editor-provider-cancel") {
+      root.closeRoutingProviderForm()
     } else if (key === "editor-quick") {
       root.focusPageField(key, content ? content.routingQuickField : null)
     } else if (key === "editor-quick-direct") {
@@ -1039,6 +1122,11 @@ Panel {
     routingDetailRulesOpen = false
     routingDetailProvidersOpen = false
     routingDetailGroupsOpen = false
+    routingDetailConfigOpen = false
+    routingRuleFilter = "all"
+    routingAutoNotice = ""
+    var listed = root.routingProfileById(wanted)
+    routingAutoIntervalDraft = String((listed && listed.interval_hours) || 24)
     routingDetailRestore = false
     vpn.loadRoutingDetail(routingDetailId)
   }
@@ -1054,6 +1142,9 @@ Panel {
     routingDetailRulesOpen = false
     routingDetailProvidersOpen = false
     routingDetailGroupsOpen = false
+    routingDetailConfigOpen = false
+    routingRuleFilter = "all"
+    routingAutoNotice = ""
     routingDetailRestore = false
     if (vpn) vpn.clearRoutingDetail()
     root.focusContent()
@@ -1162,48 +1253,241 @@ Panel {
     return current && current.rulesets && typeof current.rulesets === "object" ? current.rulesets : ({})
   }
 
-  function routingDetailRulesText() {
-    var rules = root.routingDetailRules()
-    var limit = 200
-    var text = rules.slice(0, limit).join("\n")
-    if (rules.length > limit)
-      text += "\n" + root.t("vpn.routingMoreItems", "and %1 more").arg(String(rules.length - limit))
-    return text
+  function routingStamp(value) {
+    var stamp = new Date(Number(value || 0) * 1000)
+    if (!isFinite(stamp.getTime())) return ""
+    return stamp.toLocaleString(Qt.locale(Commons.I18n.formatLocale), "d MMM HH:mm")
   }
 
-  function routingDetailRulesetLine() {
+  function routingDetailRuleMeta() {
+    var current = root.routingDetailCurrent()
+    return current && Array.isArray(current.rule_meta) ? current.rule_meta : []
+  }
+
+  function routingDetailRuleRows() {
+    var source = root.routingDetailRuleMeta()
+    var result = []
+    for (var i = 0; i < source.length; i++) {
+      if (Model.routingRuleMatches(source[i], root.routingRuleFilter)) result.push(source[i])
+    }
+    return result
+  }
+
+  function routingRuleCount(filter) {
+    var source = root.routingDetailRuleMeta()
+    var total = 0
+    for (var i = 0; i < source.length; i++) {
+      if (Model.routingRuleMatches(source[i], filter)) total += 1
+    }
+    return total
+  }
+
+  function routingRuleType(type) {
+    var value = String(type || "")
+    if (value.indexOf("PROCESS-") === 0) return "PROCESS"
+    if (value.indexOf("DOMAIN-") === 0) return "DOMAIN"
+    if (value === "IP-CIDR6") return "IP-CIDR"
+    return value
+  }
+
+  function routingRuleFilters() {
+    return [
+      { key: "all", label: root.t("vpn.routingFilterAll", "All"), count: root.routingRuleCount("all") },
+      { key: "direct", label: root.t("vpn.routingFilterDirect", "Direct"), count: root.routingRuleCount("direct") },
+      { key: "proxy", label: root.t("vpn.routingFilterProxy", "VPN"), count: root.routingRuleCount("proxy") },
+      { key: "block", label: root.t("vpn.routingFilterBlock", "Block"), count: root.routingRuleCount("block") },
+      { key: "groups", label: root.t("vpn.routingFilterGroups", "Groups"), count: root.routingRuleCount("groups") }
+    ]
+  }
+
+  function routingTargetColor(target) {
+    var value = String(target || "")
+    if (value.indexOf("REJECT") === 0) return root.urgent
+    if (value === "DIRECT") return root.dim
+    return root.accent
+  }
+
+  function routingDetailConfigBlocks() {
+    var current = root.routingDetailCurrent()
+    return current && Array.isArray(current.config_blocks) ? current.config_blocks : []
+  }
+
+  function routingConfigRows(status) {
+    var source = root.routingDetailConfigBlocks()
+    var result = []
+    for (var i = 0; i < source.length; i++) {
+      if (String(source[i].status || "") === status) result.push(source[i])
+    }
+    return result
+  }
+
+  function routingConfigSummary() {
+    var counts = { used: 0, managed: 0, ignored: 0, unsupported: 0 }
+    var source = root.routingDetailConfigBlocks()
+    for (var i = 0; i < source.length; i++) {
+      var status = String(source[i].status || "")
+      if (counts[status] !== undefined) counts[status] += 1
+    }
+    return root.t("vpn.routingConfigSummary", "%1 used · %2 managed")
+      .arg(String(counts.used)).arg(String(counts.managed))
+  }
+
+  function routingConfigLabel(status) {
+    if (status === "used") return root.t("vpn.routingConfigUsed", "Used")
+    if (status === "managed") return root.t("vpn.routingConfigManaged", "Managed by Omahomo")
+    if (status === "ignored") return root.t("vpn.routingConfigIgnored", "Ignored")
+    return root.t("vpn.routingConfigUnsupported", "Not supported")
+  }
+
+  function routingConfigReason(reason) {
+    var key = "vpn.routingReason_" + String(reason || "unknown")
+    var fallback = {
+      "rules": "Applied by this profile",
+      "proxy-groups": "Applied by this profile",
+      "rule-providers": "Applied by this profile",
+      "port": "Omahomo opens the local listener",
+      "lan": "LAN access stays off",
+      "mode": "Routing chooses the mode",
+      "log": "Logging stays at warning",
+      "ipv6": "Controlled in Advanced",
+      "performance": "Set by Omahomo",
+      "process": "Required for process rules",
+      "controller": "Local Unix socket only",
+      "cache": "Selection cache is app-owned",
+      "tun": "Configured in Advanced",
+      "dns": "Omahomo DNS; private rule sets stay out of fake-IP",
+      "sniffer": "Omahomo sniffer",
+      "hosts": "Not imported from routing profiles",
+      "proxies": "Servers come from the active profile",
+      "proxy_providers": "Servers come from the active profile",
+      "unsupported": "Not part of routing",
+      "unknown": "Not supported by Omahomo"
+    }
+    return root.t(key, fallback[String(reason || "unknown")] || fallback.unknown)
+  }
+
+  function routingDetailRulesetsLine() {
     var summary = root.routingDetailRulesets()
     var sets = Number(summary.sets || 0)
     if (sets === 0) return ""
-    var line = root.t("vpn.routingRuleSetsCount", "Rule sets: %1").arg(String(sets))
-    line += " · " + root.t("vpn.routingRuleSetsCached", "cached: %1").arg(String(Number(summary.cached || 0)))
-    if (Number(summary.updated_at || 0) > 0) {
-      var stamp = new Date(Number(summary.updated_at) * 1000)
-      line += " · " + stamp.toLocaleString(Qt.locale(Commons.I18n.formatLocale), "d MMM HH:mm")
+    var line = root.t("vpn.routingRuleSetsSummary", "%1 sets · %2 cached")
+      .arg(String(sets)).arg(String(Number(summary.cached || 0)))
+    var next = Number(summary.next_update || 0)
+    if (next > Date.now() / 1000) {
+      line += " · " + root.t("vpn.routingNextShort", "next ≈ %1").arg(root.routingStamp(next))
     }
     return line
   }
 
+  function routingProviderIntervalText(provider) {
+    var interval = Number((provider && provider.interval) || 0)
+    if (interval >= 86400 && interval % 86400 === 0)
+      return root.t("vpn.routingProviderShortDays", "%1 d").arg(String(interval / 86400))
+    if (interval > 0)
+      return root.t("vpn.routingProviderShortHours", "%1 h").arg(String(Math.round(interval / 3600)))
+    return ""
+  }
+
+  function routingProviderStatus(provider) {
+    if (!provider) return ""
+    if (!provider.cached) return root.t("vpn.routingProviderPending", "downloads on use")
+    var parts = []
+    if (Number(provider.updated_at || 0) > 0) parts.push(root.routingStamp(provider.updated_at))
+    if (provider.stale && root.routingDetailProvidersSelected())
+      parts.push(root.t("vpn.routingProviderStale", "overdue"))
+    return parts.join(" · ")
+  }
+
+  function routingProviderSource(provider) {
+    if (!provider) return ""
+    return String(provider.source_label || provider.source_host || "")
+  }
+
   function routingDetailProviderLine(provider) {
     if (!provider) return ""
-    var parts = [String(provider.name || "")]
-    var kind = String(provider.format || "")
-    if (String(provider.behavior || "") !== "") kind += " / " + String(provider.behavior)
-    if (kind !== "") parts.push(kind)
-    if (provider.cached) parts.push(root.t("vpn.routingProviderCached", "cached"))
-    else parts.push(root.t("vpn.routingProviderPending", "downloads on use"))
-    var interval = Number(provider.interval || 0)
-    if (interval >= 86400 && interval % 86400 === 0)
-      parts.push(root.t("vpn.routingProviderEveryDays", "every %1 d").arg(String(interval / 86400)))
-    else if (interval > 0)
-      parts.push(root.t("vpn.routingProviderEvery", "every %1 h").arg(String(Math.round(interval / 3600))))
+    var parts = []
+    var behavior = String(provider.behavior || "")
+    var format = String(provider.format || "").toUpperCase()
+    if (behavior !== "") parts.push(behavior)
+    if (format !== "") parts.push(format)
+    var interval = root.routingProviderIntervalText(provider)
+    if (interval !== "") parts.push(interval)
     return parts.join(" · ")
+  }
+
+  function routingDetailProvidersSelected() {
+    var summary = root.routingDetailRulesets()
+    return summary.selected === true
+  }
+
+  function routingGroupLine(group) {
+    if (!group) return ""
+    var parts = [String(group.type || "select")]
+    if (group.include_all) parts.push(root.t("vpn.routingGroupAllNodes", "all nodes"))
+    else parts.push(root.t("vpn.routingGroupMembers", "%1 members").arg(String(Number(group.member_count || 0))))
+    if (group.hidden) parts.push(root.t("vpn.routingGroupHidden", "hidden"))
+    if (String(group.default_selected || "") !== "")
+      parts.push(root.t("vpn.routingGroupDefault", "default: %1").arg(String(group.default_selected)))
+    return parts.join(" · ")
+  }
+
+  function routingGroupTargets(group) {
+    if (!group || !Array.isArray(group.proxies) || group.proxies.length === 0) return ""
+    var limit = 4
+    var parts = group.proxies.slice(0, limit)
+    var text = parts.join(" · ")
+    if (group.proxies.length > limit)
+      text += " · " + root.t("vpn.routingMoreItems", "and %1 more").arg(String(group.proxies.length - limit))
+    return text
+  }
+
+  function routingDetailAutoUpdate() {
+    var current = root.routingDetailCurrent()
+    return !!(current && current.profile && current.profile.auto_update === true)
+  }
+
+  function routingDetailInterval() {
+    var current = root.routingDetailCurrent()
+    return current && current.profile ? Number(current.profile.interval_hours || 24) : 24
+  }
+
+  function routingAutoCheckedLine() {
+    var current = root.routingDetailCurrent()
+    var checked = current && current.profile ? Number(current.profile.last_checked || 0) : 0
+    if (checked <= 0) return root.t("vpn.routingAutoNever", "Not checked yet")
+    return root.t("vpn.routingAutoChecked", "Checked %1").arg(root.routingStamp(checked))
+  }
+
+  function routingAutoNextLine() {
+    var current = root.routingDetailCurrent()
+    var next = current && current.profile ? Number(current.profile.next_check || 0) : 0
+    if (next <= 0) return ""
+    if (next * 1000 <= Date.now()) return root.t("vpn.routingAutoSoon", "next check soon")
+    return root.t("vpn.routingAutoNext", "next ≈ %1").arg(root.routingStamp(next))
+  }
+
+  function setRoutingAuto(value) {
+    if (!vpn || !root.routingDetailCurrent()) return
+    root.routingAutoNotice = ""
+    vpn.setRoutingOptions(root.routingDetailId, { auto_update: value === true })
+  }
+
+  function applyRoutingInterval() {
+    if (!vpn || !root.routingDetailCurrent()) return
+    var hours = parseInt(root.routingAutoIntervalDraft, 10)
+    if (!isFinite(hours) || hours < 1 || hours > 168) {
+      root.routingAutoNotice = root.t("vpn.updateIntervalInvalid", "Interval must be 1–168 hours")
+      return
+    }
+    root.routingAutoNotice = ""
+    vpn.setRoutingOptions(root.routingDetailId, { interval_hours: hours })
   }
 
   function toggleRoutingDetailSection(section) {
     if (section === "rules") root.routingDetailRulesOpen = !root.routingDetailRulesOpen
     else if (section === "providers") root.routingDetailProvidersOpen = !root.routingDetailProvidersOpen
     else if (section === "groups") root.routingDetailGroupsOpen = !root.routingDetailGroupsOpen
+    else if (section === "config") root.routingDetailConfigOpen = !root.routingDetailConfigOpen
   }
 
   function openRoutingEditor(id) {
@@ -1216,6 +1500,11 @@ Panel {
     routingQuickDraft = ""
     routingQuickError = ""
     routingQuickNotice = ""
+    root.resetRoutingProviderForm()
+    routingProviderNotice = ""
+    routingCheckNotice = ""
+    routingCheckError = ""
+    routingCheckRunning = false
     routingDetailRestore = false
     routingRenameOpen = false
     routingRenameError = ""
@@ -1254,6 +1543,7 @@ Panel {
 
   function toggleRoutingQuick() {
     root.routingQuickOpen = !root.routingQuickOpen
+    if (root.routingQuickOpen) root.routingProviderOpen = false
     root.routingQuickError = ""
     root.routingQuickNotice = ""
     if (!root.routingQuickOpen) {
@@ -1301,6 +1591,130 @@ Panel {
     root.routingEditYaml = after
     var content = root.contentItem()
     if (content && content.routingEditYamlField) content.routingEditYamlField.text = after
+  }
+
+  function setRoutingEditorYaml(value) {
+    root.routingEditYaml = String(value || "")
+    root.routingEditError = ""
+    root.routingCheckNotice = ""
+    root.routingCheckError = ""
+    var content = root.contentItem()
+    if (content && content.routingEditYamlField) content.routingEditYamlField.text = root.routingEditYaml
+  }
+
+  function applyRoutingTemplate(kind) {
+    root.setRoutingEditorYaml(Model.routingTemplate(kind))
+    root.routingQuickNotice = ""
+  }
+
+  function resetRoutingProviderForm() {
+    root.routingProviderOpen = false
+    root.routingProviderName = ""
+    root.routingProviderUrl = ""
+    root.routingProviderBehavior = "domain"
+    root.routingProviderFormat = "mrs"
+    root.routingProviderInterval = "24"
+    root.routingProviderTarget = "DIRECT"
+    root.routingProviderError = ""
+  }
+
+  function openRoutingProviderForm() {
+    root.routingQuickOpen = false
+    root.routingProviderOpen = true
+    root.routingProviderError = ""
+    root.routingProviderNotice = ""
+    Qt.callLater(function() {
+      var content = root.contentItem()
+      if (content && content.routingProviderNameField) {
+        root.focusPageField("editor-provider-name", content.routingProviderNameField)
+        root.ensurePageCursorVisible(content.routingProviderNameField)
+      }
+    })
+  }
+
+  function closeRoutingProviderForm() {
+    root.routingProviderOpen = false
+    root.routingProviderError = ""
+    root.focusContent()
+    root.pageCursorKey = "editor-provider-toggle"
+    root.cursorActive = true
+  }
+
+  function suggestRoutingProviderFormat() {
+    var suggested = Model.routingProviderFormatFromUrl(root.routingProviderUrl)
+    if (suggested !== "") root.routingProviderFormat = suggested
+  }
+
+  function addRoutingProvider() {
+    var name = root.routingProviderName.trim()
+    var url = root.routingProviderUrl.trim()
+    var target = root.routingProviderTarget.trim()
+    var hours = parseInt(root.routingProviderInterval, 10)
+    if (!Model.routingProviderName(name)) {
+      root.routingProviderError = root.t("vpn.routingProviderNameInvalid", "Use letters, digits, _ or - for the name")
+      return
+    }
+    if (Model.routingProviderNameTaken(root.routingEditYaml, name)) {
+      root.routingProviderError = root.t("vpn.routingProviderDuplicate", "This rule set already exists")
+      return
+    }
+    if (!/^https:\/\/[^\s]+$/i.test(url)) {
+      root.routingProviderError = root.t("vpn.routingProviderUrlInvalid", "Enter an HTTPS rule-set URL")
+      return
+    }
+    if (!isFinite(hours) || hours < 1 || hours > 168) {
+      root.routingProviderError = root.t("vpn.updateIntervalInvalid", "Interval must be 1–168 hours")
+      return
+    }
+    if (target === "" || target.indexOf(",") !== -1 || target.indexOf("\n") !== -1) {
+      root.routingProviderError = root.t("vpn.routingProviderTargetInvalid", "Enter one rule target")
+      return
+    }
+    var block = Model.routingProviderBlock({
+      name: name,
+      url: url,
+      behavior: root.routingProviderBehavior,
+      format: root.routingProviderFormat,
+      interval_hours: hours,
+      target: target
+    })
+    if (block === "") {
+      root.routingProviderError = root.t("vpn.routingProviderInvalid", "Check the rule-set fields")
+      return
+    }
+    var before = root.routingEditYaml
+    var after = Model.insertRoutingProvider(before, block)
+    after = Model.insertRoutingRule(after, "RULE-SET," + name + "," + target)
+    if (after === before) {
+      root.routingProviderError = root.t("vpn.routingProviderInvalid", "Check the rule-set fields")
+      return
+    }
+    root.setRoutingEditorYaml(after)
+    root.resetRoutingProviderForm()
+    root.routingProviderNotice = root.t("vpn.routingProviderAdded", "Rule set added")
+    root.focusContent()
+    root.pageCursorKey = "editor-provider-toggle"
+    root.cursorActive = true
+  }
+
+  function routingCheckSummary(data) {
+    var counts = data && data.counts ? data.counts : ({})
+    return root.t("vpn.routingCheckOk", "OK · %1 rules · %2 sets · %3 groups")
+      .arg(String(Number(counts.rules || 0)))
+      .arg(String(Number(counts.providers || 0)))
+      .arg(String(Number(counts.groups || 0)))
+  }
+
+  function checkRoutingDraft() {
+    if (!root.vpn || root.routingCheckRunning) return
+    var content = root.contentItem()
+    if (!content || !content.routingValidateProcess) return
+    root.routingCheckNotice = ""
+    root.routingCheckError = ""
+    root.routingCheckRunning = true
+    content.routingValidateProcess.inputText = root.routingEditYaml
+    content.routingValidateProcess.command = [root.vpn.helper, "routing", "validate", "--stdin"]
+    content.routingValidateProcess.running = true
   }
 
   function saveRoutingEditor() {
@@ -1468,6 +1882,9 @@ Panel {
     if (profile.source === "builtin") return root.t("vpn.routingBuiltin", "Built-in profile")
     if (profile.source === "url") parts.push(root.t("vpn.routingCustom", "By link"))
     else parts.push(root.t("vpn.routingManual", "Custom profile"))
+    if (profile.source === "url" && profile.auto_update === true) {
+      parts.push(root.t("vpn.routingAutoEvery", "auto %1 h").arg(String(Number(profile.interval_hours || 24))))
+    }
     if (Number(profile.updated_at || 0) > 0) {
       var stamp = new Date(Number(profile.updated_at) * 1000)
       parts.push(root.t("vpn.routingUpdated", "updated %1").arg(stamp.toLocaleString(Qt.locale(Commons.I18n.formatLocale), "d MMM HH:mm")))
@@ -1901,22 +2318,60 @@ Panel {
       property alias tunMtuField: tunMtuField
       property alias routingField: routingField
       property alias routingRenameField: routingRenameField
+      property alias routingAutoIntervalField: routingAutoIntervalField
       property alias routingEditNameField: routingEditNameField
       property alias routingEditYamlField: routingEditYamlField
       property alias routingQuickField: routingQuickField
+      property alias routingProviderNameField: routingProviderNameField
+      property alias routingProviderUrlField: routingProviderUrlField
+      property alias routingProviderIntervalField: routingProviderIntervalField
+      property alias routingProviderTargetField: routingProviderTargetField
+      property alias routingValidateProcess: routingValidateProcess
       property alias portField: portField
       blocked: addInput.activeFocus
         || detailsYamlField.activeFocus || detailsNameField.activeFocus || detailsIntervalField.activeFocus
         || tunMtuField.activeFocus || routingField.activeFocus || portField.activeFocus || searchField.activeFocus
-        || routingRenameField.activeFocus
+        || routingRenameField.activeFocus || routingAutoIntervalField.activeFocus
         || routingEditNameField.activeFocus || routingEditYamlField.activeFocus
         || routingQuickField.activeFocus
+        || routingProviderNameField.activeFocus || routingProviderUrlField.activeFocus
+        || routingProviderIntervalField.activeFocus || routingProviderTargetField.activeFocus
 
       onMoveRequested: function(dx, dy) { root.moveCursor(dx, dy) }
       onActivateRequested: root.activateCursor()
       onCloseRequested: root.closeOrBack()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(text, modifiers) { root.handleTextKey(text, modifiers) }
+
+      Process {
+        id: routingValidateProcess
+        property string inputText: ""
+        stdinEnabled: true
+        stdout: StdioCollector { id: routingValidateOut; waitForEnd: true }
+        stderr: StdioCollector { id: routingValidateErr; waitForEnd: true }
+        onStarted: {
+          if (inputText !== "") {
+            write(inputText)
+            inputText = ""
+          }
+          stdinEnabled = false
+        }
+        onExited: function(exitCode) {
+          root.routingCheckRunning = false
+          var data = null
+          try { data = JSON.parse(String(routingValidateOut.text || "")) } catch (error) { data = null }
+          if (data && data.ok === true) {
+            root.routingCheckError = ""
+            root.routingCheckNotice = root.routingCheckSummary(data)
+          } else {
+            root.routingCheckNotice = ""
+            var message = data && data.error
+              ? String(data.error)
+              : String(routingValidateErr.text || "").trim()
+            root.routingCheckError = message || root.t("vpn.routingCheckFailed", "Check the YAML")
+          }
+        }
+      }
 
       Process {
         id: sourceProcess
@@ -3309,26 +3764,112 @@ Panel {
               }
             }
 
-            Text {
-              visible: root.routingDetailRulesetLine() !== "" && !root.routingDetailLoading()
+            // Background update of the YAML document itself.  Rule-set
+            // intervals are separate and belong to mihomo.
+            Column {
+              visible: root.routingDetailUrl() !== "" && !root.routingDetailLoading()
               width: parent.width
-              textFormat: Text.PlainText
-              text: root.routingDetailRulesetLine()
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.Wrap
-            }
+              spacing: Style.space(6)
 
-            Text {
-              visible: root.routingDetailIgnored().length > 0 && !root.routingDetailLoading()
-              width: parent.width
-              textFormat: Text.PlainText
-              text: root.t("vpn.routingIgnored", "Ignored keys: %1").arg(root.routingDetailIgnored().join(", "))
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              wrapMode: Text.Wrap
+              Toggle {
+                id: routingAutoToggle
+                width: parent.width
+                label: root.t("vpn.routingAutoUpdate", "Update this profile automatically")
+                checked: root.routingDetailAutoUpdate()
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                titleSize: Style.font.bodySmall
+                hasCursor: root.cursorActive && root.pageCursorKey === "routing-detail-auto"
+                onHovered: function(on) { if (on) root.setPageCursorKey("routing-detail-auto") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingAutoToggle)
+                onClicked: root.setRoutingAuto(!root.routingDetailAutoUpdate())
+              }
+
+              RowLayout {
+                visible: root.routingDetailAutoUpdate()
+                width: parent.width
+                spacing: Style.space(6)
+
+                TextField {
+                  id: routingAutoIntervalField
+                  Layout.preferredWidth: Style.space(76)
+                  Layout.fillHeight: true
+                  text: root.routingAutoIntervalDraft
+                  foreground: root.foreground
+                  accent: root.accent
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  horizontalAlignment: TextInput.AlignHCenter
+                  verticalPadding: Style.space(7)
+                  validator: IntValidator { bottom: 1; top: 168 }
+                  hasCursor: root.cursorActive && root.pageCursorKey === "routing-detail-auto-interval"
+                  onTextChanged: root.routingAutoIntervalDraft = text
+                  Keys.onEscapePressed: function(event) {
+                    root.leavePageField("routing-detail-auto-interval", routingAutoIntervalField)
+                    event.accepted = true
+                  }
+                  Keys.onReturnPressed: root.applyRoutingInterval()
+                }
+
+                Text {
+                  textFormat: Text.PlainText
+                  text: root.t("vpn.hours", "h")
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  Layout.alignment: Qt.AlignVCenter
+                }
+
+                Button {
+                  id: routingAutoIntervalApply
+                  text: root.t("vpn.apply", "Apply")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.bodySmall
+                  verticalPadding: Style.space(7)
+                  bordered: true
+                  enabled: !!root.vpn && !root.vpn.busy
+                  opacity: enabled ? 1 : 0.55
+                  hasCursor: root.cursorActive && root.pageCursorKey === "routing-detail-auto-apply"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("routing-detail-auto-apply") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingAutoIntervalApply)
+                  onClicked: root.applyRoutingInterval()
+                }
+
+                Item { Layout.fillWidth: true; implicitHeight: 1 }
+              }
+
+              Text {
+                visible: root.routingAutoNotice !== ""
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.routingAutoNotice
+                color: root.urgent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.routingAutoCheckedLine()
+                  + (root.routingAutoNextLine() !== "" ? " · " + root.routingAutoNextLine() : "")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.t("vpn.routingAutoHint", "This refreshes the YAML profile. Rule sets are refreshed by mihomo on their own interval.")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
             }
 
             Text {
@@ -3344,156 +3885,156 @@ Panel {
               wrapMode: Text.Wrap
             }
 
-            // Rules
-            Column {
-              width: parent.width
-              spacing: Style.space(4)
+            RoutingSection {
+              id: routingDetailRulesSection
+              title: root.t("vpn.routingRules", "Rules")
+              count: root.routingDetailRuleMeta().length
+              expanded: root.routingDetailRulesOpen
+              cursorKey: "routing-detail-section:rules"
+              hasCursor: root.cursorActive && root.pageCursorKey === cursorKey
+              onToggled: root.toggleRoutingDetailSection("rules")
+              onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailRulesSection)
 
-              CursorSurface {
-                id: routingDetailRulesRow
-                readonly property string cursorKey: "routing-detail-section:rules"
+              Column {
                 width: parent.width
-                implicitHeight: Math.max(Style.space(44), routingDetailRulesHeader.implicitHeight + Style.space(12))
-                foreground: root.foreground
-                bordered: true
-                hasCursor: root.cursorActive && root.pageCursorKey === cursorKey
-                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailRulesRow)
+                spacing: Style.space(6)
 
-                MouseArea {
-                  anchors.fill: parent
-                  hoverEnabled: true
-                  cursorShape: Qt.PointingHandCursor
-                  onContainsMouseChanged: if (containsMouse) root.setPageCursorKey(parent.cursorKey)
-                  onClicked: root.toggleRoutingDetailSection("rules")
+                Flow {
+                  width: parent.width
+                  spacing: Style.space(4)
+
+                  Repeater {
+                    model: root.routingRuleFilters()
+
+                    delegate: Button {
+                      id: routingFilterButton
+                      required property var modelData
+                      readonly property string filterKey: String(modelData.key || "all")
+                      text: String(modelData.label || "") + " " + String(modelData.count || 0)
+                      foreground: root.foreground
+                      fontFamily: root.fontFamily
+                      fontSize: Style.font.caption
+                      verticalPadding: Style.space(4)
+                      horizontalPadding: Style.space(5)
+                      bordered: true
+                      selected: root.routingRuleFilter === filterKey
+                      hasCursor: root.cursorActive && root.pageCursorKey === "routing-rule-filter:" + filterKey
+                      onHovered: function(on) {
+                        if (on) root.setPageCursorKey("routing-rule-filter:" + filterKey)
+                      }
+                      onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingFilterButton)
+                      onClicked: root.routingRuleFilter = filterKey
+                    }
+                  }
                 }
 
-                RowLayout {
-                  id: routingDetailRulesHeader
-                  anchors.left: parent.left
-                  anchors.leftMargin: Style.space(10)
-                  anchors.right: parent.right
-                  anchors.rightMargin: Style.space(8)
-                  anchors.verticalCenter: parent.verticalCenter
-                  spacing: Style.space(8)
+                Repeater {
+                  model: root.routingDetailRuleRows()
 
-                  Text {
-                    Layout.fillWidth: true
-                    textFormat: Text.PlainText
-                    text: root.t("vpn.routingRules", "Rules")
-                    color: root.foreground
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.bodySmall
-                  }
-                  Text {
-                    textFormat: Text.PlainText
-                    text: String(root.routingDetailRules().length)
-                    color: root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                  }
-                  Text {
-                    textFormat: Text.PlainText
-                    text: root.routingDetailRulesOpen ? "󰅃" : "󰅂"
-                    color: root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.bodySmall
+                  delegate: Column {
+                    required property var modelData
+                    readonly property string caption: {
+                      var parts = []
+                      if (String(modelData.provider_behavior || "") !== "")
+                        parts.push(String(modelData.provider_behavior))
+                      if (Array.isArray(modelData.options) && modelData.options.length > 0)
+                        parts.push(modelData.options.join(", "))
+                      return parts.join(" · ")
+                    }
+                    width: parent ? parent.width : 0
+                    spacing: Style.space(1)
+
+                    RowLayout {
+                      width: parent.width
+                      spacing: Style.space(6)
+
+                      Text {
+                        Layout.preferredWidth: Style.space(82)
+                        textFormat: Text.PlainText
+                        text: root.routingRuleType(modelData.type)
+                        color: root.accent
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.caption
+                        font.bold: true
+                        elide: Text.ElideRight
+                      }
+
+                      Text {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        text: String(modelData.payload || "")
+                          || root.t("vpn.routingRuleMatch", "everything else")
+                        color: root.foreground
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.bodySmall
+                        elide: Text.ElideRight
+                      }
+
+                      Text {
+                        Layout.maximumWidth: Style.space(132)
+                        textFormat: Text.PlainText
+                        text: String(modelData.target || "")
+                        color: root.routingTargetColor(modelData.target)
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.caption
+                        font.bold: true
+                        elide: Text.ElideLeft
+                        horizontalAlignment: Text.AlignRight
+                      }
+                    }
+
+                    Text {
+                      visible: caption !== ""
+                      width: parent.width
+                      textFormat: Text.PlainText
+                      text: caption
+                      color: root.dim
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      elide: Text.ElideRight
+                    }
                   }
                 }
-              }
 
-              BorderSurface {
-                visible: root.routingDetailRulesOpen
-                width: parent.width
-                height: Style.space(220)
-                color: "transparent"
-                borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
-                radius: Style.cornerRadius
-
-                Flickable {
-                  anchors.fill: parent
-                  anchors.margins: Style.space(7)
-                  contentWidth: width
-                  contentHeight: routingDetailRulesText.implicitHeight
-                  clip: true
-                  flickableDirection: Flickable.VerticalFlick
-                  interactive: contentHeight > height
-
-                  Text {
-                    id: routingDetailRulesText
-                    width: parent.width
-                    textFormat: Text.PlainText
-                    text: root.routingDetailRulesText()
-                    color: root.foreground
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                    wrapMode: Text.Wrap
-                  }
+                Text {
+                  visible: root.routingDetailRuleRows().length === 0
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  text: root.t("vpn.routingNoRules", "No rules in this filter")
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
                 }
               }
             }
 
             // Rule providers
-            Column {
+            RoutingSection {
+              id: routingDetailProvidersSection
               visible: root.routingDetailProviders().length > 0
-              width: parent.width
-              spacing: Style.space(4)
-
-              CursorSurface {
-                id: routingDetailProvidersRow
-                readonly property string cursorKey: "routing-detail-section:providers"
-                width: parent.width
-                implicitHeight: Math.max(Style.space(44), routingDetailProvidersHeader.implicitHeight + Style.space(12))
-                foreground: root.foreground
-                bordered: true
-                hasCursor: root.cursorActive && root.pageCursorKey === cursorKey
-                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailProvidersRow)
-
-                MouseArea {
-                  anchors.fill: parent
-                  hoverEnabled: true
-                  cursorShape: Qt.PointingHandCursor
-                  onContainsMouseChanged: if (containsMouse) root.setPageCursorKey(parent.cursorKey)
-                  onClicked: root.toggleRoutingDetailSection("providers")
-                }
-
-                RowLayout {
-                  id: routingDetailProvidersHeader
-                  anchors.left: parent.left
-                  anchors.leftMargin: Style.space(10)
-                  anchors.right: parent.right
-                  anchors.rightMargin: Style.space(8)
-                  anchors.verticalCenter: parent.verticalCenter
-                  spacing: Style.space(8)
-
-                  Text {
-                    Layout.fillWidth: true
-                    textFormat: Text.PlainText
-                    text: root.t("vpn.routingRuleSets", "Rule sets")
-                    color: root.foreground
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.bodySmall
-                  }
-                  Text {
-                    textFormat: Text.PlainText
-                    text: String(root.routingDetailProviders().length)
-                    color: root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                  }
-                  Text {
-                    textFormat: Text.PlainText
-                    text: root.routingDetailProvidersOpen ? "󰅃" : "󰅂"
-                    color: root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.bodySmall
-                  }
-                }
-              }
+              title: root.t("vpn.routingRuleSets", "Rule sets")
+              count: root.routingDetailProviders().length
+              detail: root.routingDetailRulesetsLine()
+              expanded: root.routingDetailProvidersOpen
+              cursorKey: "routing-detail-section:providers"
+              hasCursor: root.cursorActive && root.pageCursorKey === cursorKey
+              onToggled: root.toggleRoutingDetailSection("providers")
+              onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailProvidersSection)
 
               Column {
-                visible: root.routingDetailProvidersOpen
                 width: parent.width
                 spacing: Style.space(8)
+
+                Text {
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  text: root.t("vpn.routingRuleSetsHint",
+                    "MRS is a compact mihomo set: domain matches domains, ipcidr matches subnets, classical can mix rules.")
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
 
                 Repeater {
                   model: root.routingDetailProviders()
@@ -3501,27 +4042,72 @@ Panel {
                   delegate: Column {
                     required property var modelData
                     width: parent ? parent.width : 0
-                    spacing: Style.space(1)
+                    spacing: Style.space(2)
 
-                    Text {
+                    RowLayout {
                       width: parent.width
-                      textFormat: Text.PlainText
-                      text: root.routingDetailProviderLine(modelData)
-                      color: root.foreground
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.bodySmall
-                      wrapMode: Text.Wrap
+                      spacing: Style.space(6)
+
+                      Text {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        text: String(modelData.name || "")
+                        color: root.foreground
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.bodySmall
+                        font.bold: true
+                        elide: Text.ElideRight
+                      }
+
+                      Text {
+                        Layout.preferredWidth: Style.space(150)
+                        textFormat: Text.PlainText
+                        text: root.routingDetailProviderLine(modelData)
+                        color: root.dim
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.caption
+                        elide: Text.ElideRight
+                        horizontalAlignment: Text.AlignRight
+                      }
                     }
-                    Text {
+
+                    RowLayout {
                       width: parent.width
-                      textFormat: Text.PlainText
-                      text: String(modelData.url || "")
-                      color: root.dim
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
-                      elide: Text.ElideMiddle
+                      spacing: Style.space(6)
+
+                      Text {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        text: root.routingProviderSource(modelData)
+                        color: root.dim
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.caption
+                        elide: Text.ElideMiddle
+                      }
+
+                      Text {
+                        textFormat: Text.PlainText
+                        text: root.routingProviderStatus(modelData)
+                        color: modelData.stale && root.routingDetailProvidersSelected()
+                          ? root.urgent : root.dim
+                        font.family: root.fontFamily
+                        font.pixelSize: Style.font.caption
+                        elide: Text.ElideRight
+                      }
                     }
                   }
+                }
+
+                Text {
+                  visible: !root.routingDetailProvidersSelected()
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  text: root.t("vpn.routingProvidersNeedSelection",
+                    "Select this profile to refresh its rule sets.")
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
                 }
 
                 Button {
@@ -3534,7 +4120,7 @@ Panel {
                   fontSize: Style.font.bodySmall
                   verticalPadding: Style.space(6)
                   bordered: true
-                  enabled: !!root.vpn && !root.vpn.busy
+                  enabled: !!root.vpn && !root.vpn.busy && root.routingDetailProvidersSelected()
                   opacity: enabled ? 1 : 0.55
                   hasCursor: root.cursorActive && root.pageCursorKey === "routing-detail-providers-refresh"
                   onHovered: function(on) { if (on) root.setPageCursorKey("routing-detail-providers-refresh") }
@@ -3545,81 +4131,171 @@ Panel {
             }
 
             // Proxy groups
-            Column {
+            RoutingSection {
+              id: routingDetailGroupsSection
               visible: root.routingDetailGroups().length > 0
-              width: parent.width
-              spacing: Style.space(4)
-
-              CursorSurface {
-                id: routingDetailGroupsRow
-                readonly property string cursorKey: "routing-detail-section:groups"
-                width: parent.width
-                implicitHeight: Math.max(Style.space(44), routingDetailGroupsHeader.implicitHeight + Style.space(12))
-                foreground: root.foreground
-                bordered: true
-                hasCursor: root.cursorActive && root.pageCursorKey === cursorKey
-                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailGroupsRow)
-
-                MouseArea {
-                  anchors.fill: parent
-                  hoverEnabled: true
-                  cursorShape: Qt.PointingHandCursor
-                  onContainsMouseChanged: if (containsMouse) root.setPageCursorKey(parent.cursorKey)
-                  onClicked: root.toggleRoutingDetailSection("groups")
-                }
-
-                RowLayout {
-                  id: routingDetailGroupsHeader
-                  anchors.left: parent.left
-                  anchors.leftMargin: Style.space(10)
-                  anchors.right: parent.right
-                  anchors.rightMargin: Style.space(8)
-                  anchors.verticalCenter: parent.verticalCenter
-                  spacing: Style.space(8)
-
-                  Text {
-                    Layout.fillWidth: true
-                    textFormat: Text.PlainText
-                    text: root.t("vpn.routingGroups", "Proxy groups")
-                    color: root.foreground
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.bodySmall
-                  }
-                  Text {
-                    textFormat: Text.PlainText
-                    text: String(root.routingDetailGroups().length)
-                    color: root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                  }
-                  Text {
-                    textFormat: Text.PlainText
-                    text: root.routingDetailGroupsOpen ? "󰅃" : "󰅂"
-                    color: root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.bodySmall
-                  }
-                }
-              }
+              title: root.t("vpn.routingGroups", "Proxy groups")
+              count: root.routingDetailGroups().length
+              detail: root.t("vpn.routingGroupsAppOwned", "PROXY and AUTO are managed by Omahomo")
+              expanded: root.routingDetailGroupsOpen
+              cursorKey: "routing-detail-section:groups"
+              hasCursor: root.cursorActive && root.pageCursorKey === cursorKey
+              onToggled: root.toggleRoutingDetailSection("groups")
+              onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailGroupsSection)
 
               Column {
-                visible: root.routingDetailGroupsOpen
                 width: parent.width
-                spacing: Style.space(4)
+                spacing: Style.space(6)
 
                 Repeater {
                   model: root.routingDetailGroups()
 
-                  delegate: Text {
+                  delegate: Column {
                     required property var modelData
                     width: parent ? parent.width : 0
-                    textFormat: Text.PlainText
-                    text: String(modelData.name || "") + " · " + String(modelData.type || "")
-                    color: root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                    wrapMode: Text.Wrap
+                    spacing: Style.space(1)
+
+                    Text {
+                      width: parent.width
+                      textFormat: Text.PlainText
+                      text: String(modelData.name || "")
+                      color: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.bodySmall
+                      font.bold: true
+                      elide: Text.ElideRight
+                    }
+
+                    Text {
+                      width: parent.width
+                      textFormat: Text.PlainText
+                      text: root.routingGroupLine(modelData)
+                      color: root.dim
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                      visible: root.routingGroupTargets(modelData) !== ""
+                      width: parent.width
+                      textFormat: Text.PlainText
+                      text: root.routingGroupTargets(modelData)
+                      color: root.accent
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      elide: Text.ElideRight
+                    }
                   }
+                }
+
+                Text {
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  text: root.t("vpn.routingGroupsHint",
+                    "These groups come from the profile. PROXY and AUTO are added by Omahomo and are not listed here.")
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+              }
+            }
+
+            // Configuration blocks: what the YAML asks for and what Omahomo
+            // actually lets it control.
+            RoutingSection {
+              id: routingDetailConfigSection
+              visible: root.routingDetailConfigBlocks().length > 0
+              title: root.t("vpn.routingConfig", "Config")
+              count: root.routingDetailConfigBlocks().length
+              detail: root.routingConfigSummary()
+              expanded: root.routingDetailConfigOpen
+              cursorKey: "routing-detail-section:config"
+              hasCursor: root.cursorActive && root.pageCursorKey === cursorKey
+              onToggled: root.toggleRoutingDetailSection("config")
+              onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailConfigSection)
+
+              Column {
+                width: parent.width
+                spacing: Style.space(8)
+
+                Repeater {
+                  model: ["used", "managed", "ignored", "unsupported"]
+
+                  delegate: Column {
+                    required property string modelData
+                    readonly property var statusRows: root.routingConfigRows(modelData)
+                    width: parent ? parent.width : 0
+                    spacing: Style.space(3)
+                    visible: statusRows.length > 0
+
+                    Text {
+                      width: parent.width
+                      textFormat: Text.PlainText
+                      text: root.routingConfigLabel(modelData).toUpperCase()
+                      color: modelData === "used" ? root.accent : root.dim
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      font.bold: true
+                    }
+
+                    Repeater {
+                      model: statusRows
+
+                      delegate: Column {
+                        required property var modelData
+                        width: parent ? parent.width : 0
+                        spacing: Style.space(1)
+
+                        RowLayout {
+                          width: parent.width
+                          spacing: Style.space(6)
+
+                          Text {
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: String(modelData.key || "")
+                            color: root.foreground
+                            font.family: root.fontFamily
+                            font.pixelSize: Style.font.bodySmall
+                            elide: Text.ElideRight
+                          }
+
+                          Text {
+                            visible: String(modelData.summary || "") !== ""
+                            textFormat: Text.PlainText
+                            text: String(modelData.summary || "")
+                            color: root.dim
+                            font.family: root.fontFamily
+                            font.pixelSize: Style.font.caption
+                            elide: Text.ElideRight
+                          }
+                        }
+
+                        Text {
+                          width: parent.width
+                          textFormat: Text.PlainText
+                          text: root.routingConfigReason(modelData.reason)
+                          color: root.dim
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.caption
+                          wrapMode: Text.Wrap
+                        }
+                      }
+                    }
+                  }
+                }
+
+                Text {
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  text: root.t("vpn.routingConfigHint",
+                    "The profile cannot change the port, TUN, DNS, sniffer, controller or allow-lan. Change those in Advanced.")
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
                 }
               }
             }
@@ -3950,7 +4626,10 @@ Panel {
               font.pixelSize: Style.font.bodySmall
               verticalPadding: Style.space(7)
               hasCursor: root.cursorActive && root.pageCursorKey === "editor-name"
-              onTextChanged: root.routingEditName = text
+              onTextChanged: {
+                root.routingEditName = text
+                root.routingEditError = ""
+              }
               Keys.onEscapePressed: function(event) {
                 root.leavePageField("editor-name", routingEditNameField)
                 event.accepted = true
@@ -3967,6 +4646,65 @@ Panel {
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               elide: Text.ElideMiddle
+            }
+
+            Column {
+              visible: root.routingEditId === ""
+              width: parent.width
+              spacing: Style.space(6)
+
+              PanelSectionHeader {
+                text: root.t("vpn.routingTemplate", "START FROM").toUpperCase()
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
+
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(6)
+
+                Repeater {
+                  model: [
+                    { key: "global" },
+                    { key: "rule-sets" },
+                    { key: "empty" }
+                  ]
+
+                  delegate: Button {
+                    id: routingTemplateButton
+                    required property var modelData
+                    readonly property string templateKey: String(modelData.key || "global")
+                    Layout.fillWidth: true
+                    text: templateKey === "global"
+                      ? root.t("vpn.routingTemplateGlobal", "Global")
+                      : (templateKey === "rule-sets"
+                        ? root.t("vpn.routingTemplateRuleSets", "Rule sets")
+                        : root.t("vpn.routingTemplateEmpty", "Empty"))
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.caption
+                    verticalPadding: Style.space(6)
+                    horizontalPadding: Style.space(3)
+                    bordered: true
+                    hasCursor: root.cursorActive && root.pageCursorKey === "editor-template:" + templateKey
+                    onHovered: function(on) {
+                      if (on) root.setPageCursorKey("editor-template:" + templateKey)
+                    }
+                    onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingTemplateButton)
+                    onClicked: root.applyRoutingTemplate(templateKey)
+                  }
+                }
+              }
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.t("vpn.routingTemplateHint", "The template replaces the current YAML.")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
             }
 
             PanelSeparator { foreground: root.foreground }
@@ -4024,6 +4762,307 @@ Panel {
                 onHovered: function(on) { if (on) root.setPageCursorKey("editor-format") }
                 onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingFormatButton)
                 onClicked: root.formatRoutingYaml()
+              }
+            }
+
+            RowLayout {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Button {
+                id: routingProviderToggle
+                Layout.fillWidth: true
+                text: root.routingProviderOpen
+                  ? root.t("vpn.routingQuickHide", "Hide")
+                  : root.t("vpn.routingAddRuleSet", "Add a rule set")
+                iconText: root.routingProviderOpen ? "󰅃" : "󰐕"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                verticalPadding: Style.space(6)
+                bordered: true
+                hasCursor: root.cursorActive && root.pageCursorKey === "editor-provider-toggle"
+                onHovered: function(on) { if (on) root.setPageCursorKey("editor-provider-toggle") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingProviderToggle)
+                onClicked: {
+                  if (root.routingProviderOpen) root.closeRoutingProviderForm()
+                  else root.openRoutingProviderForm()
+                }
+              }
+
+              Button {
+                id: routingCheckButton
+                Layout.fillWidth: true
+                text: root.routingCheckRunning
+                  ? root.t("vpn.checking", "Checking…")
+                  : root.t("vpn.routingCheck", "Check YAML")
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                verticalPadding: Style.space(6)
+                bordered: true
+                enabled: !root.routingCheckRunning
+                opacity: enabled ? 1 : 0.55
+                hasCursor: root.cursorActive && root.pageCursorKey === "editor-check"
+                onHovered: function(on) { if (on) root.setPageCursorKey("editor-check") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingCheckButton)
+                onClicked: root.checkRoutingDraft()
+              }
+            }
+
+            Text {
+              visible: root.routingCheckNotice !== "" || root.routingCheckError !== ""
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.routingCheckError !== "" ? root.routingCheckError : root.routingCheckNotice
+              color: root.routingCheckError !== "" ? root.urgent : root.accent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
+
+            Text {
+              visible: root.routingProviderNotice !== ""
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.routingProviderNotice
+              color: root.accent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
+
+            Column {
+              visible: root.routingProviderOpen
+              width: parent.width
+              spacing: Style.space(6)
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.t("vpn.routingRuleSetHint",
+                  "Use the rule-set URL from the provider. MRS is compact; domain = domains, ipcidr = subnets, classical = mixed rules.")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              TextField {
+                id: routingProviderNameField
+                width: parent.width
+                text: root.routingProviderName
+                placeholderText: root.t("vpn.routingProviderName", "Rule-set name, e.g. ads")
+                foreground: root.foreground
+                accent: root.accent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                verticalPadding: Style.space(7)
+                hasCursor: root.cursorActive && root.pageCursorKey === "editor-provider-name"
+                onTextChanged: {
+                  root.routingProviderName = text
+                  root.routingProviderError = ""
+                }
+                Keys.onEscapePressed: function(event) {
+                  root.leavePageField("editor-provider-name", routingProviderNameField)
+                  event.accepted = true
+                }
+              }
+
+              TextField {
+                id: routingProviderUrlField
+                width: parent.width
+                text: root.routingProviderUrl
+                placeholderText: root.t("vpn.routingProviderUrl", "https://…/rules.mrs")
+                foreground: root.foreground
+                accent: root.accent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                verticalPadding: Style.space(7)
+                hasCursor: root.cursorActive && root.pageCursorKey === "editor-provider-url"
+                onTextChanged: {
+                  root.routingProviderUrl = text
+                  root.routingProviderError = ""
+                  root.suggestRoutingProviderFormat()
+                }
+                Keys.onEscapePressed: function(event) {
+                  root.leavePageField("editor-provider-url", routingProviderUrlField)
+                  event.accepted = true
+                }
+              }
+
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(4)
+
+                Repeater {
+                  model: [
+                    { key: "domain", label: "Domain" },
+                    { key: "ipcidr", label: "IP" },
+                    { key: "classical", label: "Classical" }
+                  ]
+
+                  delegate: Button {
+                    id: routingBehaviorButton
+                    required property var modelData
+                    Layout.fillWidth: true
+                    text: modelData.label
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.caption
+                    verticalPadding: Style.space(5)
+                    horizontalPadding: Style.space(2)
+                    bordered: true
+                    selected: root.routingProviderBehavior === modelData.key
+                    hasCursor: root.cursorActive && root.pageCursorKey === "editor-provider-behavior:" + modelData.key
+                    onHovered: function(on) {
+                      if (on) root.setPageCursorKey("editor-provider-behavior:" + modelData.key)
+                    }
+                    onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingBehaviorButton)
+                    onClicked: {
+                      root.routingProviderBehavior = modelData.key
+                      root.routingProviderError = ""
+                    }
+                  }
+                }
+              }
+
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(4)
+
+                Repeater {
+                  model: ["mrs", "yaml", "text"]
+
+                  delegate: Button {
+                    id: routingFormatChoice
+                    required property string modelData
+                    Layout.fillWidth: true
+                    text: modelData.toUpperCase()
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.caption
+                    verticalPadding: Style.space(5)
+                    horizontalPadding: Style.space(2)
+                    bordered: true
+                    selected: root.routingProviderFormat === modelData
+                    hasCursor: root.cursorActive && root.pageCursorKey === "editor-provider-format:" + modelData
+                    onHovered: function(on) {
+                      if (on) root.setPageCursorKey("editor-provider-format:" + modelData)
+                    }
+                    onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingFormatChoice)
+                    onClicked: {
+                      root.routingProviderFormat = modelData
+                      root.routingProviderError = ""
+                    }
+                  }
+                }
+              }
+
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(6)
+
+                TextField {
+                  id: routingProviderIntervalField
+                  Layout.preferredWidth: Style.space(64)
+                  Layout.fillHeight: true
+                  text: root.routingProviderInterval
+                  foreground: root.foreground
+                  accent: root.accent
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  horizontalAlignment: TextInput.AlignHCenter
+                  verticalPadding: Style.space(7)
+                  validator: IntValidator { bottom: 1; top: 168 }
+                  hasCursor: root.cursorActive && root.pageCursorKey === "editor-provider-interval"
+                  onTextChanged: {
+                    root.routingProviderInterval = text
+                    root.routingProviderError = ""
+                  }
+                  Keys.onEscapePressed: function(event) {
+                    root.leavePageField("editor-provider-interval", routingProviderIntervalField)
+                    event.accepted = true
+                  }
+                }
+
+                Text {
+                  textFormat: Text.PlainText
+                  text: root.t("vpn.hours", "h")
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  Layout.alignment: Qt.AlignVCenter
+                }
+
+                TextField {
+                  id: routingProviderTargetField
+                  Layout.fillWidth: true
+                  Layout.fillHeight: true
+                  text: root.routingProviderTarget
+                  placeholderText: root.t("vpn.routingProviderTarget", "DIRECT, PROXY or a group name")
+                  foreground: root.foreground
+                  accent: root.accent
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  verticalPadding: Style.space(7)
+                  hasCursor: root.cursorActive && root.pageCursorKey === "editor-provider-target"
+                  onTextChanged: {
+                    root.routingProviderTarget = text
+                    root.routingProviderError = ""
+                  }
+                  Keys.onEscapePressed: function(event) {
+                    root.leavePageField("editor-provider-target", routingProviderTargetField)
+                    event.accepted = true
+                  }
+                  Keys.onReturnPressed: root.addRoutingProvider()
+                }
+              }
+
+              Text {
+                visible: root.routingProviderError !== ""
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.routingProviderError
+                color: root.urgent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(6)
+
+                Button {
+                  id: routingProviderAdd
+                  Layout.fillWidth: true
+                  text: root.t("vpn.routingProviderAdd", "Add rule set")
+                  foreground: root.accent
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.bodySmall
+                  verticalPadding: Style.space(6)
+                  bordered: true
+                  hasCursor: root.cursorActive && root.pageCursorKey === "editor-provider-add"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("editor-provider-add") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingProviderAdd)
+                  onClicked: root.addRoutingProvider()
+                }
+
+                Button {
+                  id: routingProviderCancel
+                  Layout.fillWidth: true
+                  text: root.t("vpn.cancel", "Cancel")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.bodySmall
+                  verticalPadding: Style.space(6)
+                  bordered: true
+                  hasCursor: root.cursorActive && root.pageCursorKey === "editor-provider-cancel"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("editor-provider-cancel") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingProviderCancel)
+                  onClicked: root.closeRoutingProviderForm()
+                }
               }
             }
 
@@ -4183,7 +5222,12 @@ Panel {
                     root.leavePageField("editor-yaml", routingEditYamlField)
                     event.accepted = true
                   }
-                  onTextChanged: root.routingEditYaml = text
+                  onTextChanged: {
+                    root.routingEditYaml = text
+                    root.routingEditError = ""
+                    root.routingCheckNotice = ""
+                    root.routingCheckError = ""
+                  }
                 }
               }
             }
@@ -5522,6 +6566,128 @@ Panel {
   // A thin scrollbar that only exists when the page can actually scroll. At
   // rest it fades out; hovering the panel, dragging it, or scrolling brings it
   // back. A page with nothing to scroll never draws one.
+  // One collapsible card for the routing details.  The header stays inside the
+  // same border as its content, so an expanded section never looks like a
+  // detached list of raw lines.
+  component RoutingSection: CursorSurface {
+    id: routingSection
+    property string title: ""
+    property int count: -1
+    property string detail: ""
+    property bool expanded: false
+    property string cursorKey: ""
+    signal toggled()
+
+    width: parent ? parent.width : 0
+    implicitHeight: sectionColumn.implicitHeight
+    foreground: root.foreground
+    bordered: true
+    hasCursor: false
+    default property alias sectionContent: sectionBody.data
+
+    Column {
+      id: sectionColumn
+      width: parent.width
+      spacing: 0
+
+      Item {
+        width: parent.width
+        implicitHeight: Math.max(Style.space(44), sectionHeader.implicitHeight + Style.space(12))
+
+        MouseArea {
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onContainsMouseChanged: {
+            if (containsMouse && routingSection.cursorKey !== "")
+              root.setPageCursorKey(routingSection.cursorKey)
+          }
+          onClicked: {
+            if (routingSection.cursorKey !== "") root.setPageCursorKey(routingSection.cursorKey)
+            routingSection.toggled()
+          }
+        }
+
+        RowLayout {
+          id: sectionHeader
+          anchors.left: parent.left
+          anchors.leftMargin: Style.space(10)
+          anchors.right: parent.right
+          anchors.rightMargin: Style.space(8)
+          anchors.verticalCenter: parent.verticalCenter
+          spacing: Style.space(8)
+
+          Column {
+            Layout.fillWidth: true
+            spacing: Style.space(1)
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: routingSection.title
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              elide: Text.ElideRight
+            }
+
+            Text {
+              visible: routingSection.detail !== ""
+              width: parent.width
+              textFormat: Text.PlainText
+              text: routingSection.detail
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              elide: Text.ElideRight
+            }
+          }
+
+          Text {
+            visible: routingSection.count >= 0
+            textFormat: Text.PlainText
+            text: String(routingSection.count)
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            Layout.alignment: Qt.AlignVCenter
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            text: routingSection.expanded ? "󰅃" : "󰅂"
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            Layout.alignment: Qt.AlignVCenter
+          }
+        }
+      }
+
+      PanelSeparator {
+        width: parent.width
+        visible: routingSection.expanded
+        foreground: root.foreground
+      }
+
+      Item {
+        width: parent.width
+        visible: routingSection.expanded
+        implicitHeight: routingSection.expanded
+          ? sectionBody.implicitHeight + Style.space(10)
+          : 0
+
+        Column {
+          id: sectionBody
+          x: Style.space(10)
+          y: Style.space(8)
+          width: parent.width - Style.space(20)
+          spacing: Style.space(8)
+        }
+      }
+    }
+  }
+
   component PanelScrollBar: ScrollBar {
     id: bar
     property var flick

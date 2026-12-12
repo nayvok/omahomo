@@ -24,17 +24,30 @@ class CatalogTests(unittest.TestCase):
                     self.assertTrue(isinstance(value, str) and value, key)
 
     def test_placeholders_survive_translation(self):
-        for key in (
-            "vpn.expires",
-            "vpn.trafficOf",
-            "vpn.routingIgnored",
-            "vpn.routingRuleSetsCount",
-            "vpn.routingRuleSetsCached",
-            "vpn.routingProviderEvery",
-            "vpn.routingMoreItems",
-        ):
+        keys = {
+            "vpn.expires": ("%1",),
+            "vpn.trafficOf": ("%1",),
+            "vpn.routingIgnored": ("%1",),
+            "vpn.routingRuleSetsCount": ("%1",),
+            "vpn.routingRuleSetsCached": ("%1",),
+            "vpn.routingProviderEvery": ("%1",),
+            "vpn.routingMoreItems": ("%1",),
+            "vpn.routingAutoChecked": ("%1",),
+            "vpn.routingAutoEvery": ("%1",),
+            "vpn.routingAutoNext": ("%1",),
+            "vpn.routingGroupMembers": ("%1",),
+            "vpn.routingGroupDefault": ("%1",),
+            "vpn.routingRuleSetsSummary": ("%1", "%2"),
+            "vpn.routingNextShort": ("%1",),
+            "vpn.routingProviderShortDays": ("%1",),
+            "vpn.routingProviderShortHours": ("%1",),
+            "vpn.routingConfigSummary": ("%1", "%2"),
+            "vpn.routingCheckOk": ("%1", "%2", "%3"),
+        }
+        for key, placeholders in keys.items():
             for name, catalog in self.catalogs.items():
-                self.assertIn("%1", catalog[key], "%s %s" % (name, key))
+                for placeholder in placeholders:
+                    self.assertIn(placeholder, catalog[key], "%s %s %s" % (name, key, placeholder))
 
 
 if __name__ == "__main__":

@@ -36,6 +36,28 @@ All notable changes to Omahomo are documented here. The format is based on
   the profile, refreshed by the core and can be updated manually from the
   details page. The built-in MRS catalogue code and its hard-coded sources are
   removed.
+- URL routing profiles can update automatically. The default is once every
+  24 hours; the interval is configurable from 1 to 168 hours, ETag and
+  Last-Modified are reused, and a `304` only moves the next-check time.
+  Updates of the selected profile are applied with the same rollback path as a
+  manual refresh; unselected profiles only update their cached YAML.
+- Routing details now use one bordered card per section instead of a header
+  above raw lines. Rules have type/payload/target rows and Direct/VPN/Block/
+  Groups filters; rule sets show behavior, format, interval, cache date and a
+  readable source label instead of the full URL; groups show type, members,
+  hidden/default state; a Config section explains which YAML keys are used,
+  managed by Omahomo or ignored. Rule-set cache age and the approximate next
+  refresh are visible, and an overdue set is marked only while its profile is
+  selected.
+- The routing editor starts from Global, Rule sets or Empty templates and has
+  a rule-set form for name, URL, behavior, format, interval and target. It
+  inserts the provider and its `RULE-SET` rule, and **Check YAML** validates a
+  draft without saving or changing the global error banner.
+- Routing profiles no longer pretend to own the inbound. The details page
+  explicitly reports ports, TUN, DNS, sniffer, controller, `allow-lan` and
+  related keys as managed by Omahomo; `proxies` and `proxy-providers` are
+  reported as coming from the active profile. The renderer's precedence is
+  unchanged.
 - Both built-in policies can now be renamed, edited as native mihomo YAML and
   reset to defaults. Their details page uses the same rules/providers/groups
   view and action row as imported profiles; the empty bottom area is gone.
@@ -53,8 +75,6 @@ All notable changes to Omahomo are documented here. The format is based on
   and cursor without reloading the profile.
 - Delete confirmation replaces the details action row instead of adding a
   second row, so **Delete** is not repeated next to **Delete profile**.
-- The collapsible **Rules**, **Rule sets** and **Proxy groups** rows are drawn as
-  bordered controls instead of plain text.
 - TUN now excludes RFC1918 ranges only in **Bypass LAN**. **Global** routes
   them through the tunnel like any other destination.
 - Routing sources accept GitHub file pages and rewrite them to the raw URL, so

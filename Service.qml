@@ -140,6 +140,9 @@ Item {
     if (value.indexOf("subscription has too many servers") !== -1 || value.indexOf("profile has too many servers") !== -1) return t("vpn.subscriptionTooMany", "The subscription has too many servers")
     if (value.indexOf("profile server name is too long") !== -1 || value.indexOf("profile server name contains control") !== -1 || value.indexOf("duplicate server names") !== -1 || value.indexOf("reserved server name") !== -1 || value.indexOf("empty server name") !== -1) return t("vpn.subscriptionInvalid", "The subscription contains invalid server names")
     if (value.indexOf("unknown routing profile") !== -1) return t("vpn.routingUnknown", "Routing profile not found")
+    if (value.indexOf("routing profile is not selected") !== -1) return t("vpn.routingNotSelected", "Select this routing profile first")
+    if (value.indexOf("built-in routing cannot auto-update") !== -1) return t("vpn.routingNoAuto", "Built-in routing does not update from a link")
+    if (value.indexOf("routing update interval is invalid") !== -1) return t("vpn.updateIntervalInvalid", "Interval must be 1–168 hours")
     if (value.indexOf("routing profile has no update url") !== -1) return t("vpn.routingNoUrl", "This routing profile has no update link")
     if (value.indexOf("routing profile has no rule providers") !== -1) return t("vpn.routingNoProviders", "This routing profile has no rule providers")
     if (value.indexOf("controller unavailable") !== -1) return t("vpn.coreUnavailable", "Connect first: the core is not running")
@@ -306,7 +309,7 @@ Item {
     // interval and returns immediately when nothing is due.
     interval: 15 * 60 * 1000
     repeat: true
-    running: root.installed && root.hasProfiles
+    running: root.installed && (root.hasProfiles || root.routingProfiles.length > 0)
     onTriggered: if (!root.autoconnectRunning) root.refreshDue(true)
   }
 
@@ -518,7 +521,8 @@ Item {
           // A row can outlive a profile for one status poll.  Treat that as a
           // stale UI, not a VPN failure: refresh the list instead of painting
           // an error banner that survives the next screen change.
-          if (actionError.indexOf("unknown routing profile") !== -1) {
+          if (actionError.indexOf("unknown routing profile") !== -1
+              || actionError.indexOf("routing profile is not selected") !== -1) {
             Qt.callLater(function() { root.refresh() })
           } else if (payload.code !== "busy" && root.actionName !== "refresh-due") {
             // Another bar instance winning the shared helper lock is transient;
@@ -538,6 +542,22 @@ Item {
       // Apply first, then release busy/pending so the UI never shows a
       // half-applied state between the two.
       var wasRouting = root.actionName === "routing" || root.actionName === "setting"
+      var routingDueChanged = false
+      if (root.actionName === "refresh-due" && payload && payload.summary
+          && root.routingDetailFor !== "") {
+        var routingIds = []
+        if (Array.isArray(payload.summary.routing_updated))
+          routingIds = routingIds.concat(payload.summary.routing_updated)
+        if (Array.isArray(payload.summary.routing_checked))
+          routingIds = routingIds.concat(payload.summary.routing_checked)
+        if (Array.isArray(payload.summary.routing_failed)) {
+          for (var failedIndex = 0; failedIndex < payload.summary.routing_failed.length; failedIndex++) {
+            var failure = payload.summary.routing_failed[failedIndex]
+            if (failure && failure.id) routingIds.push(String(failure.id))
+          }
+        }
+        routingDueChanged = routingIds.indexOf(root.routingDetailFor) !== -1
+      }
       root.busy = false
       root.testing = false
       root.subscribing = false
@@ -545,7 +565,9 @@ Item {
       root.pendingLayer = ""
       root.actionName = ""
       if (applied) root.maybeScheduleReconcile()
-      if (wasRouting && root.routingDetailFor !== "") root.loadRoutingDetail(root.routingDetailFor)
+      if ((wasRouting || routingDueChanged) && root.routingDetailFor !== "") {
+        root.loadRoutingDetail(root.routingDetailFor)
+      }
       root.refresh()
     }
   }
@@ -624,15 +646,27 @@ Item {
     )
   }
 
+  function setRoutingOptions(id, options) {
+    var value = String(id || "")
+    if (value === "" || busy || !options || typeof options !== "object") return false
+    if (!hasRoutingId(value)) return false
+    return startAction(
+      ["routing", "set-options", value, "--stdin"],
+      JSON.stringify(options) + "\n",
+      "routing"
+    )
+  }
+
   function refreshDue(startup) {
-    if (busy || !installed || !hasProfiles) return false
+    if (busy || !installed || (!hasProfiles && routingProfiles.length === 0)) return false
     var args = ["profile", "refresh-due"]
     if (startup === true) args.push("--startup")
     return startAction(args, "", "refresh-due")
   }
 
   function maybeStartupRefresh() {
-    if (startupRefreshDone || !statusReady || !installed || !hasProfiles) return false
+    if (startupRefreshDone || !statusReady || !installed
+        || (!hasProfiles && routingProfiles.length === 0)) return false
     // Let autoconnect finish first: starting a refresh would take the action
     // slot and make the login connect give up.
     if (busy || autoconnectRunning) return false
@@ -740,6 +774,7 @@ Item {
   function refreshRoutingProviders(id) {
     var value = String(id || "")
     if (value === "" || busy || !hasRoutingId(value)) return false
+    if (String(root.routingId || "") !== value) return false
     return startAction(["routing", "providers-refresh", value], "", "routing")
   }
 

@@ -119,3 +119,35 @@ assert.strictEqual(
 )
 assert.strictEqual(Model.formatRoutingRules("rules:\n  - MATCH,PROXY\n"), "rules:\n  - MATCH,PROXY\n")
 console.log("routing format tests passed")
+
+// Routing templates, rule-set builder and detail filters.
+assert.ok(Model.routingTemplate("global").includes("MATCH,PROXY"))
+assert.ok(Model.routingTemplate("rule-sets").includes("rule-providers:"))
+assert.ok(Model.routingTemplate("empty").includes("MATCH,PROXY"))
+assert.strictEqual(Model.routingProviderName("ads"), true)
+assert.strictEqual(Model.routingProviderName("bad name"), false)
+assert.strictEqual(Model.routingProviderFormatFromUrl("https://e.test/a.mrs"), "mrs")
+assert.strictEqual(Model.routingProviderFormatFromUrl("https://e.test/a.yaml?x=1"), "yaml")
+assert.strictEqual(Model.routingProviderFormatFromUrl("https://e.test/a.txt"), "text")
+const providerBlock = Model.routingProviderBlock({
+  name: "ads", url: "https://e.test/ads.mrs", behavior: "domain",
+  format: "mrs", interval_hours: 24, target: "REJECT"
+})
+assert.ok(providerBlock.includes("  ads:"))
+assert.ok(providerBlock.includes("    interval: 86400"))
+assert.ok(providerBlock.includes("    proxy: \"REJECT\""))
+assert.strictEqual(Model.routingProviderBlock({
+  name: "bad name", url: "https://e.test/a.mrs", behavior: "domain",
+  format: "mrs", interval_hours: 24, target: "REJECT"
+}), "")
+const withProvider = Model.insertRoutingProvider("rules:\n  - MATCH,PROXY\n", providerBlock)
+assert.ok(withProvider.startsWith("rule-providers:\n  ads:"))
+assert.ok(withProvider.includes("rules:\n  - MATCH,PROXY"))
+assert.ok(Model.routingProviderNameTaken(withProvider, "ads"))
+assert.strictEqual(Model.routingProviderNameTaken(withProvider, "other"), false)
+assert.strictEqual(Model.routingRuleMatches({ target: "DIRECT" }, "direct"), true)
+assert.strictEqual(Model.routingRuleMatches({ target: "REJECT" }, "block"), true)
+assert.strictEqual(Model.routingRuleMatches({ target: "PROXY" }, "proxy"), true)
+assert.strictEqual(Model.routingRuleMatches({ target: "Streaming" }, "groups"), true)
+assert.strictEqual(Model.routingRuleMatches({ target: "Streaming" }, "direct"), false)
+console.log("routing creation tests passed")

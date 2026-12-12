@@ -324,6 +324,128 @@ function formatRoutingRules(yaml) {
   return changed ? lines.join("\n") : text
 }
 
+// Starting documents for the routing editor.  Keep them small: the editor is
+// still YAML, the templates only remove the "empty page" problem.
+function routingTemplate(kind) {
+  var name = String(kind || "global")
+  if (name === "rule-sets") {
+    return [
+      "# Replace the example URL with a mihomo rule-set URL.",
+      "rule-providers:",
+      "  example:",
+      "    type: http",
+      "    behavior: domain",
+      "    format: mrs",
+      "    url: \"https://example.com/rules.mrs\"",
+      "    path: \"./ruleset/example.mrs\"",
+      "    interval: 86400",
+      "    proxy: AUTO",
+      "rules:",
+      "  - RULE-SET,example,DIRECT",
+      "  - MATCH,PROXY",
+      ""
+    ].join("\n")
+  }
+  if (name === "empty") return "rules:\n  - MATCH,PROXY\n"
+  return "# All traffic uses the selected server.\nrules:\n  - MATCH,PROXY\n"
+}
+
+function routingProviderName(value) {
+  return /^[A-Za-z0-9_-]{1,64}$/.test(String(value || ""))
+}
+
+function routingProviderNameTaken(yaml, name) {
+  var wanted = String(name || "")
+  if (wanted === "") return false
+  var lines = String(yaml || "").replace(/\r\n/g, "\n").split("\n")
+  for (var i = 0; i < lines.length; i++) {
+    if (new RegExp("^  " + wanted.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ":\\s*$").test(lines[i])) return true
+  }
+  return false
+}
+
+function routingProviderFormatFromUrl(url) {
+  var value = String(url || "").split("?")[0].toLowerCase()
+  if (/\.ya?ml$/.test(value)) return "yaml"
+  if (/\.txt$/.test(value)) return "text"
+  return "mrs"
+}
+
+function routingProviderBlock(fields) {
+  var data = fields || {}
+  var name = String(data.name || "")
+  var behavior = String(data.behavior || "domain").toLowerCase()
+  var format = String(data.format || "mrs").toLowerCase()
+  var url = String(data.url || "")
+  var target = String(data.target || "PROXY")
+  var hours = intValue(data.interval_hours, 24)
+  if (!routingProviderName(name) || url === "" || target === "") return ""
+  if (["domain", "ipcidr", "classical"].indexOf(behavior) === -1) return ""
+  if (["mrs", "yaml", "text"].indexOf(format) === -1) return ""
+  hours = Math.max(1, Math.min(168, hours))
+  var extension = format === "mrs" ? "mrs" : (format === "yaml" ? "yaml" : "txt")
+  return [
+    "  " + name + ":",
+    "    type: http",
+    "    behavior: " + behavior,
+    "    format: " + format,
+    "    url: " + JSON.stringify(url),
+    "    path: " + JSON.stringify("./ruleset/" + name + "." + extension),
+    "    interval: " + String(hours * 3600),
+    "    proxy: " + JSON.stringify(target),
+    ""
+  ].join("\n")
+}
+
+// Insert a provider block before the next top-level key.  When the document
+// has no rule-providers section, put it immediately before rules.
+function insertRoutingProvider(yaml, block) {
+  var text = String(yaml || "").replace(/\r\n/g, "\n")
+  var snippet = String(block || "").replace(/\r\n/g, "\n")
+  if (snippet === "") return text
+  var trailing = text.charAt(text.length - 1) === "\n"
+  var lines = text.split("\n")
+  if (trailing) lines.pop()
+  var header = -1
+  for (var i = 0; i < lines.length; i++) {
+    if (/^rule-providers:\s*$/.test(lines[i])) { header = i; break }
+  }
+  if (header !== -1) {
+    var insertAt = lines.length
+    for (i = header + 1; i < lines.length; i++) {
+      if (/^[A-Za-z][A-Za-z0-9_-]*:/.test(lines[i])) { insertAt = i; break }
+    }
+    lines.splice(insertAt, 0, snippet.replace(/\n$/, ""))
+    return lines.join("\n") + (trailing ? "\n" : "")
+  }
+  var rules = -1
+  for (i = 0; i < lines.length; i++) {
+    if (/^rules:\s*$/.test(lines[i])) { rules = i; break }
+  }
+  var addition = ["rule-providers:", snippet.replace(/\n$/, "")]
+  if (rules === -1) {
+    while (lines.length > 0 && lines[lines.length - 1].trim() === "") lines.pop()
+    lines = lines.concat(addition)
+  } else {
+    lines.splice(rules, 0, addition[0], addition[1])
+  }
+  return lines.join("\n") + "\n"
+}
+
+function routingRuleMatches(meta, filter) {
+  var target = String((meta && meta.target) || "")
+  var value = String(filter || "all")
+  if (value === "all") return true
+  if (value === "direct") return target === "DIRECT"
+  if (value === "block") return target.indexOf("REJECT") === 0
+  if (value === "proxy") return target === "PROXY" || target === "AUTO"
+  if (value === "groups") {
+    return target !== "DIRECT" && target.indexOf("REJECT") !== 0
+      && target !== "PROXY" && target !== "AUTO"
+  }
+  return true
+}
+
 // The indentation a new line should get after Enter in the YAML editor.
 function routingNewlineIndent(text, cursor) {
   var value = String(text || "")
@@ -365,6 +487,13 @@ if (typeof module !== "undefined") {
     routingRule: routingRule,
     insertRoutingRule: insertRoutingRule,
     formatRoutingRules: formatRoutingRules,
-    routingNewlineIndent: routingNewlineIndent
+    routingNewlineIndent: routingNewlineIndent,
+    routingTemplate: routingTemplate,
+    routingProviderName: routingProviderName,
+    routingProviderNameTaken: routingProviderNameTaken,
+    routingProviderFormatFromUrl: routingProviderFormatFromUrl,
+    routingProviderBlock: routingProviderBlock,
+    insertRoutingProvider: insertRoutingProvider,
+    routingRuleMatches: routingRuleMatches
   }
 }
