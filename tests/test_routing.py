@@ -273,7 +273,15 @@ class RoutingStateTests(IsolatedCase):
             routing.normalize_source(
                 "https://raw.githubusercontent.com/hydraponique/roscomvpn-routing/refs/heads/main/MIHOMO/default.yaml"
             ),
-            "https://raw.githubusercontent.com/hydraponique/roscomvpn-routing/refs/heads/main/MIHOMO/default.yaml",
+            "https://raw.githubusercontent.com/hydraponique/roscomvpn-routing/main/MIHOMO/default.yaml",
+        )
+        self.assertEqual(
+            routing.normalize_source(
+                "https://github.com/hydraponique/roscomvpn-routing/blob/main/MIHOMO/default.yaml"
+            ),
+            routing.normalize_source(
+                "https://raw.githubusercontent.com/hydraponique/roscomvpn-routing/refs/heads/main/MIHOMO/default.yaml"
+            ),
         )
 
     def test_github_import_uses_raw_url_and_repository_name(self):
@@ -320,6 +328,20 @@ class RoutingStateTests(IsolatedCase):
         ):
             again, _ = routing.import_value(st, "https://example.test/r.yaml")
         self.assertEqual(again["name"], "RoscomVPN default")
+
+    def test_blob_and_refs_raw_url_are_the_same_source(self):
+        st = state.load()
+        raw = "https://raw.githubusercontent.com/o/r/refs/heads/main/default.yaml"
+        blob = "https://github.com/o/r/blob/main/default.yaml"
+        with mock.patch.object(
+            subscription, "fetch", return_value=(NATIVE, {}, raw)
+        ) as fetch:
+            first, _ = routing.import_value(st, raw, "Remote")
+            second, _ = routing.import_value(st, blob)
+        self.assertEqual(first["id"], second["id"])
+        self.assertEqual(second["name"], "Remote")
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual(len(st["routing_profiles"]), 1)
 
     def test_url_import_and_refresh(self):
         st = state.load()

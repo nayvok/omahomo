@@ -915,6 +915,15 @@ def normalize_source(url):
                     urllib.parse.quote(urllib.parse.unquote(ref), safe=""),
                     quoted,
                 )
+    if host == "raw.githubusercontent.com" and len(parts) >= 4:
+        # raw URLs for the same file exist with and without refs/heads.  Treat
+        # them as one source so adding a blob page cannot create a duplicate.
+        if parts[2] == "refs" and parts[3] == "heads":
+            tail = "/".join(parts[4:])
+            if tail:
+                return "https://raw.githubusercontent.com/%s/%s/%s" % (
+                    parts[0], parts[1], tail
+                )
     return text
 
 
@@ -945,7 +954,15 @@ def _store_profile(st, parsed, name, source, url, etag="", last_modified=""):
     profile_id = _profile_id(url, parsed.get("yaml") or "", name)
     existing = find(st, profile_id)
     if existing is None and url:
-        existing = next((item for item in _profiles(st) if item.get("url") == url), None)
+        existing = next(
+            (
+                item
+                for item in _profiles(st)
+                if item.get("url")
+                and normalize_source(item.get("url")) == normalize_source(url)
+            ),
+            None,
+        )
     if existing is None and not url:
         existing = next(
             (
@@ -1026,7 +1043,12 @@ def import_value(st, value, name=""):
         if body is None:
             raise RoutingError("routing source returned no content")
         existing = next(
-            (item for item in _profiles(st) if item.get("url") == url),
+            (
+                item
+                for item in _profiles(st)
+                if item.get("url")
+                and normalize_source(item.get("url")) == url
+            ),
             None,
         )
         # Re-importing the same source must not overwrite a name the user has
