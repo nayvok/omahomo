@@ -1270,7 +1270,12 @@ Panel {
   function saveRoutingEditor() {
     if (!vpn || vpn.busy || root.routingEditPending) return
     var name = root.routingEditName.trim()
-    var yaml = root.routingEditYaml.trim()
+    var yaml = Model.formatRoutingRules(root.routingEditYaml).trim()
+    if (yaml !== root.routingEditYaml.trim()) {
+      root.routingEditYaml = yaml
+      var content = root.contentItem()
+      if (content && content.routingEditYamlField) content.routingEditYamlField.text = yaml
+    }
     if (name === "") {
       routingEditError = root.t("vpn.routingCreateEmpty", "Enter a profile name")
       return
@@ -3250,6 +3255,7 @@ Panel {
                 width: parent.width
                 implicitHeight: Math.max(Style.space(44), routingDetailRulesHeader.implicitHeight + Style.space(12))
                 foreground: root.foreground
+                bordered: true
                 hasCursor: root.cursorActive && root.pageCursorKey === cursorKey
                 onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailRulesRow)
 
@@ -3338,6 +3344,7 @@ Panel {
                 width: parent.width
                 implicitHeight: Math.max(Style.space(44), routingDetailProvidersHeader.implicitHeight + Style.space(12))
                 foreground: root.foreground
+                bordered: true
                 hasCursor: root.cursorActive && root.pageCursorKey === cursorKey
                 onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailProvidersRow)
 
@@ -3449,6 +3456,7 @@ Panel {
                 width: parent.width
                 implicitHeight: Math.max(Style.space(44), routingDetailGroupsHeader.implicitHeight + Style.space(12))
                 foreground: root.foreground
+                bordered: true
                 hasCursor: root.cursorActive && root.pageCursorKey === cursorKey
                 onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailGroupsRow)
 

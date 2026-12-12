@@ -140,7 +140,8 @@ refresh from their source; pasted profiles and both built-ins are editable in
 place. The editor keeps the profile name in an editable field, with **Cancel**
 and **Save** in the header. For a common edit, **Add a rule** takes a domain, IP
 or subnet and inserts the native rule before `MATCH`; **Format rules** aligns
-the rules list. Enter and Tab keep the two-space indentation while typing YAML.
+the rules list; **Save** applies the same alignment automatically. Enter and Tab
+keep the two-space indentation while typing YAML.
 The URL must be public, use HTTPS and return at most 512 KiB. Other top-level
 keys are ignored and listed in the details page, so a full mihomo profile can
 be used as a routing source:
