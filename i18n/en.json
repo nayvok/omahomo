@@ -110,7 +110,7 @@
   "vpn.routingAddHint": "Native mihomo routing: rules, proxy-groups, rule-providers. Other formats are not imported.",
   "vpn.routingSaved": "Routing profile saved",
   "vpn.routingSelected": "Selected",
-  "vpn.routingPickHint": "Select this profile in the routing list to use it.",
+  "vpn.routingPickHint": "Select this profile in the routing list.",
   "vpn.routingEdit": "Edit profile",
   "vpn.routingEditProfile": "Edit profile",
   "vpn.routingNewProfile": "New profile",

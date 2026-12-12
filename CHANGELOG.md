@@ -38,6 +38,8 @@ All notable changes to Omahomo are documented here. The format is based on
   removed.
 - TUN now excludes RFC1918 ranges only in **Bypass LAN**. **Global** routes
   them through the tunnel like any other destination.
+- Routing details for an unselected built-in policy now point to the routing
+  list, matching the hint on imported profiles.
 - Every panel page now shares the main page's keyboard cursor: `j`/`k` and
   arrows move, `h`/`l` move inside the TUN stack, `Enter` opens a field or
   action, and `Esc` leaves a field or goes back. Settings opens on the current

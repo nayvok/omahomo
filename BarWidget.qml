@@ -3093,7 +3093,8 @@ Panel {
             }
 
             Text {
-              visible: !root.routingDetailBuiltin() && !root.routingDetailLoading()
+              visible: !root.routingDetailLoading()
+                && root.routingDetailCurrent() !== null
                 && !root.routingOptionSelected(root.routingDetailId)
               width: parent.width
               textFormat: Text.PlainText

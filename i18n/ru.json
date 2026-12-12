@@ -112,7 +112,7 @@
   "vpn.routingAddHint": "Нативная маршрутизация mihomo: rules, proxy-groups, rule-providers. Другие форматы не импортируются.",
   "vpn.routingSaved": "Профиль маршрутизации сохранён",
   "vpn.routingSelected": "Выбран",
-  "vpn.routingPickHint": "Выбери этот профиль в списке маршрутизации, чтобы применять его.",
+  "vpn.routingPickHint": "Выбери этот профиль в списке маршрутизации.",
   "vpn.routingEdit": "Изменить профиль",
   "vpn.routingEditProfile": "Изменить профиль",
   "vpn.routingNewProfile": "Новый профиль",
