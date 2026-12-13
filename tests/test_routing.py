@@ -119,6 +119,12 @@ class RoutingParseTests(unittest.TestCase):
         self.assertIn("rule-providers:", parsed["providers"])
         self.assertIn("interval: 7200", parsed["providers"])
 
+    def test_escaped_newline_in_a_rule_is_rejected(self):
+        with self.assertRaisesRegex(routing.RoutingError, "control characters"):
+            routing.parse_yaml(
+                'rules:\n  - "DOMAIN-SUFFIX,example.com,DIRECT,no-resolve\\nallow-lan: true"\n'
+            )
+
     def test_flow_style_rules_and_groups(self):
         parsed = routing.parse_yaml(
             """\

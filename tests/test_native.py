@@ -153,6 +153,53 @@ rule-providers:
                 source.replace("type: http", "type: file"), "s", "/tmp/c.sock"
             )
 
+    def test_group_name_cannot_inject_a_generated_rule(self):
+        source = """\
+proxies:
+  - name: A
+    type: socks5
+    server: 127.0.0.1
+    port: 1080
+proxy-groups:
+  - name: "G\\nallow-lan: true"
+    type: select
+    proxies: [A]
+"""
+        with self.assertRaisesRegex(ValueError, "group name"):
+            config.compose_native(source, "s", "/tmp/c.sock")
+
+    def test_provider_name_cannot_escape_the_ruleset_directory(self):
+        block = """\
+rule-providers:
+  ../../.ssh/authorized_keys:
+    type: http
+    behavior: domain
+    format: text
+    url: https://example.test/rules.txt
+    path: ../../.ssh/authorized_keys
+"""
+        with self.assertRaisesRegex(ValueError, "name is invalid"):
+            config._secure_rule_providers(block)
+        source = """\
+proxies:
+  - name: "A"
+    type: vless
+    server: a.example
+    port: 443
+    uuid: 11111111-1111-1111-1111-111111111111
+rules:
+  - MATCH,DIRECT
+rule-providers:
+  ../../.ssh/authorized_keys:
+    type: http
+    behavior: domain
+    format: text
+    url: https://example.test/rules.txt
+    path: ../../.ssh/authorized_keys
+"""
+        with self.assertRaisesRegex(ValueError, "name is invalid"):
+            config.compose_native(source, "s", "/tmp/c.sock")
+
     def test_proxy_providers_are_rejected(self):
         with self.assertRaises(ValueError):
             config.compose_native(

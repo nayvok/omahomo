@@ -529,6 +529,10 @@ def _parse_rules(lines):
             continue
         if len(value) > MAX_RULE_LENGTH:
             raise RoutingError("routing rule is too long")
+        if any(ord(char) < 32 or ord(char) == 127 for char in value):
+            raise RoutingError("routing rule contains control characters")
+        if value[0] in "&*!|>":
+            raise RoutingError("routing rule uses an unsupported YAML feature")
         rules.append(value)
         if len(rules) > MAX_RULES:
             raise RoutingError("routing yaml has too many rules")
@@ -547,9 +551,14 @@ def _parse_plain_rules(lines):
             text = text[2:].strip()
         if not text:
             continue
-        if len(text) > MAX_RULE_LENGTH:
+        value = _unquote(text)
+        if len(value) > MAX_RULE_LENGTH:
             raise RoutingError("routing rule is too long")
-        rules.append(_unquote(text))
+        if any(ord(char) < 32 or ord(char) == 127 for char in value):
+            raise RoutingError("routing rule contains control characters")
+        if value and value[0] in "&*!|>":
+            raise RoutingError("routing rule uses an unsupported YAML feature")
+        rules.append(value)
         if len(rules) > MAX_RULES:
             raise RoutingError("routing yaml has too many rules")
     if not rules:

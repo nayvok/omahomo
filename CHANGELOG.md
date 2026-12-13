@@ -6,6 +6,16 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+## 1.8.1 - 2026-12-13
+
+- Native mihomo profiles can no longer use a rule-provider name with `..` or
+  slashes to escape the ruleset cache directory, or a quoted proxy-group name
+  with an escaped newline to inject a top-level mihomo key (for example
+  `allow-lan` or `external-controller`) into the generated config. Both are
+  rejected with a clear validation error.
+- Routing rules that decode to control characters or a YAML indicator after
+  unquoting are rejected instead of being silently dropped.
+
 ## 1.8.0 - 2026-12-13
 
 - Routing profiles now accept flow-style YAML for `rules`, `proxy-groups`,

@@ -690,7 +690,19 @@ def compose_native(source, secret, socket_path, settings=None, profile=None):
 
     rules = blocks.get("rules", "")
     if not rules:
-        blocks["rules"] = "rules:\n  - MATCH,%s\n" % main_name
+        # ``main_name`` is a provider group name and goes into a generated
+        # MATCH rule. A quoted name may decode to a newline; without this
+        # check it would terminate the rule and inject a top-level key such
+        # as ``allow-lan: true`` or ``external-controller``.
+        target = str(main_name or "")
+        if (
+            not target
+            or len(target) > 120
+            or any(char in target for char in ",\r\n")
+            or any(ord(char) < 32 or ord(char) == 127 for char in target)
+        ):
+            raise ValueError("profile has an invalid proxy group name")
+        blocks["rules"] = "rules:\n  - MATCH,%s\n" % target
     else:
         blocks["rules"] = rules
 
@@ -811,6 +823,11 @@ def _secure_rule_providers(block):
         if indent == entry_indent:
             if "{" in stripped:
                 raise ValueError("native rule-providers must use block style")
+            # The provider name becomes part of the cache path. A name such as
+            # ``../../.ssh/authorized_keys`` would otherwise escape the
+            # runtime directory even when the path field is rewritten.
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key):
+                raise ValueError("native rule-provider name is invalid")
             current = {"key": key, "indent": indent, "format": "mrs", "fields": []}
             entries.append(current)
             field_indent = None
@@ -865,7 +882,11 @@ def _rules_block(rules):
     rows = []
     for rule in rules or []:
         text = str(rule or "").strip()
-        if not text or "\n" in text or "\r" in text or len(text) > 400:
+        if (
+            not text
+            or len(text) > 400
+            or any(ord(char) < 32 or ord(char) == 127 for char in text)
+        ):
             continue
         rows.append("  - %s\n" % text)
         if len(rows) >= 5000:
