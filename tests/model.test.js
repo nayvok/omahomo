@@ -151,3 +151,33 @@ assert.strictEqual(Model.routingRuleMatches({ target: "PROXY" }, "proxy"), true)
 assert.strictEqual(Model.routingRuleMatches({ target: "Streaming" }, "groups"), true)
 assert.strictEqual(Model.routingRuleMatches({ target: "Streaming" }, "direct"), false)
 console.log("routing creation tests passed")
+
+// DNS presets, text fields and source labels.
+assert.strictEqual(Model.dnsPresetServers("remote", "cloudflare")[0], "https://1.1.1.1/dns-query")
+assert.strictEqual(Model.dnsPresetServers("remote", "yandex").length, 0)
+assert.deepStrictEqual(Model.dnsPresetServers("direct", "system"), ["system"])
+assert.deepStrictEqual(Model.dnsSplitServers("1.1.1.1, system  https://dns.google/dns-query"), [
+  "1.1.1.1", "system", "https://dns.google/dns-query"
+])
+assert.strictEqual(Model.dnsServersText(["1.1.1.1", "8.8.8.8"]), "1.1.1.1, 8.8.8.8")
+assert.strictEqual(Model.dnsPresetFor("remote", ["https://dns.google/dns-query"]), "google")
+assert.strictEqual(Model.dnsPresetFor("remote", ["https://example.test/dns-query"]), "custom")
+assert.strictEqual(Model.dnsSourceLabel("auto"), "Auto")
+assert.strictEqual(Model.dnsSourceLabel("profile"), "Profile")
+assert.strictEqual(Model.dnsSummary({ effective: "managed" }), "Omahomo")
+assert.ok(Model.dnsWarningText("profile-dns-unusable").includes("disabled"))
+assert.ok(Model.dnsWarningText("profile-dns-requires-rules").includes("Profile rules"))
+assert.ok(Model.dnsWarningText("system-dns-tun").includes("TUN"))
+console.log("dns model tests passed")
+
+// Indented provider maps stay valid when a rule set is appended.
+const fourSpace = "rule-providers:\n    ads:\n        type: http\n        behavior: domain\n        url: \"https://example.test/ads.mrs\"\n        path: \"./ruleset/ads.mrs\"\nrules:\n  - MATCH,PROXY\n"
+const block = Model.routingProviderBlock({ name: "tracker", url: "https://example.test/t.mrs" })
+const inserted = Model.insertRoutingProvider(fourSpace, block)
+assert.ok(inserted.includes("\n    tracker:\n        type: http"), inserted)
+assert.ok(Model.routingProviderNameTaken(inserted, "tracker"), inserted)
+assert.strictEqual(Model.routingProviderNameTaken(inserted, "other"), false)
+assert.strictEqual(Model.routingRule("1:2:3", "DIRECT").ok, false)
+assert.strictEqual(Model.routingRule("2001:db8::1", "DIRECT").ok, true)
+assert.strictEqual(Model.routingRule("2001:db8:1:2:3:4:5:6:7", "DIRECT").ok, false)
+console.log("audit model tests passed")

@@ -27,10 +27,6 @@ class CatalogTests(unittest.TestCase):
         keys = {
             "vpn.expires": ("%1",),
             "vpn.trafficOf": ("%1",),
-            "vpn.routingIgnored": ("%1",),
-            "vpn.routingRuleSetsCount": ("%1",),
-            "vpn.routingRuleSetsCached": ("%1",),
-            "vpn.routingProviderEvery": ("%1",),
             "vpn.routingMoreItems": ("%1",),
             "vpn.routingAutoChecked": ("%1",),
             "vpn.routingAutoEvery": ("%1",),
@@ -43,6 +39,7 @@ class CatalogTests(unittest.TestCase):
             "vpn.routingProviderShortHours": ("%1",),
             "vpn.routingConfigSummary": ("%1", "%2"),
             "vpn.routingCheckOk": ("%1", "%2", "%3"),
+            "vpn.doctorIssues": ("%1",),
         }
         for key, placeholders in keys.items():
             for name, catalog in self.catalogs.items():

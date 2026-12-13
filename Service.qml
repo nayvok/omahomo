@@ -14,7 +14,7 @@ Item {
   property int refreshIntervalSec: intSetting("refreshIntervalSec", 5, 2, 60)
   onSettingsChanged: refreshIntervalSec = intSetting("refreshIntervalSec", 5, 2, 60)
 
-  readonly property string helper: Qt.resolvedUrl("bin/omahomo").toString().replace(/^file:\/\//, "")
+  readonly property string helper: decodeURIComponent(Qt.resolvedUrl("bin/omahomo").toString().replace(/^file:\/\//, ""))
 
   property bool statusReady: false
   property var core: ({})
@@ -29,8 +29,12 @@ Item {
   property string routingDetailPending: ""
   property bool mainGroupSelectable: true
   property string exitIp: ""
+  property bool exitIpFailed: false
   property var nodes: []
   property var settingsState: ({})
+  property var dnsState: ({})
+  property var dnsTestResult: null
+  property string dnsNotice: ""
   property string lastError: ""
   property int errorAt: 0
   property var doctorResult: null
@@ -47,10 +51,33 @@ Item {
   property bool startupRefreshDone: false
   property bool latencyProbeRunning: false
   property string latencyProbeKey: ""
+  property bool latencyFullProbePending: false
   property bool selectionRestored: false
+  property bool selectionRestoreQueued: false
   property string copyBuffer: ""
+  property bool errorLocal: false
+  property int actionSerial: 0
+  property int statusRequestSerial: -1
+  property bool actionAborted: false
+  property string exitIpKey: ""
 
   readonly property bool installed: !!core.installed
+  property bool installingCore: false
+  property bool setupLaunching: false
+  onInstalledChanged: {
+    if (installed) {
+      installingCore = false
+      installWatchdog.stop()
+    }
+  }
+  onTunReadyChanged: {
+    if (tunReady) {
+      tunSetupPrompt = false
+      setupLaunching = false
+      setupWatchdog.stop()
+      tunSetupPromptTimer.stop()
+    }
+  }
   readonly property bool running: !!core.running
   readonly property bool connected: !!(connection.enabled)
   readonly property bool desired: !!(connection.desired)
@@ -64,7 +91,9 @@ Item {
   }
   readonly property string mode: String(connection.mode || "rule")
   readonly property int port: intValue(connection.port, intValue(settingsState.port, 7890))
-  readonly property bool tunReady: !!core.tun_caps
+  // TUN works when the current process carries the capabilities OR the
+  // service is installed and enabled: connecting then starts it with caps.
+  readonly property bool tunReady: !!core.tun_caps || !!core.unit_enabled
   readonly property bool tunIface: !!core.tun_iface
   readonly property string selected: String(connection.selected || settingsState.last_node || "AUTO")
   readonly property string selectedKind: String(connection.selected_kind || "auto")
@@ -74,6 +103,9 @@ Item {
   readonly property var routingProfiles: routingState && Array.isArray(routingState.profiles) ? routingState.profiles : []
   readonly property string routingId: routingState ? String(routingState.selected || "") : ""
   readonly property string routingSource: routingState ? String(routingState.source || "managed") : "managed"
+  readonly property bool routingProviderAvailable: routingState
+    ? routingState.provider_available === true
+    : false
   readonly property string routingError: routingState ? String(routingState.error || "") : ""
   readonly property string profileId: profile ? String(profile.id || "") : ""
   readonly property string profileName: profile ? String(profile.name || profile.provider || "") : ""
@@ -83,6 +115,11 @@ Item {
     return profileName || provider || "VPN"
   }
   readonly property string errorText: localizedError(lastError)
+  readonly property var errorInfo: describeError(lastError)
+  readonly property string errorAction: errorInfo.action
+  readonly property string errorActionLabel: errorInfo.label
+  readonly property string errorHint: errorInfo.hint
+  property bool tunSetupPrompt: false
   readonly property int nodeCount: profile ? intValue(profile.node_count, nodes.length) : nodes.length
   readonly property string tooltip: {
     if (!statusReady) return root.t("vpn.checking")
@@ -168,12 +205,124 @@ Item {
     if (value.indexOf("not a manual profile") !== -1) return t("vpn.manualOnly", "Only the My servers profile can be edited")
     if (value.indexOf("built-in routing cannot be removed") !== -1) return t("vpn.builtinRouting", "Built-in routing cannot be removed")
     if (value.indexOf("port out of range") !== -1 || value.indexOf("Port must be") !== -1) return t("vpn.portInvalid", "Port must be between 1024 and 65535")
+    if (value.indexOf("dns ") !== -1 || value.indexOf("unknown dns") !== -1) return t("vpn.dnsInvalid", "Check the DNS settings")
     if (value.indexOf("unknown setting") !== -1) return t("vpn.unknownSetting", "Unknown setting")
     if (value.indexOf("not connected") !== -1) return t("vpn.notConnected", "Not connected")
     if (value.indexOf("unknown capture") !== -1 || value.indexOf("unknown capture layer") !== -1) return t("vpn.actionFailed", "Action failed")
     if (value.indexOf("unknown node") !== -1) return t("vpn.nodeUnknown", "Server not found")
     if (value.indexOf("empty node name") !== -1) return t("vpn.nodeUnknown", "Server not found")
     return value
+  }
+
+  // A persisted error can outlive the condition that produced it (mihomo was
+  // installed, a profile was added, TUN was set up). Hide it once status
+  // proves the cause is gone.
+  function errorIsResolved(text) {
+    var value = String(text || "")
+    if (value.indexOf("mihomo is not installed") !== -1) return root.installed
+    if (value.indexOf("mihomo is not running") !== -1) return root.running
+    if (value.indexOf("controller unavailable") !== -1) return root.running
+    if (value.indexOf("no profiles") !== -1 || value.indexOf("no subscriptions") !== -1) return root.hasProfiles
+    if (value.indexOf("TUN") !== -1) {
+      return root.tunReady && (!root.captureLayers.tun || root.tunIface)
+    }
+    return false
+  }
+
+  // Describe an error with a concrete next step. A generic "open settings"
+  // button only repeated the same message on another page, so an action is
+  // offered only when it can actually change the outcome.
+  function describeError(text) {
+    var value = String(text || "")
+    function info(action, labelKey, labelFallback, hintKey, hintFallback) {
+      return {
+        message: localizedError(value),
+        action: action,
+        label: action === "" ? "" : t(labelKey, labelFallback),
+        hint: t(hintKey, hintFallback)
+      }
+    }
+    if (value === "") return { message: "", action: "", label: "", hint: "" }
+    if (value.indexOf("another omahomo command is running") !== -1
+        || value === t("vpn.busyCommand", "Another VPN action is already running")) {
+      return info("", "", "", "vpn.errorBusyHint", "Wait for the current action to finish.")
+    }
+    if (value.indexOf("TUN needs CAP_NET_ADMIN") !== -1
+        || value.indexOf("TUN could not be enabled") !== -1
+        || value.indexOf("TUN interface did not appear") !== -1
+        || value === t("vpn.tunNotReady", "TUN access is not configured")) {
+      return info("setup", "vpn.setupTun", "Set up TUN", "vpn.errorTunHint",
+        "TUN needs a one-time system setup. Omahomo asks for your password.")
+    }
+    if (value.indexOf("mihomo is not installed") !== -1
+        || value === t("vpn.coreMissing", "mihomo not installed")) {
+      return info("install", "vpn.installCore", "Install mihomo", "vpn.errorInstallHint",
+        "Omahomo installs mihomo from the AUR in a terminal window.")
+    }
+    if (value.indexOf("mihomo is not running") !== -1
+        || value.indexOf("controller unavailable") !== -1
+        || value.indexOf("system proxy could not be enabled") !== -1) {
+      return info("connect", "vpn.connect", "Connect", "vpn.errorConnectHint",
+        "Connect again to start the core with the current settings.")
+    }
+    if (value.indexOf("subscription fetch failed") !== -1
+        || value.indexOf("subscription returned HTTP") !== -1
+        || value.indexOf("subscription is larger") !== -1
+        || value.indexOf("subscription returned no content") !== -1
+        || value.indexOf("subscription proxy port") !== -1
+        || value.indexOf("redirected to an unsupported") !== -1
+        || value.indexOf("unsupported subscription format") !== -1
+        || value.indexOf("subscription links") !== -1
+        || value.indexOf("subscription has too many servers") !== -1
+        || value.indexOf("profile cache is missing") !== -1) {
+      if (root.profile && String(root.profile.kind || "") !== "subscription") {
+        return info("profiles", "vpn.openProfiles", "Open profiles", "vpn.errorProfilesHint",
+          "Open the profile details and check its servers.")
+      }
+      return info("refresh", "vpn.routingRefresh", "Refresh profile", "vpn.errorRefreshHint",
+        "Check the subscription link and your network, then refresh the profile.")
+    }
+    if (value.indexOf("no profiles configured") !== -1
+        || value.indexOf("no subscriptions configured") !== -1
+        || value.indexOf("no subscription configured") !== -1
+        || value.indexOf("empty subscription") !== -1
+        || value.indexOf("empty link") !== -1
+        || value.indexOf("empty input") !== -1
+        || value.indexOf("no valid links") !== -1
+        || value.indexOf("unsupported link type") !== -1
+        || value.indexOf("neither a subscription") !== -1
+        || value.indexOf("link input is too large") !== -1
+        || value.indexOf("too many links") !== -1
+        || value.indexOf("invalid vless") !== -1
+        || value.indexOf("invalid vmess") !== -1
+        || value.indexOf("invalid ss") !== -1
+        || value.indexOf("invalid tuic") !== -1
+        || value.indexOf("invalid server") !== -1
+        || value.indexOf("malformed link") !== -1) {
+      return info("add-profile", "vpn.addProfile", "Add profile", "vpn.errorAddHint",
+        "Add a subscription, a server link or a YAML profile.")
+    }
+    if (value.indexOf("unknown profile") !== -1
+        || value.indexOf("profile has no servers") !== -1
+        || value.indexOf("profile is empty") !== -1
+        || value.indexOf("profile has no proxies") !== -1) {
+      return info("profiles", "vpn.openProfiles", "Open profiles", "vpn.errorProfilesHint",
+        "Open the profile details and check its servers.")
+    }
+    if (value.indexOf("routing") !== -1) {
+      return info("routing", "vpn.openRouting", "Open routing", "vpn.errorRoutingHint",
+        "Check the routing profile, then try again.")
+    }
+    if (value.indexOf("dns ") === 0 || value.indexOf("unknown dns") !== -1) {
+      return info("dns", "vpn.openDns", "Open DNS", "vpn.errorDnsHint",
+        "Open DNS settings, check the servers and apply them again.")
+    }
+    if (value === t("vpn.actionTimeout", "The action timed out. Try again")) {
+      return info("diagnostics", "vpn.doctor", "Run diagnostics", "vpn.errorGenericHint",
+        "Run diagnostics to see which part did not answer.")
+    }
+    return info("diagnostics", "vpn.doctor", "Run diagnostics", "vpn.errorGenericHint",
+      "Run diagnostics to see which part failed.")
   }
 
   function layersFrom(value) {
@@ -217,7 +366,10 @@ Item {
     try { data = JSON.parse(String(text || "")) } catch (error) { return false }
     if (!data || typeof data !== "object") return false
     if (data.ok === false) {
-      if (data.error) lastError = String(data.error).slice(0, 400)
+      if (data.error && !root.errorIsResolved(String(data.error))) {
+        lastError = String(data.error).slice(0, 400)
+        errorLocal = false
+      }
       // A valid error document is still a successful status exchange. Do not
       // let the generic "status check failed" fallback overwrite its reason.
       statusReady = true
@@ -226,11 +378,26 @@ Item {
     statusReady = true
     // Merge instead of replace: actions and older helpers can return partial
     // payloads, and a missing key must never wipe what we already know.
-    if (data.core && typeof data.core === "object") core = data.core
-    if (data.connection && typeof data.connection === "object") {
+    if (data.core && typeof data.core === "object" && !sameValue(core, data.core)) core = data.core
+    if (data.connection && typeof data.connection === "object"
+        && !sameValue(connection, data.connection)) {
+      var connectedBefore = !!(connection && connection.enabled)
+      var selectedBefore = connection && connection.selected !== undefined ? String(connection.selected) : ""
+      var autoBefore = connection && connection.auto_now !== undefined ? String(connection.auto_now) : ""
       connection = data.connection
-      if (!connection.enabled) exitIp = ""
-      else if (connection.exit_ip !== undefined) exitIp = String(connection.exit_ip)
+      var selectedNow = connection.selected !== undefined ? String(connection.selected) : ""
+      var autoNow = connection.auto_now !== undefined ? String(connection.auto_now) : ""
+      if (!connection.enabled) {
+        exitIp = ""
+        exitIpFailed = false
+      } else if (!connectedBefore || selectedNow !== selectedBefore || autoNow !== autoBefore) {
+        // The cached address belongs to the previous server.
+        exitIp = ""
+        exitIpFailed = false
+      } else if (connection.exit_ip !== undefined) {
+        exitIp = String(connection.exit_ip)
+        if (exitIp !== "") exitIpFailed = false
+      }
     }
     if (data.subscription !== undefined) {
       var nextSubscription = data.subscription && typeof data.subscription === "object" ? data.subscription : null
@@ -245,7 +412,19 @@ Item {
     if (data.main_group_selectable !== undefined) mainGroupSelectable = data.main_group_selectable !== false
     if (data.routing && typeof data.routing === "object" && !sameValue(routingState, data.routing)) routingState = data.routing
     if (data.settings && typeof data.settings === "object" && !sameValue(settingsState, data.settings)) settingsState = data.settings
-    if (data.error !== undefined) lastError = String(data.error || "").slice(0, 400)
+    if (data.dns && typeof data.dns === "object" && !sameValue(dnsState, data.dns)) dnsState = data.dns
+    if (data.error !== undefined) {
+      var incomingError = String(data.error || "").slice(0, 400)
+      if (incomingError !== "" && !root.errorIsResolved(incomingError)) {
+        lastError = incomingError
+        errorLocal = false
+      } else if (incomingError !== "" || !root.errorLocal) {
+        // Either the cause is already fixed (installed, connected, TUN ready)
+        // or a local transport failure has no persisted helper error to clear.
+        lastError = ""
+        errorLocal = false
+      }
+    }
     if (data.error_at !== undefined) errorAt = intValue(data.error_at, 0)
     if (!root.autoconnectTried) {
       root.autoconnectTried = true
@@ -264,8 +443,13 @@ Item {
         // can arrive before mihomo is connected, and the saved server must
         // still be restored once it is.
         if (root.connected || wantedNode === "" || wantedNode === "AUTO") root.selectionRestored = true
-      } else if (root.startAction(["restore-selection"], "", "select")) {
-        root.selectionRestored = true
+      } else if (!root.selectionRestoreQueued) {
+        root.selectionRestoreQueued = true
+        Qt.callLater(function() {
+          root.selectionRestoreQueued = false
+          if (root.selectionRestored || root.busy || !root.connected) return
+          root.startAction(["restore-selection"], "", "select")
+        })
       }
     }
     return true
@@ -283,13 +467,15 @@ Item {
       refreshPending = true
       return
     }
-    if (actionProcess.running) return
+    if (actionProcess.running || busy) return
+    statusRequestSerial = actionSerial
     statusProcess.command = [helper, "status"]
     statusProcess.running = true
   }
 
   function refreshExitIp() {
     if (exitIpProcess.running || busy || !connected || !panelOpen) return
+    exitIpKey = root.selected + "|" + root.autoNow
     exitIpProcess.command = [helper, "exit-ip"]
     exitIpProcess.running = true
   }
@@ -336,17 +522,60 @@ Item {
     onTriggered: root.refreshExitIp()
   }
 
+  Timer {
+    id: exitIpTimeout
+    interval: 20000
+    running: exitIpProcess.running
+    onTriggered: {
+      if (!exitIpProcess.running) return
+      exitIpProcess.running = false
+      if (root.connected) {
+        root.exitIp = ""
+        root.exitIpFailed = true
+      }
+    }
+  }
+
   Process {
     id: exitIpProcess
     command: [root.helper, "exit-ip"]
     stdout: StdioCollector { id: exitIpOut; waitForEnd: true }
     stderr: StdioCollector { id: exitIpErr; waitForEnd: true }
     onExited: function(exitCode) {
-      if (exitCode !== 0) return
-      try {
-        var data = JSON.parse(String(exitIpOut.text || ""))
-        if (data && data.ok && data.ip) root.exitIp = String(data.ip)
-      } catch (error) {}
+      var data = null
+      try { data = JSON.parse(String(exitIpOut.text || "")) } catch (error) { data = null }
+      if (!root.connected) {
+        root.exitIp = ""
+        root.exitIpFailed = false
+        return
+      }
+      if (root.exitIpKey !== root.selected + "|" + root.autoNow) return
+      if (exitCode === 0 && data && data.ok && data.ip) {
+        root.exitIp = String(data.ip)
+        root.exitIpFailed = false
+      } else {
+        // Never keep an address from the previous route: it would look like
+        // the selected server is still working.
+        root.exitIp = ""
+        root.exitIpFailed = true
+      }
+    }
+  }
+
+  Timer {
+    id: routingDetailTimeout
+    interval: 20000
+    running: routingDetailProcess.running
+    onTriggered: {
+      if (!routingDetailProcess.running) return
+      routingDetailProcess.running = false
+      root.routingDetailPending = ""
+      if (root.routingDetailFor !== "") {
+        root.routingDetail = {
+          ok: false,
+          error: root.t("vpn.actionTimeout", "The action timed out. Try again")
+        }
+      }
     }
   }
 
@@ -388,6 +617,18 @@ Item {
     onTriggered: root.refresh()
   }
 
+  Timer {
+    id: probeTimeout
+    interval: 20000
+    running: probeProcess.running
+    onTriggered: {
+      if (!probeProcess.running) return
+      probeProcess.running = false
+      root.latencyProbeRunning = false
+      root.latencyProbeKey = ""
+    }
+  }
+
   Process {
     id: probeProcess
     command: [root.helper, "probe"]
@@ -415,6 +656,16 @@ Item {
     stdout: StdioCollector { id: statusOut; waitForEnd: true }
     stderr: StdioCollector { id: statusErr; waitForEnd: true }
     onExited: function(exitCode) {
+      // A status snapshotted before an action started must not overwrite the
+      // action's result (for example, resurrect a just-dismissed error). The
+      // action returns a fresh status document and the next poll follows.
+      if (root.busy || root.statusRequestSerial !== root.actionSerial) {
+        if (root.refreshPending) {
+          root.refreshPending = false
+          Qt.callLater(function() { root.refresh() })
+        }
+        return
+      }
       // Apply whatever the helper printed, regardless of the exit code: a
       // status document with ok:true is still usable, and a non-zero exit
       // usually carries an error document we already merged.
@@ -423,6 +674,10 @@ Item {
         var message = String(statusErr.text || "").trim()
         if (message === "") message = root.t("vpn.statusFailed", "Status check failed")
         root.lastError = message.slice(0, 400)
+        // A status transport failure is transient: the next successful poll
+        // must clear it, unlike an action error that is waiting to be read.
+        root.errorLocal = false
+        root.errorAt = Math.floor(Date.now() / 1000)
         root.statusReady = true
       } else {
         root.maybeScheduleReconcile()
@@ -435,8 +690,10 @@ Item {
   }
 
   function startAction(args, inputText, name) {
-    if (actionProcess.running) return false
+    if (busy || actionProcess.running) return false
+    actionSerial += 1
     actionName = name || ""
+    if (name !== "doctor") doctorResult = null
     if (name === "profile" || name === "routing" || name === "select" || name === "refresh-due") lastSummary = null
     busy = true
     if (name === "test") testing = true
@@ -458,21 +715,50 @@ Item {
       try { payload = JSON.parse(String(autoconnectOut.text || "")) } catch (error) { payload = null }
       if (payload && typeof payload === "object") {
         if (payload.ok === false) {
-          if (!root.connected) root.lastError = String(payload.error || root.t("vpn.actionFailed", "Action failed")).slice(0, 400)
+          if (!root.connected) {
+            root.lastError = String(payload.error || root.t("vpn.actionFailed", "Action failed")).slice(0, 400)
+            root.errorLocal = true
+            root.errorAt = Math.floor(Date.now() / 1000)
+          }
         } else {
           root.applyStatus(autoconnectOut.text)
         }
       }
+      root.autoconnectRunning = false
+      root.busy = false
+      root.actionName = ""
+      autoconnectWatchdog.stop()
       root.refresh()
       if (!root.startupRefreshDone) startupRefreshTimer.restart()
     }
   }
 
   function startAutoconnect() {
-    if (root.autoconnectRunning || actionProcess.running || !root.hasProfiles) return false
+    if (busy || root.autoconnectRunning || actionProcess.running || !root.hasProfiles) return false
     root.autoconnectRunning = true
+    root.busy = true
+    root.actionName = "autoconnect"
+    autoconnectWatchdog.restart()
     autoconnectProcess.running = true
     return true
+  }
+
+  Timer {
+    id: autoconnectWatchdog
+    interval: 60000
+    onTriggered: {
+      if (!root.autoconnectRunning) return
+      autoconnectProcess.running = false
+      root.autoconnectRunning = false
+      root.busy = false
+      root.actionName = ""
+      if (!root.connected) {
+        root.lastError = root.t("vpn.actionTimeout", "The action timed out. Try again")
+        root.errorLocal = true
+        root.errorAt = Math.floor(Date.now() / 1000)
+      }
+      root.refresh()
+    }
   }
 
   Timer {
@@ -481,14 +767,29 @@ Item {
     running: actionProcess.running
     onTriggered: {
       if (!actionProcess.running) return
+      // Stop the process but keep the panel busy until onExited arrives: the
+      // old exit handler must not apply its payload over a newer action.
+      root.actionAborted = true
       actionProcess.running = false
+      root.lastError = root.t("vpn.actionTimeout", "The action timed out. Try again")
+      root.errorLocal = true
+      root.errorAt = Math.floor(Date.now() / 1000)
+      actionCleanupTimer.restart()
+    }
+  }
+
+  Timer {
+    id: actionCleanupTimer
+    interval: 3000
+    onTriggered: {
+      if (!root.busy) return
       root.busy = false
       root.testing = false
       root.subscribing = false
       root.adding = false
       root.pendingLayer = ""
       root.actionName = ""
-      root.lastError = root.t("vpn.actionTimeout", "The action timed out. Try again")
+      root.actionAborted = false
       root.refresh()
     }
   }
@@ -509,6 +810,19 @@ Item {
       stdinEnabled = false
     }
     onExited: function(exitCode) {
+      var aborted = root.actionAborted
+      root.actionAborted = false
+      actionCleanupTimer.stop()
+      if (aborted) {
+        root.busy = false
+        root.testing = false
+        root.subscribing = false
+        root.adding = false
+        root.pendingLayer = ""
+        root.actionName = ""
+        root.refresh()
+        return
+      }
       var payload = null
       try { payload = JSON.parse(String(actionOut.text || "")) } catch (error) { payload = null }
       var applied = false
@@ -516,7 +830,11 @@ Item {
         if (payload.summary && typeof payload.summary === "object" && root.actionName !== "refresh-due") {
           root.lastSummary = payload.summary
         }
-        if (payload.ok === false) {
+        if (root.actionName === "doctor" && Array.isArray(payload.checks)) {
+          // A report that finds problems is still a successful diagnostics
+          // run: show the checks instead of a generic error banner.
+          root.doctorResult = payload
+        } else if (payload.ok === false) {
           var actionError = String(payload.error || "")
           // A row can outlive a profile for one status poll.  Treat that as a
           // stale UI, not a VPN failure: refresh the list instead of painting
@@ -528,9 +846,19 @@ Item {
             // Another bar instance winning the shared helper lock is transient;
             // do not paint the widget red for it.
             root.lastError = String(payload.error || root.t("vpn.actionFailed", "Action failed")).slice(0, 400)
+            root.errorLocal = false
+            root.errorAt = Math.floor(Date.now() / 1000)
           }
         } else if (root.actionName === "doctor") {
           root.doctorResult = payload
+        } else if (root.actionName === "dns-test") {
+          root.dnsTestResult = payload.dns_test && typeof payload.dns_test === "object"
+            ? payload.dns_test
+            : null
+          root.dnsNotice = ""
+        } else if (root.actionName === "dns-flush") {
+          root.dnsNotice = root.t("vpn.dnsFlushed", "DNS cache cleared")
+          root.dnsTestResult = null
         } else {
           applied = root.applyStatus(actionOut.text)
         }
@@ -538,6 +866,8 @@ Item {
         var message = String(actionErr.text || "").trim()
         if (message === "") message = root.t("vpn.actionFailed", "Action failed")
         root.lastError = message.slice(0, 400)
+        root.errorLocal = true
+        root.errorAt = Math.floor(Date.now() / 1000)
       }
       // Apply first, then release busy/pending so the UI never shows a
       // half-applied state between the two.
@@ -558,12 +888,49 @@ Item {
         }
         routingDueChanged = routingIds.indexOf(root.routingDetailFor) !== -1
       }
+      var refreshedActive = false
+      if (payload && typeof payload === "object" && payload.ok !== false
+          && (root.actionName === "profile" || root.actionName === "refresh-due")) {
+        var activeId = root.profileId
+        var summary = payload.summary && typeof payload.summary === "object" ? payload.summary : null
+        var failedActive = false
+        if (summary && Array.isArray(summary.failed)) {
+          for (var failedActiveIndex = 0; failedActiveIndex < summary.failed.length; failedActiveIndex++) {
+            var failedItem = summary.failed[failedActiveIndex]
+            var failedId = failedItem && typeof failedItem === "object"
+              ? String(failedItem.id || "")
+              : String(failedItem || "")
+            if (failedId !== "" && failedId === activeId) failedActive = true
+          }
+        }
+        if (activeId !== "" && !failedActive) {
+          if (summary && Array.isArray(summary.updated)) {
+            for (var updatedIndex = 0; updatedIndex < summary.updated.length; updatedIndex++) {
+              if (String(summary.updated[updatedIndex]) === activeId) refreshedActive = true
+            }
+          }
+          if (!refreshedActive && payload.refreshed !== undefined && payload.not_modified !== true
+              && String(payload.refreshed) === activeId) refreshedActive = true
+        }
+      }
       root.busy = false
       root.testing = false
       root.subscribing = false
       root.adding = false
       root.pendingLayer = ""
       root.actionName = ""
+      if (refreshedActive) {
+        // The active config was replaced: every delay history entry and the
+        // exit address now describe the previous node set.
+        root.latencyFullProbePending = true
+        root.latencyProbeKey = ""
+        root.exitIp = ""
+        root.exitIpFailed = false
+        if (root.panelOpen) {
+          root.refreshExitIp()
+          latencyProbeTimer.restart()
+        }
+      }
       if (applied) root.maybeScheduleReconcile()
       if ((wasRouting || routingDueChanged) && root.routingDetailFor !== "") {
         root.loadRoutingDetail(root.routingDetailFor)
@@ -591,14 +958,31 @@ Item {
     return connect()
   }
 
+  function requestTunSetup() {
+    // TUN is a disabled feature, not a failure: surface the one-time setup
+    // instead of painting the widget red. The prompt expires so a SOCKS-only
+    // user is not left with a permanent setup card.
+    tunSetupPrompt = true
+    tunSetupPromptTimer.restart()
+    return false
+  }
+
+  Timer {
+    id: tunSetupPromptTimer
+    interval: 60000
+    onTriggered: root.tunSetupPrompt = false
+  }
+
   function toggleCapture(layer) {
     if (busy || String(layer) === "") return false
     if (layer === "tun" && !tunReady) {
-      lastError = t("vpn.tunNotReady", "TUN access is not configured")
+      // Not an error: TUN simply needs a one-time system setup.
+      requestTunSetup()
       return false
     }
+    var currentValue = !!(captureLayers && captureLayers[layer])
     pendingLayer = String(layer)
-    pendingValue = !layerShown(String(layer))
+    pendingValue = !currentValue
     var started = startAction(["capture", "toggle", String(layer)], "", "capture")
     if (!started) pendingLayer = ""
     return started
@@ -677,6 +1061,13 @@ Item {
 
   function maybeProbeLatency() {
     if (!panelOpen || !statusReady || !connected || busy || latencyProbeRunning) return false
+    if (root.latencyFullProbePending) {
+      // A subscription refresh replaces every node, so the old delay history
+      // is gone. Test the whole list once instead of leaving every row blank.
+      var started = root.testAll()
+      if (started) root.latencyFullProbePending = false
+      return started
+    }
     var key = String(selected) + "|" + String(selectedKind) + "|" + String(autoNow)
     if (key === latencyProbeKey) return false
     latencyProbeKey = key
@@ -719,11 +1110,17 @@ Item {
   function setRoutingMode(value) {
     var mode = String(value || "")
     if (mode === "" || busy) return false
+    if (mode === "provider") return useProviderRouting()
     if (!hasRoutingId(mode)) {
       root.refresh()
       return false
     }
     return startAction(["routing", "use", mode], "", "routing")
+  }
+
+  function useProviderRouting() {
+    if (busy || !installed || !hasProfiles) return false
+    return startAction(["routing", "use", "provider"], "", "routing")
   }
 
   function addRouting(value, name) {
@@ -832,8 +1229,38 @@ Item {
     return startAction(["setting", "set", String(key), String(value)], "", "setting")
   }
 
+  function setDns(payload) {
+    if (busy) return false
+    return startAction(
+      ["dns", "set", "--stdin"],
+      JSON.stringify(payload && typeof payload === "object" ? payload : {}) + "\n",
+      "dns"
+    )
+  }
+
+  function resetDns() {
+    if (busy) return false
+    return startAction(["dns", "reset"], "", "dns")
+  }
+
+  function testDns(name) {
+    if (busy) return false
+    root.dnsTestResult = null
+    root.dnsNotice = ""
+    return startAction(["dns", "test", String(name || "example.com")], "", "dns-test")
+  }
+
+  function flushDns() {
+    if (busy) return false
+    root.dnsNotice = ""
+    return startAction(["dns", "flush"], "", "dns-flush")
+  }
+
   function dismissError() {
     if (busy) return false
+    lastError = ""
+    errorLocal = false
+    errorAt = 0
     return startAction(["clear-error"], "", "dismiss")
   }
 
@@ -843,16 +1270,37 @@ Item {
   }
 
   function openSetup() {
+    if (setupLaunching) return
+    setupLaunching = true
+    setupWatchdog.restart()
     Quickshell.execDetached(["omarchy-launch-floating-terminal-with-presentation", helper, "setup"])
   }
 
+  Timer {
+    id: setupWatchdog
+    interval: 90000
+    onTriggered: root.setupLaunching = false
+  }
+
   function installCore() {
+    if (installingCore) return
+    installingCore = true
+    installWatchdog.restart()
     Quickshell.execDetached([
       "omarchy-launch-floating-terminal-with-presentation",
       "bash",
       "-lc",
       "omarchy pkg aur add mihomo-bin"
     ])
+  }
+
+  Timer {
+    id: installWatchdog
+    // The AUR build can take minutes. Keep the button disabled so a second
+    // click cannot start a parallel package build, but allow a retry when the
+    // terminal reported a failure.
+    interval: 3 * 60 * 1000
+    onTriggered: root.installingCore = false
   }
 
   function copyText(text) {
@@ -875,9 +1323,4 @@ Item {
     onExited: root.copyBuffer = ""
   }
 
-  Component.onCompleted: {
-    // Status decides whether a reconcile is needed; doing it here on every
-    // monitor would race the same lock before the first status arrives.
-    refresh()
-  }
 }

@@ -1,6 +1,8 @@
 function intValue(value, fallback) {
-  var number = parseInt(value, 10)
-  return isFinite(number) ? number : fallback
+  var number = Number(value)
+  if (!isFinite(number)) number = parseInt(value, 10)
+  if (!isFinite(number) || Math.abs(number) > 9007199254740991) return fallback
+  return Math.trunc(number)
 }
 
 function filterNodes(nodes, query) {
@@ -86,10 +88,11 @@ function captureHint(layers, port, tr) {
   } else {
     hint = t("vpn.captureHintSocks", "Apps set to 127.0.0.1:%1")
   }
-  return hint.replace("%1", String(port || ""))
+  return hint.replace("%1", String(port || 7890))
 }
 
 function formatDate(date, locale) {
+  if (!date || typeof date.getTime !== "function" || !isFinite(date.getTime())) return ""
   if (typeof Qt !== "undefined" && Qt.locale && locale) {
     try {
       return String(date.toLocaleDateString(Qt.locale(locale), "d MMMM yyyy"))
@@ -118,7 +121,9 @@ function untilText(profile, tr, locale) {
   if (!profile || profile.kind !== "subscription") return ""
   var expire = intValue((profile.userinfo || {}).expire, 0)
   if (expire <= 0) return ""
-  return t("vpn.expires", "until %1").replace("%1", formatDate(new Date(expire * 1000), locale))
+  var stamp = formatDate(new Date(expire * 1000), locale)
+  if (stamp === "") return ""
+  return t("vpn.expires", "until %1").replace("%1", stamp)
 }
 
 function profileUsageLine(profile, tr, fmt, locale) {
@@ -199,6 +204,22 @@ function statusTitle(vpn, tr) {
 // Build one native mihomo rule from a domain, IP or subnet.  The panel uses
 // this for the "quick rule" form so a newcomer does not have to learn the
 // rule syntax before adding a first rule.
+function validIPv6(text) {
+  var value = String(text || "")
+  if (value.indexOf(":") === -1 || value.indexOf(":::") !== -1) return false
+  var halves = value.split("::")
+  if (halves.length > 2) return false
+  var left = halves[0] === "" ? [] : halves[0].split(":")
+  var right = halves.length === 2 && halves[1] !== "" ? halves[1].split(":") : []
+  var groups = left.concat(right)
+  if (groups.length === 0) return false
+  for (var i = 0; i < groups.length; i++) {
+    if (!/^[0-9A-Fa-f]{1,4}$/.test(groups[i])) return false
+  }
+  if (halves.length === 2) return groups.length < 8
+  return groups.length === 8
+}
+
 function routingRule(value, target) {
   var action = String(target || "").toUpperCase()
   if (action !== "DIRECT" && action !== "PROXY" && action !== "REJECT") return { ok: false }
@@ -227,8 +248,7 @@ function routingRule(value, target) {
     if (bracket > 0) text = text.slice(1, bracket)
   }
   var v6 = /^([0-9A-Fa-f:]+)(?:\/(\d{1,3}))?$/.exec(text)
-  if (v6 && text.indexOf(":") !== -1 && text.split(":").length >= 3) {
-    if (text.indexOf(":::") !== -1) return { ok: false }
+  if (v6 && validIPv6(v6[1])) {
     var v6prefix = v6[2] === undefined ? 128 : Number(v6[2])
     if (v6prefix > 128) return { ok: false }
     return {
@@ -357,9 +377,17 @@ function routingProviderName(value) {
 function routingProviderNameTaken(yaml, name) {
   var wanted = String(name || "")
   if (wanted === "") return false
+  var pattern = new RegExp("^\\s+" + wanted.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ":\\s*$")
   var lines = String(yaml || "").replace(/\r\n/g, "\n").split("\n")
+  var inBlock = false
   for (var i = 0; i < lines.length; i++) {
-    if (new RegExp("^  " + wanted.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ":\\s*$").test(lines[i])) return true
+    var line = lines[i]
+    if (/^rule-providers:\s*$/.test(line)) {
+      inBlock = true
+      continue
+    }
+    if (inBlock && line !== "" && !/^\s/.test(line)) inBlock = false
+    if (inBlock && pattern.test(line)) return true
   }
   return false
 }
@@ -412,6 +440,33 @@ function insertRoutingProvider(yaml, block) {
   }
   if (header !== -1) {
     var insertAt = lines.length
+    var entryIndent = "  "
+    var fieldIndent = "    "
+    var entrySeen = false
+    for (i = header + 1; i < lines.length; i++) {
+      var existing = lines[i]
+      if (existing.trim() === "") continue
+      if (!/^\s/.test(existing)) { insertAt = i; break }
+      var leading = (existing.match(/^\s+/) || ["  "])[0]
+      if (!entrySeen) {
+        entryIndent = leading
+        entrySeen = true
+      } else {
+        fieldIndent = leading
+        break
+      }
+    }
+    // Follow the indentation the profile already uses; two-space defaults
+    // would corrupt a four-space rule-providers map.
+    if (entryIndent !== "  " || fieldIndent !== "    ") {
+      snippet = snippet.split("\n").map(function(line) {
+        var match = /^\s+/.exec(line)
+        if (!match) return line
+        var width = match[0].length
+        if (width <= 2) return entryIndent + line.slice(width)
+        return fieldIndent + line.slice(width)
+      }).join("\n")
+    }
     for (i = header + 1; i < lines.length; i++) {
       if (/^[A-Za-z][A-Za-z0-9_-]*:/.test(lines[i])) { insertAt = i; break }
     }
@@ -462,6 +517,106 @@ function routingNewlineIndent(text, cursor) {
   return indent
 }
 
+// DNS presets are display helpers only. The backend validates every value
+// again, so a stale entry or a hand-edited state cannot inject YAML.
+var DNS_PRESETS = {
+  remote: [
+    { key: "cloudflare", label: "Cloudflare", servers: ["https://1.1.1.1/dns-query"] },
+    { key: "google", label: "Google", servers: ["https://dns.google/dns-query"] },
+    { key: "quad9", label: "Quad9", servers: ["https://dns.quad9.net/dns-query"] },
+    { key: "adguard", label: "AdGuard", servers: ["https://dns.adguard-dns.com/dns-query"] }
+  ],
+  direct: [
+    { key: "system", label: "System", servers: ["system"] },
+    { key: "cloudflare", label: "Cloudflare", servers: ["https://1.1.1.1/dns-query"] },
+    { key: "google", label: "Google", servers: ["https://dns.google/dns-query"] }
+  ]
+}
+
+function dnsPresets(kind, t) {
+  var list = DNS_PRESETS[String(kind)] || []
+  var translate = typeof t === "function" ? t : function(key, fallback) { return fallback }
+  var result = []
+  for (var i = 0; i < list.length; i++) {
+    var item = list[i]
+    result.push({
+      key: item.key,
+      label: item.key === "system" ? translate("vpn.dnsSourceSystem", "System") : item.label,
+      servers: item.servers.slice(0)
+    })
+  }
+  return result
+}
+
+function dnsPresetServers(kind, key) {
+  var list = DNS_PRESETS[String(kind)] || []
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].key === String(key)) return list[i].servers.slice(0)
+  }
+  return []
+}
+
+function dnsServersText(servers) {
+  var list = Array.isArray(servers) ? servers : []
+  return list.join(", ")
+}
+
+function dnsSplitServers(text) {
+  var parts = String(text || "").split(/[\s,]+/)
+  var result = []
+  for (var i = 0; i < parts.length; i++) {
+    var value = parts[i].trim()
+    if (value !== "") result.push(value)
+  }
+  return result
+}
+
+function dnsPresetFor(kind, servers) {
+  var current = Array.isArray(servers) ? servers : []
+  var list = DNS_PRESETS[String(kind)] || []
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].servers.length !== current.length) continue
+    var match = true
+    for (var j = 0; j < current.length; j++) {
+      if (list[i].servers[j] !== current[j]) {
+        match = false
+        break
+      }
+    }
+    if (match) return list[i].key
+  }
+  return "custom"
+}
+
+function dnsSourceLabel(value, t) {
+  var translate = typeof t === "function" ? t : function(key, fallback) { return fallback }
+  var mode = String(value || "auto")
+  if (mode === "profile") return translate("vpn.dnsSourceProfile", "Profile")
+  if (mode === "managed") return translate("vpn.dnsSourceManaged", "Omahomo")
+  if (mode === "system") return translate("vpn.dnsSourceSystem", "System")
+  return translate("vpn.dnsSourceAuto", "Auto")
+}
+
+function dnsSummary(value, t) {
+  var data = value && typeof value === "object" ? value : {}
+  var translate = typeof t === "function" ? t : function(key, fallback) { return fallback }
+  return dnsSourceLabel(data.effective || data.mode, translate)
+}
+
+function dnsWarningText(code, t) {
+  var translate = typeof t === "function" ? t : function(key, fallback) { return fallback }
+  if (String(code) === "profile-dns-unusable") {
+    return translate("vpn.dnsProfileUnusable", "This profile has a dns: block but it is disabled or has no nameserver. Omahomo DNS is used instead.")
+  }
+  if (String(code) === "profile-dns-requires-rules") {
+    return translate("vpn.dnsProfileRequiresRules", "Profile DNS is used only together with Profile rules. Omahomo DNS is used instead.")
+  }
+  if (String(code) === "system-dns-tun") {
+    return translate("vpn.dnsSystemTun", "System DNS is used with TUN. If your resolver is only reachable outside the tunnel, domains may not resolve.")
+  }
+  return ""
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     intValue: intValue,
@@ -494,6 +649,14 @@ if (typeof module !== "undefined") {
     routingProviderFormatFromUrl: routingProviderFormatFromUrl,
     routingProviderBlock: routingProviderBlock,
     insertRoutingProvider: insertRoutingProvider,
-    routingRuleMatches: routingRuleMatches
+    routingRuleMatches: routingRuleMatches,
+    dnsPresets: dnsPresets,
+    dnsPresetServers: dnsPresetServers,
+    dnsServersText: dnsServersText,
+    dnsSplitServers: dnsSplitServers,
+    dnsPresetFor: dnsPresetFor,
+    dnsSourceLabel: dnsSourceLabel,
+    dnsSummary: dnsSummary,
+    dnsWarningText: dnsWarningText
   }
 }

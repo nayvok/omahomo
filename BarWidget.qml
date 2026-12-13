@@ -34,6 +34,35 @@ Panel {
       if (root.page !== 6 || root.routingDetailId === "") return
       if (!vpnService.hasRoutingId(root.routingDetailId)) root.closeRoutingDetails()
     }
+    function onDnsStateChanged() {
+      if (!root.dnsApplying) {
+        if (!root.dnsDirty) root.dnsSyncDraft(false)
+        return
+      }
+      root.dnsApplying = false
+      root.dnsDirty = false
+      root.dnsNoticeText = root.t("vpn.dnsApplied", "DNS settings applied")
+      root.dnsSyncDraft(true)
+    }
+    function onLastErrorChanged() {
+      if (!root.dnsApplying) return
+      root.dnsApplying = false
+      root.dnsError = root.vpn ? root.vpn.localizedError(root.vpn.lastError) : root.t("vpn.actionFailed", "Action failed")
+    }
+    function onDoctorResultChanged() {
+      if (!root.doctorScrollPending || !root.vpn || !root.vpn.doctorResult) return
+      root.doctorScrollPending = false
+      Qt.callLater(function() { root.scrollToDiagnostics() })
+    }
+    function onBusyChanged() {
+      if (vpnService.busy || !root.dnsApplying) return
+      root.dnsApplying = false
+      root.dnsDirty = false
+      if (root.dnsError === "") {
+        root.dnsNoticeText = root.t("vpn.dnsApplied", "DNS settings applied")
+        root.dnsSyncDraft(true)
+      }
+    }
   }
 
   readonly property color foreground: root.barForeground
@@ -48,17 +77,18 @@ Panel {
 
   // 0 = main, 1 = settings, 2 = profile details, 3 = add profile,
   // 4 = advanced settings, 5 = routing, 6 = routing profile details,
-  // 7 = routing profile editor.
+  // 7 = routing profile editor, 8 = DNS.
   // The main page uses its own focusSection model; every other page uses one
   // flat list of stable cursor keys.
   property int page: 0
   property bool cursorActive: false
   property string pageCursorKey: ""
-  // 0 header, 1 modes, 2 server row, 3 server list
+  // 0 header, 1 modes, 2 server row, 3 server list, 4 banner actions
   property int focusSection: 0
   property int headerIndex: 0
   property int modeIndex: 0
   property int nodeCursor: 0
+  property int actionIndex: 0
   property bool serverListOpen: false
   property string search: ""
   property string addDraft: ""
@@ -78,6 +108,15 @@ Panel {
   property bool routingPending: false
   property string portDraft: ""
   property string tunMtuDraft: "1500"
+  property string dnsModeDraft: "auto"
+  property string dnsRemoteDraft: ""
+  property string dnsDirectDraft: ""
+  property bool dnsIpv6Draft: false
+  property bool dnsDirty: false
+  property bool dnsApplying: false
+  property string dnsError: ""
+  property string dnsNoticeText: ""
+  property string dnsTestDomain: "example.com"
   property bool profilePending: false
   property string profileNotice: ""
   property string routingNotice: ""
@@ -92,6 +131,7 @@ Panel {
   property bool routingDetailGroupsOpen: false
   property bool routingDetailConfigOpen: false
   property string routingRuleFilter: "all"
+  property int routingRuleLimit: 200
   property string routingAutoIntervalDraft: "24"
   property string routingAutoNotice: ""
   property bool routingProviderOpen: false
@@ -124,6 +164,7 @@ Panel {
   property string hoveredProfile: ""
   property string hoveredRoute: ""
   property bool copied: false
+  property bool doctorScrollPending: false
   // Preview hooks for `omarchy agent look plugin --set`.
   property bool previewConnected: false
   property bool previewBusy: false
@@ -178,6 +219,7 @@ Panel {
     return vpn.nodes.length > 0 ? vpn.nodes[0] : null
   }
   readonly property string exitIp: vpn ? String(vpn.exitIp || "") : ""
+  readonly property bool exitIpFailed: vpn ? vpn.exitIpFailed === true : false
   function profileDisplayName(profile) {
     if (!profile) return ""
     var name = String(profile.name || "")
@@ -342,7 +384,7 @@ Panel {
     if (!vpn.installed) return t("vpn.coreMissing", "mihomo not installed")
     if (vpn.lastError !== "") return t("vpn.error", "VPN error")
     if (vpn.busy) {
-      if (vpn.actionName === "connect") return t("vpn.connecting", "Connecting…")
+      if (vpn.actionName === "connect" || vpn.actionName === "autoconnect") return t("vpn.connecting", "Connecting…")
       if (vpn.actionName === "disconnect") return t("vpn.disconnecting", "Disconnecting…")
       if (vpn.actionName === "capture") return t("vpn.applying", "Applying…")
       return t("vpn.working", "Working…")
@@ -353,7 +395,10 @@ Panel {
   readonly property bool showError: !!vpn && vpn.lastError !== ""
   readonly property bool showCoreMissing: !!vpn && vpn.statusReady && !vpn.installed
   readonly property bool showNoProfiles: !!vpn && vpn.statusReady && vpn.installed && !vpn.hasProfiles && !vpn.busy
-  readonly property bool showTunSetup: !!vpn && vpn.statusReady && vpn.installed && vpn.hasProfiles && !vpn.tunReady
+  readonly property bool tunRequested: !!vpn
+    && ((vpn.captureLayers && vpn.captureLayers.tun === true) || vpn.tunSetupPrompt === true)
+  readonly property bool showTunSetup: !!vpn && vpn.statusReady && vpn.installed && vpn.hasProfiles
+    && !vpn.tunReady && root.tunRequested
   readonly property bool showServers: !!vpn && !!vpn.profile
   readonly property string usageLine: {
     if (!vpn || !vpn.profile) return ""
@@ -436,6 +481,43 @@ Panel {
     onTriggered: if (panel) panel.heightLive = true
   }
 
+  // The main page's banners are actions too: an error can offer "Set up
+  // TUN" or "Install mihomo", and the core-missing / no-profile / TUN setup
+  // prompts each carry one button. Keep them in one stable list so the arrow
+  // keys reach them after the server row.
+  function mainActionKeys() {
+    var keys = []
+    if (root.showError) {
+      if (root.vpn && root.vpn.errorAction !== "") keys.push("main-error-action")
+      keys.push("main-error-dismiss")
+    }
+    if (root.showCoreMissing) keys.push("main-install")
+    if (root.showNoProfiles) keys.push("main-add")
+    if (root.showTunSetup) keys.push("main-setup")
+    return keys
+  }
+
+  function mainActionIndex(key) {
+    return root.mainActionKeys().indexOf(key)
+  }
+
+  function activateMainAction() {
+    var keys = root.mainActionKeys()
+    if (keys.length === 0) return
+    var key = keys[Math.max(0, Math.min(keys.length - 1, root.actionIndex))]
+    if (key === "main-error-action") {
+      root.runErrorAction()
+    } else if (key === "main-error-dismiss") {
+      if (root.vpn) root.vpn.dismissError()
+    } else if (key === "main-install") {
+      if (root.vpn && !root.vpn.installingCore) root.vpn.installCore()
+    } else if (key === "main-add") {
+      root.openAddPage(true)
+    } else if (key === "main-setup") {
+      if (root.vpn && !root.vpn.setupLaunching) root.vpn.openSetup()
+    }
+  }
+
   function activateCursor() {
     if (page !== 0) {
       root.activatePageCursor()
@@ -454,10 +536,16 @@ Panel {
     if (focusSection === 0) {
       if (headerIndex === 0) vpn.toggle()
       else page = 1
+    } else if (focusSection === 4) {
+      root.activateMainAction()
     } else if (focusSection === 1) {
       var layer = modes[modeIndex]
-      if (layer === "tun" && !vpn.tunReady) root.showCaptureNotice(t("vpn.tunNotReady", "TUN access is not configured"))
-      else if (!vpn.toggleCapture(layer)) root.showCaptureNotice(t("vpn.actionFailed", "Action failed"))
+      if (layer === "tun" && !vpn.tunReady) {
+        vpn.requestTunSetup()
+        root.showCaptureNotice(t("vpn.tunNotReady", "TUN access is not configured"))
+      } else if (!vpn.toggleCapture(layer)) {
+        root.showCaptureNotice(t("vpn.actionFailed", "Action failed"))
+      }
     } else if (focusSection === 2) {
       openServerList()
     } else if (focusSection === 3) {
@@ -483,9 +571,19 @@ Panel {
       } else if (focusSection === 1) {
         if (dy < 0) focusSection = 0
         else if (showServers) focusSection = 2
+        else if (root.mainActionKeys().length > 0) {
+          focusSection = 4
+          actionIndex = 0
+        }
       } else if (focusSection === 2) {
         if (dy < 0) focusSection = 1
         else if (serverListOpen) openServerList()
+        else if (root.mainActionKeys().length > 0) {
+          focusSection = 4
+          actionIndex = 0
+        }
+      } else if (focusSection === 4) {
+        if (dy < 0) focusSection = showServers ? 2 : 1
       } else if (focusSection === 3) {
         if (dy < 0 && nodeCursor <= 0) {
           focusSection = 2
@@ -502,6 +600,11 @@ Panel {
         headerIndex = Math.max(0, Math.min(1, headerIndex + dx))
       } else if (focusSection === 1) {
         modeIndex = Math.max(0, Math.min(2, modeIndex + dx))
+      } else if (focusSection === 4) {
+        var actions = root.mainActionKeys()
+        if (actions.length > 0) {
+          actionIndex = Math.max(0, Math.min(actions.length - 1, actionIndex + dx))
+        }
       }
     }
   }
@@ -516,7 +619,7 @@ Panel {
       root.closeRoutingEditor()
     } else if (page === 6) {
       root.closeRoutingDetails()
-    } else if (page === 4 || page === 5) {
+    } else if (page === 4 || page === 5 || page === 8) {
       page = 1
       focusContent()
     } else if (page === 2) {
@@ -541,7 +644,10 @@ Panel {
     var keys = []
     if (page === 1) {
       keys.push("settings-back")
-      if (root.vpn && root.vpn.lastError !== "") keys.push("settings-dismiss")
+      if (root.vpn && root.vpn.lastError !== "") {
+        if (root.vpn.errorAction !== "") keys.push("settings-error-action")
+        keys.push("settings-dismiss")
+      }
       var profiles = root.vpn && Array.isArray(root.vpn.profiles) ? root.vpn.profiles : []
       if (profiles.length > 0) keys.push("settings-refresh")
       for (var i = 0; i < profiles.length; i++) {
@@ -549,11 +655,15 @@ Panel {
       }
       keys.push("settings-add")
       if (profiles.length > 0) keys.push("settings-routing")
+      keys.push("settings-dns")
       keys.push("settings-auto")
       keys.push("settings-advanced")
     } else if (page === 2) {
       keys.push("details-back")
-      if (root.detailsNotice !== "" || root.detailsSourceError !== "") keys.push("details-dismiss")
+      var detailsLocalError = root.detailsNotice !== "" || root.detailsSourceError !== ""
+      var detailsGlobalError = !detailsLocalError && !!root.vpn && root.vpn.lastError !== ""
+      if (detailsGlobalError && root.vpn.errorAction !== "") keys.push("details-error-action")
+      if (detailsLocalError || detailsGlobalError) keys.push("details-dismiss")
       keys.push("details-name")
       keys.push("details-name-apply")
       var detail = root.detailProfile
@@ -588,13 +698,16 @@ Panel {
       keys.push("advanced-tun:system")
       keys.push("advanced-mtu")
       keys.push("advanced-mtu-apply")
-      keys.push("advanced-dns")
       keys.push("advanced-strict")
       keys.push("advanced-ipv6")
       keys.push("advanced-doctor")
       if (root.vpn && root.vpn.doctorResult) keys.push("advanced-copy")
     } else if (page === 5) {
       keys.push("routing-back")
+      if (root.vpn && root.vpn.lastError !== "") {
+        if (root.vpn.errorAction !== "") keys.push("routing-error-action")
+        keys.push("routing-error-dismiss")
+      }
       var options = root.routingOptions()
       for (var j = 0; j < options.length; j++) {
         keys.push("routing-profile:" + String(options[j].id || ""))
@@ -619,6 +732,9 @@ Panel {
           keys.push("routing-rule-filter:proxy")
           keys.push("routing-rule-filter:block")
           keys.push("routing-rule-filter:groups")
+          if (root.routingDetailRuleTotal() > root.routingDetailRuleRows().length) {
+            keys.push("routing-detail-rules-more")
+          }
         }
         if (root.routingDetailProviders().length > 0) {
           keys.push("routing-detail-section:providers")
@@ -681,6 +797,31 @@ Panel {
         keys.push("editor-quick-block")
       }
       keys.push("editor-yaml")
+    } else if (page === 8) {
+      keys.push("dns-back")
+      keys.push("dns-source:auto")
+      keys.push("dns-source:managed")
+      keys.push("dns-source:system")
+      if (root.dnsFormVisible()) {
+        keys.push("dns-remote")
+        var remotePresets = Model.dnsPresets("remote", root.t)
+        for (var di = 0; di < remotePresets.length; di++) {
+          keys.push("dns-remote-preset:" + remotePresets[di].key)
+        }
+        keys.push("dns-direct")
+        var directPresets = Model.dnsPresets("direct", root.t)
+        for (var dj = 0; dj < directPresets.length; dj++) {
+          keys.push("dns-direct-preset:" + directPresets[dj].key)
+        }
+        keys.push("dns-ipv6")
+      }
+      keys.push("dns-apply")
+      keys.push("dns-reset")
+      if (root.vpn && root.vpn.connected && !root.dnsSystemVisible()) {
+        keys.push("dns-test-domain")
+        keys.push("dns-test")
+        keys.push("dns-flush")
+      }
     }
     return keys
   }
@@ -710,6 +851,7 @@ Panel {
     if (page === 5) return content.routingFlick
     if (page === 6) return content.routingDetailsFlick
     if (page === 7) return content.routingEditorFlick
+    if (page === 8) return content.dnsFlick
     return content.mainFlick
   }
 
@@ -775,6 +917,17 @@ Panel {
     if (key.indexOf("advanced-tun:") === 0) {
       prefix = "advanced-tun:"
       values = ["gvisor", "mixed", "system"]
+    } else if (key.indexOf("dns-source:") === 0) {
+      prefix = "dns-source:"
+      values = ["auto", "managed", "system"]
+    } else if (key.indexOf("dns-remote-preset:") === 0) {
+      prefix = "dns-remote-preset:"
+      var remotePresets = Model.dnsPresets("remote", root.t)
+      for (var ri = 0; ri < remotePresets.length; ri++) values.push(remotePresets[ri].key)
+    } else if (key.indexOf("dns-direct-preset:") === 0) {
+      prefix = "dns-direct-preset:"
+      var directPresets = Model.dnsPresets("direct", root.t)
+      for (var di = 0; di < directPresets.length; di++) values.push(directPresets[di].key)
     } else if (key.indexOf("routing-profile:") === 0) {
       if (dx > 0) root.openRoutingDetails(key.slice("routing-profile:".length))
       return
@@ -796,6 +949,8 @@ Panel {
     var content = contentItem()
     if (key === "settings-back") {
       page = 0
+    } else if (key === "settings-error-action") {
+      root.runErrorAction()
     } else if (key === "settings-dismiss") {
       if (root.vpn) root.vpn.dismissError()
     } else if (key === "settings-refresh") {
@@ -823,14 +978,48 @@ Panel {
       }
     } else if (key === "settings-advanced") {
       page = 4
+    } else if (key === "settings-dns") {
+      root.openDnsPage()
+    } else if (key === "dns-back") {
+      page = 1
+      root.focusContent()
+    } else if (key.indexOf("dns-source:") === 0) {
+      root.dnsSetMode(key.slice("dns-source:".length))
+    } else if (key.indexOf("dns-remote-preset:") === 0) {
+      root.dnsSetPreset("remote", key.slice("dns-remote-preset:".length))
+    } else if (key.indexOf("dns-direct-preset:") === 0) {
+      root.dnsSetPreset("direct", key.slice("dns-direct-preset:".length))
+    } else if (key === "dns-remote") {
+      root.focusPageField(key, content ? content.dnsRemoteField : null)
+    } else if (key === "dns-direct") {
+      root.focusPageField(key, content ? content.dnsDirectField : null)
+    } else if (key === "dns-ipv6") {
+      root.dnsIpv6Draft = !root.dnsIpv6Draft
+      root.dnsMarkDirty()
+    } else if (key === "dns-apply") {
+      root.dnsApply()
+    } else if (key === "dns-reset") {
+      root.dnsReset()
+    } else if (key === "dns-test-domain") {
+      root.focusPageField(key, content ? content.dnsTestField : null)
+    } else if (key === "dns-test") {
+      root.dnsTest()
+    } else if (key === "dns-flush") {
+      root.dnsFlush()
     } else if (key === "details-back") {
       page = 1
       root.detailsProfileId = ""
       root.resetDetailsSource()
       root.focusContent()
+    } else if (key === "details-error-action") {
+      root.runErrorAction()
     } else if (key === "details-dismiss") {
-      root.detailsNotice = ""
-      root.detailsSourceError = ""
+      if (root.detailsNotice !== "" || root.detailsSourceError !== "") {
+        root.detailsNotice = ""
+        root.detailsSourceError = ""
+      } else if (root.vpn) {
+        root.vpn.dismissError()
+      }
     } else if (key === "details-name") {
       root.focusPageField(key, content ? content.detailsNameField : null)
     } else if (key === "details-name-apply") {
@@ -871,10 +1060,6 @@ Panel {
       root.focusPageField(key, content ? content.tunMtuField : null)
     } else if (key === "advanced-mtu-apply") {
       root.applyTunMtu()
-    } else if (key === "advanced-dns") {
-      if (root.vpn && !root.vpn.busy) {
-        root.vpn.setSetting("use_provider_dns", root.vpn.settingsState.use_provider_dns === false)
-      }
     } else if (key === "advanced-strict") {
       if (root.vpn && !root.vpn.busy) {
         root.vpn.setSetting("tun_strict_route", root.vpn.settingsState.tun_strict_route === false)
@@ -887,6 +1072,10 @@ Panel {
       if (root.vpn) root.vpn.copyText(root.reportText())
     } else if (key === "routing-back") {
       page = 1
+    } else if (key === "routing-error-action") {
+      root.runErrorAction()
+    } else if (key === "routing-error-dismiss") {
+      if (root.vpn) root.vpn.dismissError()
     } else if (key.indexOf("routing-profile:") === 0) {
       root.applyRouting(key.slice("routing-profile:".length))
     } else if (key === "routing-link") {
@@ -904,7 +1093,9 @@ Panel {
     } else if (key === "routing-detail-auto-apply") {
       root.applyRoutingInterval()
     } else if (key.indexOf("routing-rule-filter:") === 0) {
-      root.routingRuleFilter = key.slice("routing-rule-filter:".length)
+      root.setRoutingRuleFilter(key.slice("routing-rule-filter:".length))
+    } else if (key === "routing-detail-rules-more") {
+      root.showMoreRoutingRules()
     } else if (key.indexOf("routing-detail-section:") === 0) {
       root.toggleRoutingDetailSection(key.slice("routing-detail-section:".length))
     } else if (key === "routing-detail-providers-refresh") {
@@ -1071,8 +1262,161 @@ Panel {
     return root.t("vpn.portShort", "Port") + " " + String(port)
   }
 
+  function dnsStateValue() {
+    return root.vpn && root.vpn.dnsState && typeof root.vpn.dnsState === "object"
+      ? root.vpn.dnsState
+      : ({})
+  }
+
+  function dnsSyncDraft(force) {
+    if (!force && root.dnsDirty) return
+    var value = root.dnsStateValue()
+    var mode = String(value.mode || "auto")
+    root.dnsModeDraft = mode === "managed" || mode === "system" ? mode : "auto"
+    root.dnsRemoteDraft = Model.dnsServersText(value.remote)
+    root.dnsDirectDraft = Model.dnsServersText(value.direct)
+    root.dnsIpv6Draft = value.ipv6 === true
+    root.dnsDirty = false
+    root.dnsError = ""
+  }
+
+  function dnsMarkDirty() {
+    root.dnsDirty = true
+    root.dnsError = ""
+    root.dnsNoticeText = ""
+    if (root.vpn) {
+      root.vpn.dnsNotice = ""
+      root.vpn.dnsTestResult = null
+    }
+  }
+
+  function dnsEffective() {
+    var mode = String(root.dnsModeDraft || "auto")
+    if (mode === "auto") {
+      return root.dnsStateValue().profile_has_dns === true ? "profile" : "managed"
+    }
+    return mode
+  }
+
+  function dnsFormVisible() {
+    return root.dnsEffective() === "managed"
+  }
+
+  function dnsProfileVisible() {
+    return root.dnsEffective() === "profile"
+  }
+
+  function dnsSystemVisible() {
+    return root.dnsEffective() === "system"
+  }
+
+  function dnsListText(value) {
+    var text = Model.dnsServersText(value)
+    return text === "" ? "—" : text
+  }
+
+  function dnsDraftSummary() {
+    return Model.dnsSummary({ effective: root.dnsEffective() }, root.t)
+  }
+
+  function dnsSetMode(mode) {
+    var value = String(mode || "auto")
+    if (value !== "auto" && value !== "managed" && value !== "system") return
+    if (root.dnsModeDraft === value) return
+    root.dnsModeDraft = value
+    root.dnsMarkDirty()
+  }
+
+  function dnsSetPreset(kind, key) {
+    var servers = Model.dnsPresetServers(kind, key)
+    if (!servers || servers.length === 0) return
+    if (kind === "remote") root.dnsRemoteDraft = Model.dnsServersText(servers)
+    else if (kind === "direct") root.dnsDirectDraft = Model.dnsServersText(servers)
+    root.dnsMarkDirty()
+  }
+
+  function dnsPayload() {
+    return {
+      mode: root.dnsModeDraft,
+      remote: Model.dnsSplitServers(root.dnsRemoteDraft),
+      direct: Model.dnsSplitServers(root.dnsDirectDraft),
+      ipv6: root.dnsIpv6Draft
+    }
+  }
+
+  function dnsApply() {
+    if (!root.vpn || root.vpn.busy || !root.dnsDirty) return
+    if (root.dnsEffective() === "managed"
+        && (Model.dnsSplitServers(root.dnsRemoteDraft).length === 0
+          || Model.dnsSplitServers(root.dnsDirectDraft).length === 0)) {
+      root.dnsError = root.t("vpn.dnsServersRequired", "Add at least one DNS server for both VPN and direct traffic.")
+      return
+    }
+    root.dnsError = ""
+    root.dnsNoticeText = ""
+    root.vpn.dnsNotice = ""
+    root.vpn.dnsTestResult = null
+    root.dnsApplying = true
+    if (!root.vpn.setDns(root.dnsPayload())) {
+      root.dnsApplying = false
+      root.dnsError = root.t("vpn.busy", "Please wait…")
+    }
+  }
+
+  function dnsReset() {
+    if (!root.vpn || root.vpn.busy) return
+    root.dnsError = ""
+    root.dnsNoticeText = ""
+    root.vpn.dnsNotice = ""
+    root.vpn.dnsTestResult = null
+    root.dnsApplying = true
+    if (!root.vpn.resetDns()) {
+      root.dnsApplying = false
+      root.dnsError = root.t("vpn.busy", "Please wait…")
+    }
+  }
+
+  function dnsTest() {
+    if (!root.vpn || root.vpn.busy || root.dnsDirty || root.dnsApplying
+        || root.dnsSystemVisible()) return
+    root.dnsError = ""
+    root.vpn.dnsNotice = ""
+    root.vpn.testDns(root.dnsTestDomain)
+  }
+
+  function dnsFlush() {
+    if (!root.vpn || root.vpn.busy || root.dnsDirty || root.dnsApplying
+        || root.dnsSystemVisible()) return
+    root.dnsError = ""
+    root.vpn.flushDns()
+  }
+
+  function dnsSourceDescription() {
+    var mode = root.dnsModeDraft
+    if (mode === "managed") return root.t("vpn.dnsManagedHint", "Use the settings below even if the profile has its own DNS.")
+    if (mode === "system") return root.t("vpn.dnsSystemHint", "Use the operating system resolver. TUN continues to capture traffic, but DNS is no longer hijacked.")
+    return root.t("vpn.dnsAutoHint",
+      "Use the profile DNS when Profile rules are active and it is usable; otherwise the settings below.")
+  }
+
+  function openDnsPage() {
+    if (root.vpn) {
+      root.vpn.dnsNotice = ""
+      root.vpn.dnsTestResult = null
+    }
+    root.dnsSyncDraft(true)
+    root.dnsNoticeText = ""
+    root.page = 8
+    root.focusContent()
+  }
+
   readonly property var routingDetail: vpn ? vpn.routingDetail : null
   readonly property var routingDetailProfile: root.routingProfileById(root.routingDetailId)
+  readonly property var dnsData: vpn && vpn.dnsState ? vpn.dnsState : ({})
+  readonly property var dnsProfileData: root.dnsData.profile
+    ? root.dnsData.profile
+    : ({})
+  readonly property var dnsTestData: vpn ? vpn.dnsTestResult : null
 
   function routingProfileById(id) {
     var items = vpn && Array.isArray(vpn.routingProfiles) ? vpn.routingProfiles : []
@@ -1093,7 +1437,7 @@ Panel {
 
   function routingSummary() {
     if (!vpn) return ""
-    if (vpn.routingSource === "provider") return root.t("vpn.routingFromYaml", "Rules from YAML")
+    if (vpn.routingSource === "provider") return root.t("vpn.routingProvider", "Profile rules")
     if (vpn.routingId === "builtin:lan") {
       return root.routingBuiltinCustomName("builtin:lan") || root.t("vpn.routingLan", "Bypass LAN")
     }
@@ -1124,6 +1468,7 @@ Panel {
     routingDetailGroupsOpen = false
     routingDetailConfigOpen = false
     routingRuleFilter = "all"
+    routingRuleLimit = 200
     routingAutoNotice = ""
     var listed = root.routingProfileById(wanted)
     routingAutoIntervalDraft = String((listed && listed.interval_hours) || 24)
@@ -1144,6 +1489,7 @@ Panel {
     routingDetailGroupsOpen = false
     routingDetailConfigOpen = false
     routingRuleFilter = "all"
+    routingRuleLimit = 200
     routingAutoNotice = ""
     routingDetailRestore = false
     if (vpn) vpn.clearRoutingDetail()
@@ -1243,11 +1589,6 @@ Panel {
     return current && Array.isArray(current.groups) ? current.groups : []
   }
 
-  function routingDetailIgnored() {
-    var current = root.routingDetailCurrent()
-    return current && Array.isArray(current.ignored) ? current.ignored : []
-  }
-
   function routingDetailRulesets() {
     var current = root.routingDetailCurrent()
     return current && current.rulesets && typeof current.rulesets === "object" ? current.rulesets : ({})
@@ -1265,12 +1606,31 @@ Panel {
   }
 
   function routingDetailRuleRows() {
+    if (!root.routingDetailRulesOpen) return []
     var source = root.routingDetailRuleMeta()
     var result = []
     for (var i = 0; i < source.length; i++) {
       if (Model.routingRuleMatches(source[i], root.routingRuleFilter)) result.push(source[i])
     }
-    return result
+    return result.slice(0, Math.max(0, root.routingRuleLimit))
+  }
+
+  function routingDetailRuleTotal() {
+    var source = root.routingDetailRuleMeta()
+    var total = 0
+    for (var i = 0; i < source.length; i++) {
+      if (Model.routingRuleMatches(source[i], root.routingRuleFilter)) total += 1
+    }
+    return total
+  }
+
+  function setRoutingRuleFilter(value) {
+    root.routingRuleFilter = String(value || "all")
+    root.routingRuleLimit = 200
+  }
+
+  function showMoreRoutingRules() {
+    root.routingRuleLimit += 200
   }
 
   function routingRuleCount(filter) {
@@ -1312,31 +1672,36 @@ Panel {
     return current && Array.isArray(current.config_blocks) ? current.config_blocks : []
   }
 
-  function routingConfigRows(status) {
+  function routingConfigRows(group) {
     var source = root.routingDetailConfigBlocks()
     var result = []
     for (var i = 0; i < source.length; i++) {
-      if (String(source[i].status || "") === status) result.push(source[i])
+      var status = String(source[i].status || "")
+      var match = group === "other"
+        ? (status === "ignored" || status === "unsupported")
+        : status === group
+      if (match) result.push(source[i])
     }
     return result
   }
 
   function routingConfigSummary() {
-    var counts = { used: 0, managed: 0, ignored: 0, unsupported: 0 }
+    var counts = { used: 0, managed: 0, other: 0 }
     var source = root.routingDetailConfigBlocks()
     for (var i = 0; i < source.length; i++) {
       var status = String(source[i].status || "")
-      if (counts[status] !== undefined) counts[status] += 1
+      if (status === "used") counts.used += 1
+      else if (status === "managed") counts.managed += 1
+      else counts.other += 1
     }
-    return root.t("vpn.routingConfigSummary", "%1 used · %2 managed")
-      .arg(String(counts.used)).arg(String(counts.managed))
+    return root.t("vpn.routingConfigSummary", "%1 applied · %2 overridden · %3 not applied")
+      .arg(String(counts.used)).arg(String(counts.managed)).arg(String(counts.other))
   }
 
-  function routingConfigLabel(status) {
-    if (status === "used") return root.t("vpn.routingConfigUsed", "Used")
-    if (status === "managed") return root.t("vpn.routingConfigManaged", "Managed by Omahomo")
-    if (status === "ignored") return root.t("vpn.routingConfigIgnored", "Ignored")
-    return root.t("vpn.routingConfigUnsupported", "Not supported")
+  function routingConfigLabel(group) {
+    if (group === "used") return root.t("vpn.routingConfigApplied", "Applied")
+    if (group === "managed") return root.t("vpn.routingConfigManaged", "Set by Omahomo")
+    return root.t("vpn.routingConfigNotApplied", "Not applied")
   }
 
   function routingConfigReason(reason) {
@@ -1355,7 +1720,8 @@ Panel {
       "controller": "Local Unix socket only",
       "cache": "Selection cache is app-owned",
       "tun": "Configured in Advanced",
-      "dns": "Omahomo DNS; private rule sets stay out of fake-IP",
+      "dns": "Configured on the DNS page",
+      "groups": "PROXY and AUTO are owned by Omahomo",
       "sniffer": "Omahomo sniffer",
       "hosts": "Not imported from routing profiles",
       "proxies": "Servers come from the active profile",
@@ -1792,11 +2158,21 @@ Panel {
   }
 
   function routingOptionSelected(id) {
-    return !!vpn && vpn.routingSource !== "provider" && String(vpn.routingId) === String(id)
+    if (!vpn) return false
+    if (String(id || "") === "provider") return vpn.routingSource === "provider"
+    return vpn.routingSource !== "provider" && String(vpn.routingId) === String(id)
   }
 
   function routingOptions() {
     var options = []
+    if (vpn && vpn.routingProviderAvailable) {
+      options.push({
+        id: "provider",
+        title: root.t("vpn.routingProvider", "Profile rules"),
+        subtitle: root.t("vpn.routingProviderHint", "Own groups, rules and DNS"),
+        provider: true
+      })
+    }
     options.push({
       id: "builtin:global",
       title: root.routingBuiltinCustomName("builtin:global")
@@ -1825,6 +2201,11 @@ Panel {
   function applyRouting(id) {
     var wanted = String(id || "")
     if (!vpn || vpn.busy || wanted === "") return
+    if (wanted === "provider") {
+      if (root.routingOptionSelected(wanted)) return
+      vpn.useProviderRouting()
+      return
+    }
     if (!vpn.hasRoutingId(wanted)) {
       vpn.refresh()
       return
@@ -1847,22 +2228,70 @@ Panel {
     var labels = {
       "mihomo": root.t("vpn.checkMihomo", "mihomo core"),
       "version": root.t("vpn.checkVersion", "Version"),
-      "unit": root.t("vpn.checkUnit", "Service unit"),
-      "unit_active": root.t("vpn.checkUnitActive", "Service active"),
-      "controller": root.t("vpn.checkController", "Controller"),
-      "caps": root.t("vpn.checkCaps", "TUN capabilities"),
-      "tun": root.t("vpn.checkTun", "TUN interface"),
       "config": root.t("vpn.checkConfig", "Config"),
+      "config_valid": root.t("vpn.checkConfigValid", "Config check"),
       "profile": root.t("vpn.checkProfile", "Profile"),
       "routing": root.t("vpn.checkRouting", "Routing"),
       "capture": root.t("vpn.checkCapture", "Capture"),
+      "controller": root.t("vpn.checkController", "Core"),
       "listener": root.t("vpn.checkListener", "Listener"),
-      "config_valid": root.t("vpn.checkConfigValid", "Config check"),
       "system_proxy": root.t("vpn.checkSystemProxy", "System proxy"),
-      "tun_caps": root.t("vpn.checkTunCaps", "TUN capabilities"),
-      "tun_iface": root.t("vpn.checkTunIface", "TUN interface")
+      "tun": root.t("vpn.checkTun", "TUN"),
+      "dns": root.t("vpn.checkDns", "DNS")
     }
     return labels[String(id)] || String(id || "")
+  }
+
+  function checkStateName(item) {
+    return String((item && item.state) || (item && item.ok ? "ok" : "fail"))
+  }
+
+  function checkStateText(item) {
+    var state = root.checkStateName(item)
+    if (state === "ok") return root.t("vpn.checkOk", "OK")
+    if (state === "fail") return root.t("vpn.checkFail", "FAIL")
+    return root.t("vpn.checkOff", "—")
+  }
+
+  function checkStateColor(item) {
+    var state = root.checkStateName(item)
+    if (state === "fail") return root.urgent
+    if (state === "off") return root.dim
+    return root.foreground
+  }
+
+  function checkHintText(item) {
+    var hint = String((item && item.hint) || "")
+    if (hint === "install-core") return root.t("vpn.errorInstallHint", "Omahomo installs mihomo from the AUR in a terminal window.")
+    if (hint === "tun-setup") return root.t("vpn.errorTunHint", "TUN needs a one-time system setup. Omahomo asks for your password.")
+    if (hint === "reconnect") return root.t("vpn.errorConnectHint", "Connect again to start the core with the current settings.")
+    if (hint === "regenerate-config") return root.t("vpn.hintRegenerateConfig", "Reconnect to regenerate the configuration from the profile.")
+    if (hint === "select-routing") return root.t("vpn.errorRoutingHint", "Check the routing profile, then try again.")
+    if (hint === "enable-capture") return root.t("vpn.hintEnableCapture", "Enable SOCKS, the system proxy or TUN.")
+    if (hint === "clear-system-proxy") return root.t("vpn.hintClearSystemProxy", "Reconnect and disconnect once to clear the system proxy.")
+    if (hint === "add-profile") return root.t("vpn.errorAddHint", "Add a subscription, a server link or a YAML profile.")
+    return ""
+  }
+
+  function doctorFailureCount() {
+    var result = root.vpn ? root.vpn.doctorResult : null
+    if (!result || !Array.isArray(result.checks)) return 0
+    var count = Number(result.failures)
+    if (!isFinite(count)) {
+      count = 0
+      for (var i = 0; i < result.checks.length; i++) {
+        if (root.checkStateName(result.checks[i]) === "fail") count++
+      }
+    }
+    return Math.max(0, count)
+  }
+
+  function doctorSummaryText() {
+    var result = root.vpn ? root.vpn.doctorResult : null
+    if (!result || !Array.isArray(result.checks)) return ""
+    var failures = root.doctorFailureCount()
+    if (failures === 0) return root.t("vpn.doctorNoIssues", "No problems found")
+    return String(root.t("vpn.doctorIssues", "Issues found: %1")).arg(failures)
   }
 
   function clearRoutingDraft() {
@@ -1895,6 +2324,53 @@ Panel {
   function showCaptureNotice(text) {
     captureNotice = String(text || "")
     if (captureNotice !== "") captureNoticeTimer.restart()
+  }
+
+  function openDiagnostics() {
+    root.page = 4
+    root.doctorScrollPending = true
+    root.focusContent()
+    if (root.vpn && !root.vpn.busy) root.vpn.runDoctor()
+  }
+
+  function scrollToDiagnostics() {
+    var content = root.contentItem()
+    var flick = content ? content.advancedFlick : null
+    var section = content ? content.diagnosticsSection : null
+    if (!flick || !section) return
+    var maximum = Math.max(0, flick.contentHeight - flick.height)
+    flick.contentY = Math.max(0, Math.min(maximum, section.y - Style.space(8)))
+  }
+
+  // Every error banner offers the step that can actually resolve the error;
+  // navigation-only actions are used only when the fix lives on that page.
+  function runErrorAction() {
+    var action = root.vpn ? String(root.vpn.errorAction || "") : ""
+    if (action === "" || !root.vpn) return
+    if (action === "setup") {
+      // Setup runs the helper too; dismissing first would open a second
+      // process that races the mutation lock. The banner clears itself once
+      // the condition is resolved.
+      root.vpn.openSetup()
+    } else if (action === "install") {
+      root.vpn.installCore()
+    } else if (action === "connect") {
+      root.vpn.connect()
+    } else if (action === "refresh") {
+      if (root.vpn.profileId !== "") root.vpn.refreshProfile(root.vpn.profileId)
+    } else if (action === "add-profile") {
+      root.openAddPage(true)
+    } else if (action === "profiles") {
+      root.page = 1
+      root.focusContent()
+    } else if (action === "routing") {
+      root.page = 5
+      root.focusContent()
+    } else if (action === "dns") {
+      root.openDnsPage()
+    } else if (action === "diagnostics") {
+      root.openDiagnostics()
+    }
   }
 
   function scrollSettings(delta) {
@@ -2237,6 +2713,7 @@ Panel {
     }
     function settingsPage() { root.open(); root.page = 1; return "ok" }
     function advancedPage() { root.open(); root.page = 4; return "ok" }
+    function dnsPage() { root.open(); root.openDnsPage(); return "ok" }
     function routingPage() { root.open(); root.page = 5; return "ok" }
     function routingDetailsPage(id: string): string {
       root.open()
@@ -2301,9 +2778,11 @@ Panel {
       property alias serverList: serverList
       property alias settingsFlick: settingsFlick
       property alias advancedFlick: advancedFlick
+      property alias diagnosticsSection: diagnosticsSection
       property alias routingFlick: routingFlick
       property alias routingDetailsFlick: routingDetailsFlick
       property alias routingEditorFlick: routingEditorFlick
+      property alias dnsFlick: dnsFlick
       property alias addFlick: addFlick
       property alias detailsFlick: detailsFlick
       property alias sourceProcess: sourceProcess
@@ -2328,6 +2807,9 @@ Panel {
       property alias routingProviderTargetField: routingProviderTargetField
       property alias routingValidateProcess: routingValidateProcess
       property alias portField: portField
+      property alias dnsRemoteField: dnsRemoteField
+      property alias dnsDirectField: dnsDirectField
+      property alias dnsTestField: dnsTestField
       blocked: addInput.activeFocus
         || detailsYamlField.activeFocus || detailsNameField.activeFocus || detailsIntervalField.activeFocus
         || tunMtuField.activeFocus || routingField.activeFocus || portField.activeFocus || searchField.activeFocus
@@ -2336,6 +2818,7 @@ Panel {
         || routingQuickField.activeFocus
         || routingProviderNameField.activeFocus || routingProviderUrlField.activeFocus
         || routingProviderIntervalField.activeFocus || routingProviderTargetField.activeFocus
+        || dnsRemoteField.activeFocus || dnsDirectField.activeFocus || dnsTestField.activeFocus
 
       onMoveRequested: function(dx, dy) { root.moveCursor(dx, dy) }
       onActivateRequested: root.activateCursor()
@@ -2421,6 +2904,7 @@ Panel {
           : root.page === 5 ? routingFlick.height
           : root.page === 6 ? routingDetailsFlick.height
           : root.page === 7 ? routingEditorFlick.height
+          : root.page === 8 ? dnsFlick.height
           : settingsFlick.height
 
         Flickable {
@@ -2509,8 +2993,19 @@ Panel {
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
               wrapMode: Text.Wrap
-              maximumLineCount: 3
+              maximumLineCount: 4
               elide: Text.ElideRight
+            }
+
+            Text {
+              visible: !!root.vpn && root.vpn.errorHint !== ""
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.vpn ? root.vpn.errorHint : ""
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
             }
 
             RowLayout {
@@ -2518,19 +3013,33 @@ Panel {
               spacing: Style.space(6)
 
               Button {
+                id: mainErrorAction
                 Layout.fillWidth: true
-                text: root.t("vpn.openSettings", "Settings")
-                iconText: "󰀪"
+                visible: !!root.vpn && root.vpn.errorAction !== ""
+                text: root.vpn ? root.vpn.errorActionLabel : ""
+                iconText: "󰁔"
                 foreground: root.urgent
                 accent: root.urgent
                 bordered: true
                 fontFamily: root.fontFamily
                 fontSize: Style.font.bodySmall
                 verticalPadding: Style.space(7)
-                onClicked: root.page = 1
+                hasCursor: root.cursorActive && root.focusSection === 4
+                  && root.actionIndex === root.mainActionIndex("main-error-action")
+                onHovered: function(on) {
+                  if (on) {
+                    root.cursorActive = true
+                    root.focusSection = 4
+                    root.actionIndex = Math.max(0, root.mainActionIndex("main-error-action"))
+                  }
+                }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(mainErrorAction)
+                onClicked: root.runErrorAction()
+                CursorRing { active: mainErrorAction.hasCursor }
               }
 
               Button {
+                id: mainErrorDismiss
                 Layout.fillWidth: true
                 text: root.t("vpn.dismiss", "Dismiss")
                 foreground: root.foreground
@@ -2538,7 +3047,18 @@ Panel {
                 fontSize: Style.font.bodySmall
                 verticalPadding: Style.space(7)
                 bordered: true
+                hasCursor: root.cursorActive && root.focusSection === 4
+                  && root.actionIndex === root.mainActionIndex("main-error-dismiss")
+                onHovered: function(on) {
+                  if (on) {
+                    root.cursorActive = true
+                    root.focusSection = 4
+                    root.actionIndex = Math.max(0, root.mainActionIndex("main-error-dismiss"))
+                  }
+                }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(mainErrorDismiss)
                 onClicked: if (root.vpn) root.vpn.dismissError()
+                CursorRing { active: mainErrorDismiss.hasCursor }
               }
             }
           }
@@ -2550,20 +3070,36 @@ Panel {
             spacing: Style.space(6)
 
             Button {
+              id: mainInstall
               width: parent.width
-              text: root.t("vpn.installCore", "Install mihomo")
+              text: root.vpn && root.vpn.installingCore
+                ? root.t("vpn.installingCore", "Installing…")
+                : root.t("vpn.installCore", "Install mihomo")
               iconText: "󰇚"
               foreground: root.foreground
               fontFamily: root.fontFamily
               bordered: true
               verticalPadding: Style.space(9)
+              enabled: !(root.vpn && root.vpn.installingCore)
+              opacity: enabled ? 1 : 0.55
+              hasCursor: root.cursorActive && root.focusSection === 4
+                && root.actionIndex === root.mainActionIndex("main-install")
+              onHovered: function(on) {
+                if (on) {
+                  root.cursorActive = true
+                  root.focusSection = 4
+                  root.actionIndex = Math.max(0, root.mainActionIndex("main-install"))
+                }
+              }
+              onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(mainInstall)
               onClicked: if (root.vpn) root.vpn.installCore()
+              CursorRing { active: mainInstall.hasCursor }
             }
 
             Text {
               width: parent.width
               textFormat: Text.PlainText
-              text: root.t("vpn.coreMissingHint", "Install mihomo, then reopen the panel.")
+              text: root.t("vpn.coreMissingHint", "The panel updates automatically when the install finishes.")
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
@@ -2578,6 +3114,7 @@ Panel {
             spacing: Style.space(6)
 
             Button {
+              id: mainAdd
               width: parent.width
               text: root.t("vpn.addProfile", "Add profile")
               iconText: "󰐕"
@@ -2586,20 +3123,62 @@ Panel {
               fontSize: Style.font.bodySmall
               bordered: true
               verticalPadding: Style.space(9)
+              hasCursor: root.cursorActive && root.focusSection === 4
+                && root.actionIndex === root.mainActionIndex("main-add")
+              onHovered: function(on) {
+                if (on) {
+                  root.cursorActive = true
+                  root.focusSection = 4
+                  root.actionIndex = Math.max(0, root.mainActionIndex("main-add"))
+                }
+              }
+              onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(mainAdd)
               onClicked: root.openAddPage(true)
+              CursorRing { active: mainAdd.hasCursor }
             }
           }
 
-          Button {
+          Column {
             visible: root.showTunSetup
             width: parent.width
-            text: root.t("vpn.setupTun", "Set up TUN")
-            iconText: "󰒘"
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            bordered: true
-            verticalPadding: Style.space(9)
-            onClicked: if (root.vpn) root.vpn.openSetup()
+            spacing: Style.space(6)
+
+            Button {
+              id: mainSetup
+              width: parent.width
+              text: root.vpn && root.vpn.setupLaunching
+                ? root.t("vpn.settingUpTun", "Setting up…")
+                : root.t("vpn.setupTun", "Set up TUN")
+              iconText: "󰒘"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              bordered: true
+              verticalPadding: Style.space(9)
+              enabled: !(root.vpn && root.vpn.setupLaunching)
+              opacity: enabled ? 1 : 0.55
+              hasCursor: root.cursorActive && root.focusSection === 4
+                && root.actionIndex === root.mainActionIndex("main-setup")
+              onHovered: function(on) {
+                if (on) {
+                  root.cursorActive = true
+                  root.focusSection = 4
+                  root.actionIndex = Math.max(0, root.mainActionIndex("main-setup"))
+                }
+              }
+              onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(mainSetup)
+              onClicked: if (root.vpn) root.vpn.openSetup()
+              CursorRing { active: mainSetup.hasCursor }
+            }
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.t("vpn.tunSetupHint", "TUN needs a one-time system setup. SOCKS and the system proxy work without it.")
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
           }
 
           // ---------- Statistics ----------
@@ -2624,6 +3203,17 @@ Panel {
                 root.copied = true
                 copiedTimer.restart()
               }
+            }
+
+            Text {
+              visible: root.vpn && root.vpn.connected && root.exitIpFailed
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.t("vpn.exitIpFailed", "Could not read the exit IP. Check the connection and the selected server.")
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.Wrap
             }
           }
 
@@ -3001,23 +3591,60 @@ Panel {
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
                 wrapMode: Text.Wrap
-                maximumLineCount: 3
+                maximumLineCount: 4
                 elide: Text.ElideRight
               }
 
-              Button {
-                id: settingsDismiss
-                visible: !!root.vpn && root.vpn.lastError !== ""
-                text: root.t("vpn.dismiss", "Dismiss")
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                fontSize: Style.font.caption
-                verticalPadding: Style.space(5)
-                bordered: true
-                hasCursor: root.cursorActive && root.pageCursorKey === "settings-dismiss"
-                onHovered: function(on) { if (on) root.setPageCursorKey("settings-dismiss") }
-                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(settingsDismiss)
-                onClicked: if (root.vpn) root.vpn.dismissError()
+              Text {
+                visible: !!root.vpn && root.vpn.errorHint !== ""
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.vpn ? root.vpn.errorHint : ""
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(6)
+
+                Button {
+                  id: settingsErrorAction
+                  Layout.fillWidth: true
+                  visible: !!root.vpn && root.vpn.errorAction !== ""
+                  text: root.vpn ? root.vpn.errorActionLabel : ""
+                  iconText: "󰁔"
+                  foreground: root.urgent
+                  accent: root.urgent
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  verticalPadding: Style.space(5)
+                  bordered: true
+                  hasCursor: root.cursorActive && root.pageCursorKey === "settings-error-action"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("settings-error-action") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(settingsErrorAction)
+                  onClicked: root.runErrorAction()
+                  CursorRing { active: settingsErrorAction.hasCursor }
+                }
+
+                Button {
+                  id: settingsDismiss
+                  Layout.fillWidth: true
+                  visible: !!root.vpn && root.vpn.lastError !== ""
+                  text: root.t("vpn.dismiss", "Dismiss")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  verticalPadding: Style.space(5)
+                  bordered: true
+                  hasCursor: root.cursorActive && root.pageCursorKey === "settings-dismiss"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("settings-dismiss") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(settingsDismiss)
+                  onClicked: if (root.vpn) root.vpn.dismissError()
+                  CursorRing { active: settingsDismiss.hasCursor }
+                }
               }
             }
 
@@ -3281,6 +3908,64 @@ Panel {
                 }
               }
 
+              CursorSurface {
+                id: dnsSettingsRow
+                width: parent.width
+                implicitHeight: Math.max(Style.space(44), dnsSettingsContent.implicitHeight + Style.space(12))
+                foreground: root.foreground
+                hasCursor: root.cursorActive && root.pageCursorKey === "settings-dns"
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(dnsSettingsRow)
+
+                MouseArea {
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onContainsMouseChanged: if (containsMouse) root.setPageCursorKey("settings-dns")
+                  onClicked: root.openDnsPage()
+                }
+
+                RowLayout {
+                  id: dnsSettingsContent
+                  anchors.left: parent.left
+                  anchors.leftMargin: Style.space(10)
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(6)
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(8)
+
+                  Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: root.t("vpn.dns", "DNS")
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    elide: Text.ElideRight
+                    Layout.alignment: Qt.AlignVCenter
+                  }
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: Model.dnsSummary(root.dnsStateValue(), root.t)
+                    color: root.dnsStateValue().warning ? root.urgent : root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    elide: Text.ElideRight
+                    Layout.maximumWidth: Math.max(0, dnsSettingsContent.width * 0.55)
+                    Layout.alignment: Qt.AlignVCenter
+                  }
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: "󰅂"
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    Layout.alignment: Qt.AlignVCenter
+                  }
+                }
+              }
+
               Toggle {
                 id: settingsAuto
                 width: parent.width
@@ -3446,18 +4131,83 @@ Panel {
               }
             }
 
-            Text {
-              visible: !!root.vpn && root.vpn.routingSource === "provider"
+            PanelSeparator { foreground: root.foreground }
+
+            Column {
+              id: routingErrorCard
               width: parent.width
-              textFormat: Text.PlainText
-              text: root.t("vpn.routingFromYamlHint", "This profile carries its own groups and rules. Pick a routing profile below to apply its rules instead.")
-              color: root.urgent
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.bodySmall
-              wrapMode: Text.Wrap
+              spacing: Style.space(6)
+              visible: !!root.vpn && root.vpn.lastError !== ""
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.vpn ? root.vpn.errorText : ""
+                color: root.urgent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                wrapMode: Text.Wrap
+                maximumLineCount: 4
+                elide: Text.ElideRight
+              }
+
+              Text {
+                visible: !!root.vpn && root.vpn.errorHint !== ""
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.vpn ? root.vpn.errorHint : ""
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(6)
+
+                Button {
+                  id: routingErrorAction
+                  Layout.fillWidth: true
+                  visible: !!root.vpn && root.vpn.errorAction !== ""
+                  text: root.vpn ? root.vpn.errorActionLabel : ""
+                  iconText: "󰁔"
+                  foreground: root.urgent
+                  accent: root.urgent
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  verticalPadding: Style.space(5)
+                  bordered: true
+                  hasCursor: root.cursorActive && root.pageCursorKey === "routing-error-action"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("routing-error-action") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingErrorAction)
+                  onClicked: root.runErrorAction()
+                  CursorRing { active: routingErrorAction.hasCursor }
+                }
+
+                Button {
+                  id: routingErrorDismiss
+                  Layout.fillWidth: true
+                  text: root.t("vpn.dismiss", "Dismiss")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  verticalPadding: Style.space(5)
+                  bordered: true
+                  hasCursor: root.cursorActive && root.pageCursorKey === "routing-error-dismiss"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("routing-error-dismiss") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingErrorDismiss)
+                  onClicked: if (root.vpn) root.vpn.dismissError()
+                  CursorRing { active: routingErrorDismiss.hasCursor }
+                }
+              }
             }
 
-            PanelSeparator { foreground: root.foreground }
+            PanelSectionHeader {
+              text: root.t("vpn.routingSourceTitle", "Where rules come from").toUpperCase()
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
 
             Column {
               width: parent.width
@@ -3547,6 +4297,7 @@ Panel {
                     }
 
                     PanelActionButton {
+                      visible: !modelData.provider
                       iconText: "󰒓"
                       tooltipText: root.t("vpn.routingSettings", "Profile settings")
                       foreground: root.foreground
@@ -3560,10 +4311,24 @@ Panel {
               }
             }
 
+            Text {
+              visible: !!root.vpn && root.vpn.routingProviderAvailable
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.t("vpn.routingPolicyNote",
+                "Policies below use Omahomo routing and turn off the profile's own rules and DNS. Profile rules bring them back.")
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
+
             PanelSeparator { foreground: root.foreground }
 
-            InfoLabel {
-              text: root.t("vpn.routingAddRules", "Add by link").toUpperCase()
+            PanelSectionHeader {
+              text: root.t("vpn.routingAddProfile", "Add routing profile").toUpperCase()
+              foreground: root.foreground
+              fontFamily: root.fontFamily
             }
 
             RowLayout {
@@ -3615,7 +4380,7 @@ Panel {
             Text {
               width: parent.width
               textFormat: Text.PlainText
-              text: root.t("vpn.routingAddHint", "Native mihomo routing: rules, proxy-groups, rule-providers. Other formats are not imported.")
+              text: root.t("vpn.routingAddHint", "Paste an HTTPS link to native mihomo YAML, or create a profile.")
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
@@ -3923,7 +4688,7 @@ Panel {
                         if (on) root.setPageCursorKey("routing-rule-filter:" + filterKey)
                       }
                       onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingFilterButton)
-                      onClicked: root.routingRuleFilter = filterKey
+                      onClicked: root.setRoutingRuleFilter(filterKey)
                     }
                   }
                 }
@@ -3994,6 +4759,24 @@ Panel {
                       elide: Text.ElideRight
                     }
                   }
+                }
+
+                Button {
+                  id: routingDetailRulesMore
+                  visible: root.routingDetailRuleTotal() > root.routingDetailRuleRows().length
+                  width: parent.width
+                  text: root.t("vpn.routingRulesMore", "Show more")
+                    + " (" + String(root.routingDetailRuleRows().length)
+                    + " / " + String(root.routingDetailRuleTotal()) + ")"
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  verticalPadding: Style.space(5)
+                  bordered: true
+                  hasCursor: root.cursorActive && root.pageCursorKey === "routing-detail-rules-more"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("routing-detail-rules-more") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(routingDetailRulesMore)
+                  onClicked: root.showMoreRoutingRules()
                 }
 
                 Text {
@@ -4221,7 +5004,7 @@ Panel {
                 spacing: Style.space(8)
 
                 Repeater {
-                  model: ["used", "managed", "ignored", "unsupported"]
+                  model: ["used", "managed", "other"]
 
                   delegate: Column {
                     required property string modelData
@@ -4291,7 +5074,7 @@ Panel {
                   width: parent.width
                   textFormat: Text.PlainText
                   text: root.t("vpn.routingConfigHint",
-                    "The profile cannot change the port, TUN, DNS, sniffer, controller or allow-lan. Change those in Advanced.")
+                    "Only rules, groups and rule sets are applied. DNS, hosts, ports and TUN are set by Omahomo; DNS has its own page.")
                   color: root.dim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
@@ -4710,7 +5493,7 @@ Panel {
             PanelSeparator { foreground: root.foreground }
 
             PanelSectionHeader {
-              text: "MIHOMO YAML"
+              text: root.t("vpn.routingYamlTitle", "MIHOMO YAML")
               foreground: root.foreground
               fontFamily: root.fontFamily
             }
@@ -4718,7 +5501,8 @@ Panel {
             Text {
               width: parent.width
               textFormat: Text.PlainText
-              text: root.t("vpn.routingEditorHint", "Native mihomo routing: rules, proxy-groups, rule-providers. Other keys are ignored.")
+              text: root.t("vpn.routingEditorHint",
+                "Native mihomo routing: rules, proxy-groups, rule-providers. DNS and hosts are ignored; Check YAML does not save.")
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
@@ -5494,33 +6278,9 @@ Panel {
               PanelSeparator { foreground: root.foreground }
 
               PanelSectionHeader {
-                text: root.t("vpn.dnsAndTun", "DNS and TUN").toUpperCase()
+                text: root.t("vpn.tunAndIpv6", "TUN and IPv6").toUpperCase()
                 foreground: root.foreground
                 fontFamily: root.fontFamily
-              }
-
-              Toggle {
-                id: advancedDns
-                width: parent.width
-                label: root.t("vpn.providerDns", "Provider DNS")
-                checked: !root.vpn || root.vpn.settingsState.use_provider_dns !== false
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                titleSize: Style.font.bodySmall
-                hasCursor: root.cursorActive && root.pageCursorKey === "advanced-dns"
-                onHovered: function(on) { if (on) root.setPageCursorKey("advanced-dns") }
-                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(advancedDns)
-                onClicked: if (root.vpn) root.vpn.setSetting("use_provider_dns", root.vpn.settingsState.use_provider_dns === false)
-              }
-
-              Text {
-                width: parent.width
-                textFormat: Text.PlainText
-                text: root.t("vpn.providerDnsHint", "Take DNS from the profile YAML. Turn it off to use Omahomo's own DNS.")
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.Wrap
               }
 
               Toggle {
@@ -5574,6 +6334,7 @@ Panel {
               PanelSeparator { foreground: root.foreground }
 
               Column {
+                id: diagnosticsSection
                 width: parent.width
                 spacing: Style.space(6)
 
@@ -5624,70 +6385,698 @@ Panel {
                   }
                 }
 
+                Text {
+                  visible: !!root.vpn && !!root.vpn.doctorResult
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  text: root.doctorSummaryText()
+                  color: root.doctorFailureCount() > 0 ? root.urgent : root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.Wrap
+                }
+
                 Column {
                   width: parent.width
-                  spacing: Style.space(3)
+                  spacing: Style.space(4)
                   visible: !!root.vpn && !!root.vpn.doctorResult
 
                   Repeater {
                     model: root.vpn && root.vpn.doctorResult && Array.isArray(root.vpn.doctorResult.checks) ? root.vpn.doctorResult.checks : []
 
-                    delegate: RowLayout {
+                    delegate: Column {
+                      id: checkRow
                       required property var modelData
                       width: parent.width
-                      spacing: Style.space(8)
+                      spacing: Style.space(1)
 
-                      Text {
-                        textFormat: Text.PlainText
-                        text: modelData.ok ? root.t("vpn.checkOk", "OK") : root.t("vpn.checkFail", "FAIL")
-                        color: modelData.ok ? root.foreground : root.urgent
-                        font.family: root.fontFamily
-                        font.pixelSize: Style.font.caption
-                        font.bold: true
-                        Layout.preferredWidth: Style.space(48)
-                        Layout.alignment: Qt.AlignTop
+                      RowLayout {
+                        width: parent.width
+                        spacing: Style.space(8)
+
+                        Text {
+                          textFormat: Text.PlainText
+                          text: root.checkStateText(checkRow.modelData)
+                          color: root.checkStateColor(checkRow.modelData)
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.caption
+                          font.bold: true
+                          Layout.preferredWidth: Style.space(34)
+                          Layout.alignment: Qt.AlignTop
+                        }
+
+                        Text {
+                          Layout.fillWidth: true
+                          textFormat: Text.PlainText
+                          text: root.checkLabel(checkRow.modelData.id)
+                          color: root.foreground
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.caption
+                          elide: Text.ElideRight
+                          Layout.alignment: Qt.AlignTop
+                        }
+
+                        Text {
+                          id: checkDetail
+                          textFormat: Text.PlainText
+                          text: String(checkRow.modelData.detail || "")
+                          color: root.dim
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.caption
+                          elide: Text.ElideRight
+                          horizontalAlignment: Text.AlignRight
+                          Layout.preferredWidth: Math.max(0, parent.width * 0.42)
+                          Layout.alignment: Qt.AlignTop
+
+                          MouseArea {
+                            id: checkDetailHover
+                            anchors.fill: parent
+                            hoverEnabled: true
+                          }
+
+                          PanelToolTip {
+                            visible: checkDetailHover.containsMouse && checkDetail.text !== ""
+                            text: checkDetail.text
+                            fontFamily: root.fontFamily
+                          }
+                        }
                       }
 
                       Text {
-                        Layout.fillWidth: true
+                        visible: text !== "" && root.checkStateName(checkRow.modelData) === "fail"
+                        width: parent.width - Style.space(42)
+                        anchors.right: parent.right
                         textFormat: Text.PlainText
-                        text: root.checkLabel(modelData.id)
-                        color: root.foreground
-                        font.family: root.fontFamily
-                        font.pixelSize: Style.font.caption
-                        elide: Text.ElideRight
-                        Layout.alignment: Qt.AlignTop
-                      }
-
-                      Text {
-                        id: checkDetail
-                        textFormat: Text.PlainText
-                        text: String(modelData.detail || "")
+                        text: root.checkHintText(checkRow.modelData)
                         color: root.dim
                         font.family: root.fontFamily
                         font.pixelSize: Style.font.caption
-                        elide: Text.ElideRight
-                        horizontalAlignment: Text.AlignRight
-                        Layout.preferredWidth: Math.max(0, parent.width * 0.42)
-                        Layout.alignment: Qt.AlignTop
-
-                        MouseArea {
-                          id: checkDetailHover
-                          anchors.fill: parent
-                          hoverEnabled: true
-                        }
-
-                        PanelToolTip {
-                          visible: checkDetailHover.containsMouse && checkDetail.text !== ""
-                          text: checkDetail.text
-                          fontFamily: root.fontFamily
-                        }
+                        wrapMode: Text.Wrap
                       }
                     }
                   }
                 }
               }
 
+            }
+          }
+        }
+
+        // ---------- DNS ----------
+        Flickable {
+          id: dnsFlick
+          visible: root.page === 8
+          focus: root.page === 8
+          width: parent.width + root.scrollReach
+          height: visible ? Math.min(dnsColumn.implicitHeight, Style.space(640)) : 0
+          contentWidth: width
+          contentHeight: dnsColumn.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+          flickableDirection: Flickable.VerticalFlick
+          interactive: contentHeight > height
+          Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_PageDown) {
+              dnsFlick.contentY = Math.min(
+                Math.max(0, dnsFlick.contentHeight - dnsFlick.height),
+                dnsFlick.contentY + dnsFlick.height * 0.8
+              )
+              event.accepted = true
+            } else if (event.key === Qt.Key_PageUp) {
+              dnsFlick.contentY = Math.max(0, dnsFlick.contentY - dnsFlick.height * 0.8)
+              event.accepted = true
+            } else if (event.key === Qt.Key_Escape) {
+              root.page = 1
+              event.accepted = true
+            }
+          }
+          ScrollBar.vertical: PanelScrollBar { flick: dnsFlick }
+
+          Column {
+            id: dnsColumn
+            width: dnsFlick.width - root.scrollReach
+            spacing: Style.space(12)
+
+            Item {
+              width: parent.width
+              implicitHeight: Math.max(dnsBack.implicitHeight, dnsTitle.implicitHeight)
+
+              Button {
+                id: dnsBack
+                text: root.t("vpn.back", "Back")
+                iconText: "󰁍"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                bordered: true
+                verticalPadding: Style.space(6)
+                hasCursor: root.cursorActive && root.pageCursorKey === "dns-back"
+                onHovered: function(on) { if (on) root.setPageCursorKey("dns-back") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(dnsBack)
+                onClicked: {
+                  root.page = 1
+                  root.focusContent()
+                }
+              }
+
+              Text {
+                id: dnsTitle
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: root.t("vpn.dns", "DNS").toUpperCase()
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.title
+                font.bold: true
+              }
+            }
+
+            PanelSeparator { foreground: root.foreground }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(5)
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.t("vpn.dnsEffective", "Effective") + ": " + root.dnsDraftSummary()
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                font.bold: true
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                width: parent.width
+                visible: String(root.dnsData.warning || "") !== "" && !root.dnsDirty
+                textFormat: Text.PlainText
+                text: Model.dnsWarningText(root.dnsData.warning, root.t)
+                color: root.urgent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.dnsSourceDescription()
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                width: parent.width
+                visible: !!root.vpn && root.vpn.routingSource !== "provider"
+                  && String(root.vpn.routingId) === "builtin:lan"
+                  && root.dnsEffective() === "managed"
+                textFormat: Text.PlainText
+                text: root.t("vpn.dnsLanBypassNote",
+                  "Bypass LAN resolves every name through the system resolver; DNS via VPN is not used in this mode.")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+            }
+
+            PanelSectionHeader {
+              text: root.t("vpn.dnsSource", "Source").toUpperCase()
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
+
+            RowLayout {
+              width: parent.width
+              spacing: Style.space(4)
+
+              Repeater {
+                model: [
+                  { key: "auto", label: root.t("vpn.dnsSourceAuto", "Auto") },
+                  { key: "managed", label: root.t("vpn.dnsSourceManaged", "Omahomo") },
+                  { key: "system", label: root.t("vpn.dnsSourceSystem", "System") }
+                ]
+
+                delegate: Button {
+                  id: dnsSourceButton
+                  required property var modelData
+                  readonly property string cursorKey: "dns-source:" + String(modelData.key || "")
+                  Layout.fillWidth: true
+                  text: modelData.label
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  verticalPadding: Style.space(6)
+                  horizontalPadding: Style.space(2)
+                  bordered: true
+                  selected: root.dnsModeDraft === modelData.key
+                  hasCursor: root.cursorActive && root.pageCursorKey === cursorKey
+                  onHovered: function(on) { if (on) root.setPageCursorKey(cursorKey) }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(dnsSourceButton)
+                  onClicked: root.dnsSetMode(modelData.key)
+                }
+              }
+            }
+
+            PanelSeparator { foreground: root.foreground }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+              visible: root.dnsProfileVisible()
+
+              PanelSectionHeader {
+                text: root.t("vpn.dnsProfileTitle", "Profile DNS").toUpperCase()
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.t("vpn.dnsProfileReadOnly", "This profile owns these values. Edit the profile to change them.")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.t("vpn.dnsProfileRequiresRulesNote",
+                  "Profile DNS is used only while Profile rules are active.")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.t("vpn.dnsViaVpn", "Via VPN") + ": "
+                  + root.dnsListText(root.dnsProfileData.remote)
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.t("vpn.dnsDirect", "Direct") + ": "
+                  + root.dnsListText(root.dnsProfileData.direct)
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+            }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+              visible: root.dnsSystemVisible()
+
+              PanelSectionHeader {
+                text: root.t("vpn.dnsSystemTitle", "System DNS").toUpperCase()
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.t("vpn.dnsSystemHint", "Use the operating system resolver. TUN continues to capture traffic, but DNS is no longer hijacked.")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.t("vpn.dnsSystemOmarchy", "Change the system resolver in Omarchy's Network panel (omarchy dns).")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+            }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(10)
+              visible: root.dnsFormVisible()
+
+              PanelSectionHeader {
+                text: root.t("vpn.dnsViaVpn", "DNS via VPN").toUpperCase()
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.t("vpn.dnsViaVpnHint", "Resolves sites that leave through the VPN. Queries go through the selected group.")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              Flow {
+                width: parent.width
+                spacing: Style.space(4)
+
+                Repeater {
+                  model: Model.dnsPresets("remote", root.t)
+
+                  delegate: Button {
+                    id: dnsRemotePreset
+                    required property var modelData
+                    readonly property string cursorKey: "dns-remote-preset:" + String(modelData.key || "")
+                    text: modelData.label
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.caption
+                    verticalPadding: Style.space(5)
+                    horizontalPadding: Style.space(8)
+                    bordered: true
+                    selected: Model.dnsPresetFor("remote", Model.dnsSplitServers(root.dnsRemoteDraft)) === modelData.key
+                    hasCursor: root.cursorActive && root.pageCursorKey === cursorKey
+                    onHovered: function(on) { if (on) root.setPageCursorKey(cursorKey) }
+                    onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(dnsRemotePreset)
+                    onClicked: root.dnsSetPreset("remote", modelData.key)
+                  }
+                }
+              }
+
+              TextField {
+                id: dnsRemoteField
+                width: parent.width
+                text: root.dnsRemoteDraft
+                placeholderText: "https://cloudflare-dns.com/dns-query"
+                foreground: root.foreground
+                accent: root.accent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                verticalPadding: Style.space(7)
+                hasCursor: root.cursorActive && root.pageCursorKey === "dns-remote"
+                onTextChanged: {
+                  if (text !== root.dnsRemoteDraft) {
+                    root.dnsRemoteDraft = text
+                    root.dnsMarkDirty()
+                  }
+                }
+                Keys.onEscapePressed: function(event) {
+                  root.leavePageField("dns-remote", dnsRemoteField)
+                  event.accepted = true
+                }
+              }
+
+              PanelSectionHeader {
+                text: root.t("vpn.dnsDirect", "Direct DNS").toUpperCase()
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
+
+              Text {
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.t("vpn.dnsDirectHint", "Resolves destinations that stay outside the VPN. System uses the operating system resolver.")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              Flow {
+                width: parent.width
+                spacing: Style.space(4)
+
+                Repeater {
+                  model: Model.dnsPresets("direct", root.t)
+
+                  delegate: Button {
+                    id: dnsDirectPreset
+                    required property var modelData
+                    readonly property string cursorKey: "dns-direct-preset:" + String(modelData.key || "")
+                    text: modelData.label
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    fontSize: Style.font.caption
+                    verticalPadding: Style.space(5)
+                    horizontalPadding: Style.space(8)
+                    bordered: true
+                    selected: Model.dnsPresetFor("direct", Model.dnsSplitServers(root.dnsDirectDraft)) === modelData.key
+                    hasCursor: root.cursorActive && root.pageCursorKey === cursorKey
+                    onHovered: function(on) { if (on) root.setPageCursorKey(cursorKey) }
+                    onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(dnsDirectPreset)
+                    onClicked: root.dnsSetPreset("direct", modelData.key)
+                  }
+                }
+              }
+
+              TextField {
+                id: dnsDirectField
+                width: parent.width
+                text: root.dnsDirectDraft
+                placeholderText: "system"
+                foreground: root.foreground
+                accent: root.accent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                verticalPadding: Style.space(7)
+                hasCursor: root.cursorActive && root.pageCursorKey === "dns-direct"
+                onTextChanged: {
+                  if (text !== root.dnsDirectDraft) {
+                    root.dnsDirectDraft = text
+                    root.dnsMarkDirty()
+                  }
+                }
+                Keys.onEscapePressed: function(event) {
+                  root.leavePageField("dns-direct", dnsDirectField)
+                  event.accepted = true
+                }
+              }
+
+              Toggle {
+                id: dnsIpv6Toggle
+                width: parent.width
+                label: root.t("vpn.dnsIpv6", "Resolve IPv6 (AAAA)")
+                checked: root.dnsIpv6Draft
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                titleSize: Style.font.bodySmall
+                hasCursor: root.cursorActive && root.pageCursorKey === "dns-ipv6"
+                onHovered: function(on) { if (on) root.setPageCursorKey("dns-ipv6") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(dnsIpv6Toggle)
+                onClicked: {
+                  root.dnsIpv6Draft = !root.dnsIpv6Draft
+                  root.dnsMarkDirty()
+                }
+              }
+            }
+
+            RowLayout {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Button {
+                id: dnsApplyButton
+                Layout.fillWidth: true
+                text: root.dnsApplying
+                  ? root.t("vpn.applying", "Applying…")
+                  : root.t("vpn.apply", "Apply")
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                verticalPadding: Style.space(7)
+                bordered: true
+                enabled: !!root.vpn && !root.vpn.busy && root.dnsDirty
+                opacity: enabled ? 1 : 0.55
+                hasCursor: root.cursorActive && root.pageCursorKey === "dns-apply"
+                onHovered: function(on) { if (on) root.setPageCursorKey("dns-apply") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(dnsApplyButton)
+                onClicked: root.dnsApply()
+              }
+
+              Button {
+                id: dnsResetButton
+                Layout.fillWidth: true
+                text: root.t("vpn.reset", "Reset")
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                verticalPadding: Style.space(7)
+                bordered: true
+                enabled: !!root.vpn && !root.vpn.busy
+                opacity: enabled ? 1 : 0.55
+                hasCursor: root.cursorActive && root.pageCursorKey === "dns-reset"
+                onHovered: function(on) { if (on) root.setPageCursorKey("dns-reset") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(dnsResetButton)
+                onClicked: root.dnsReset()
+              }
+            }
+
+            Text {
+              width: parent.width
+              visible: root.dnsDirty && !root.dnsSystemVisible()
+              textFormat: Text.PlainText
+              text: root.t("vpn.dnsApplyFirst", "Apply the changes before testing DNS.")
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
+
+            PanelSeparator { foreground: root.foreground }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+              visible: !root.dnsSystemVisible()
+
+              PanelSectionHeader {
+                text: root.t("vpn.dnsCheck", "Check DNS").toUpperCase()
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+              }
+
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(6)
+
+                TextField {
+                  id: dnsTestField
+                  Layout.fillWidth: true
+                  text: root.dnsTestDomain
+                  placeholderText: "example.com"
+                  foreground: root.foreground
+                  accent: root.accent
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  verticalPadding: Style.space(7)
+                  hasCursor: root.cursorActive && root.pageCursorKey === "dns-test-domain"
+                  onTextChanged: {
+                    if (text !== root.dnsTestDomain) root.dnsTestDomain = text
+                  }
+                  Keys.onEscapePressed: function(event) {
+                    root.leavePageField("dns-test-domain", dnsTestField)
+                    event.accepted = true
+                  }
+                  Keys.onReturnPressed: {
+                    root.dnsTest()
+                  }
+                }
+
+                Button {
+                  id: dnsTestButton
+                  text: root.t("vpn.dnsTest", "Test")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.bodySmall
+                  verticalPadding: Style.space(7)
+                  bordered: true
+                  enabled: !!root.vpn && root.vpn.connected && !root.vpn.busy
+                    && !root.dnsDirty && !root.dnsApplying && !root.dnsSystemVisible()
+                  opacity: enabled ? 1 : 0.55
+                  hasCursor: root.cursorActive && root.pageCursorKey === "dns-test"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("dns-test") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(dnsTestButton)
+                  onClicked: root.dnsTest()
+                }
+
+                Button {
+                  id: dnsFlushButton
+                  text: root.t("vpn.dnsFlush", "Flush")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.bodySmall
+                  verticalPadding: Style.space(7)
+                  bordered: true
+                  enabled: !!root.vpn && root.vpn.connected && !root.vpn.busy
+                    && !root.dnsDirty && !root.dnsApplying && !root.dnsSystemVisible()
+                  opacity: enabled ? 1 : 0.55
+                  hasCursor: root.cursorActive && root.pageCursorKey === "dns-flush"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("dns-flush") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(dnsFlushButton)
+                  onClicked: root.dnsFlush()
+                }
+              }
+
+              Column {
+                width: parent.width
+                spacing: Style.space(3)
+                visible: root.dnsTestData !== null
+
+                Text {
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  text: (root.dnsTestData && root.dnsTestData.name
+                    ? String(root.dnsTestData.name)
+                    : "example.com") + " · "
+                    + (root.dnsTestData && root.dnsTestData.type
+                      ? String(root.dnsTestData.type)
+                      : "A") + " · "
+                    + (root.dnsTestData && root.dnsTestData.elapsed_ms !== undefined
+                      ? String(root.dnsTestData.elapsed_ms) + " ms"
+                      : "")
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                  wrapMode: Text.Wrap
+                }
+
+                Repeater {
+                  model: root.dnsTestData && Array.isArray(root.dnsTestData.answers)
+                    ? root.dnsTestData.answers
+                    : []
+
+                  delegate: Text {
+                    required property var modelData
+                    width: parent.width
+                    textFormat: Text.PlainText
+                    text: String(modelData.data || "")
+                    color: modelData.data ? root.foreground : root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    elide: Text.ElideRight
+                  }
+                }
+              }
+            }
+
+            Text {
+              width: parent.width
+              visible: root.dnsError !== ""
+              textFormat: Text.PlainText
+              text: root.dnsError
+              color: root.urgent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
+            }
+
+            Text {
+              width: parent.width
+              visible: root.dnsNoticeText !== "" || (!!root.vpn && root.vpn.dnsNotice !== "")
+              textFormat: Text.PlainText
+              text: root.dnsNoticeText !== "" ? root.dnsNoticeText : (root.vpn ? root.vpn.dnsNotice : "")
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.Wrap
             }
           }
         }
@@ -5959,38 +7348,84 @@ Panel {
             }
 
             Column {
+              id: detailsErrorCard
               width: parent.width
               spacing: Style.space(6)
-              // Profile-page errors only: a VPN-wide error belongs on the
-              // main page, not on top of an unrelated profile.
-              visible: root.detailsNotice !== "" || root.detailsSourceError !== ""
+              readonly property bool localError: root.detailsNotice !== "" || root.detailsSourceError !== ""
+              readonly property bool globalError: !localError && !!root.vpn && root.vpn.lastError !== ""
+              // A failed refresh or delete on this page sets the shared error.
+              // Show it here too instead of leaving the page silent.
+              visible: localError || globalError
 
               Text {
                 width: parent.width
                 textFormat: Text.PlainText
-                text: root.detailsNotice !== "" ? root.detailsNotice : root.detailsSourceError
+                text: parent.localError
+                  ? (root.detailsNotice !== "" ? root.detailsNotice : root.detailsSourceError)
+                  : (root.vpn ? root.vpn.errorText : "")
                 color: root.urgent
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
                 wrapMode: Text.Wrap
-                maximumLineCount: 3
+                maximumLineCount: 4
                 elide: Text.ElideRight
               }
 
-              Button {
-                id: detailsDismiss
-                text: root.t("vpn.dismiss", "Dismiss")
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-                fontSize: Style.font.caption
-                verticalPadding: Style.space(5)
-                bordered: true
-                hasCursor: root.cursorActive && root.pageCursorKey === "details-dismiss"
-                onHovered: function(on) { if (on) root.setPageCursorKey("details-dismiss") }
-                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(detailsDismiss)
-                onClicked: {
-                  root.detailsNotice = ""
-                  root.detailsSourceError = ""
+              Text {
+                visible: parent.globalError && !!root.vpn && root.vpn.errorHint !== ""
+                width: parent.width
+                textFormat: Text.PlainText
+                text: root.vpn ? root.vpn.errorHint : ""
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+              }
+
+              RowLayout {
+                width: parent.width
+                spacing: Style.space(6)
+
+                Button {
+                  id: detailsErrorAction
+                  Layout.fillWidth: true
+                  visible: detailsErrorCard.globalError && !!root.vpn && root.vpn.errorAction !== ""
+                  text: root.vpn ? root.vpn.errorActionLabel : ""
+                  iconText: "󰁔"
+                  foreground: root.urgent
+                  accent: root.urgent
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  verticalPadding: Style.space(5)
+                  bordered: true
+                  hasCursor: root.cursorActive && root.pageCursorKey === "details-error-action"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("details-error-action") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(detailsErrorAction)
+                  onClicked: root.runErrorAction()
+                  CursorRing { active: detailsErrorAction.hasCursor }
+                }
+
+                Button {
+                  id: detailsDismiss
+                  Layout.fillWidth: true
+                  text: root.t("vpn.dismiss", "Dismiss")
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  verticalPadding: Style.space(5)
+                  bordered: true
+                  hasCursor: root.cursorActive && root.pageCursorKey === "details-dismiss"
+                  onHovered: function(on) { if (on) root.setPageCursorKey("details-dismiss") }
+                  onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(detailsDismiss)
+                  onClicked: {
+                    if (root.detailsNotice !== "" || root.detailsSourceError !== "") {
+                      root.detailsNotice = ""
+                      root.detailsSourceError = ""
+                    } else if (root.vpn) {
+                      root.vpn.dismissError()
+                    }
+                  }
+                  CursorRing { active: detailsDismiss.hasCursor }
                 }
               }
             }
@@ -6553,10 +7988,19 @@ Panel {
 
   function reportText() {
     if (!vpn || !vpn.doctorResult) return ""
-    var lines = ["Omahomo diagnostics", "profile: " + (vpn.profileName || "none"), "connected: " + (vpn.connected ? "yes" : "no"), "capture: " + Model.captureSummary(vpn.captureLayers, root.t)]
     var checks = Array.isArray(vpn.doctorResult.checks) ? vpn.doctorResult.checks : []
+    var lines = [
+      "Omahomo diagnostics",
+      "app: " + (root.t("vpn.title", "VPN")),
+      "profile: " + (vpn.profileName || "none"),
+      "connected: " + (vpn.connected ? "yes" : "no"),
+      "capture: " + Model.captureSummary(vpn.captureLayers, root.t),
+      "problems: " + root.doctorFailureCount()
+    ]
     for (var i = 0; i < checks.length; i++) {
-      lines.push((checks[i].ok ? "OK   " : "FAIL ") + String(checks[i].id || "") + " — " + String(checks[i].detail || ""))
+      var state = root.checkStateName(checks[i])
+      var mark = state === "ok" ? "OK  " : (state === "fail" ? "FAIL" : "OFF ")
+      lines.push(mark + " " + String(checks[i].id || "") + " — " + String(checks[i].detail || ""))
     }
     return lines.join("\n")
   }
@@ -6569,6 +8013,22 @@ Panel {
   // One collapsible card for the routing details.  The header stays inside the
   // same border as its content, so an expanded section never looks like a
   // detached list of raw lines.
+  // A high-contrast outline for banner buttons. The theme's hover/cursor
+  // fill is deliberately quiet, which is easy to miss on the error card's
+  // tinted buttons; this ring makes the keyboard target obvious without
+  // changing the button's own state logic.
+  component CursorRing: Rectangle {
+    id: ring
+    property bool active: false
+    anchors.fill: parent
+    visible: active
+    color: "transparent"
+    radius: parent && parent.radius !== undefined ? parent.radius : Style.cornerRadius
+    border.width: active ? Math.max(2, Style.normalBorderWidth + 1) : 0
+    border.color: Commons.Color.accent
+    z: 1000
+  }
+
   component RoutingSection: CursorSurface {
     id: routingSection
     property string title: ""
@@ -6818,6 +8278,7 @@ Panel {
       root.cursorActive = true
       root.focusSection = 1
       if (pill.captureLayer === "tun" && !root.vpn.tunReady) {
+        root.vpn.requestTunSetup()
         root.showCaptureNotice(root.t("vpn.tunNotReady", "TUN access is not configured"))
       } else if (!root.vpn.toggleCapture(pill.captureLayer)) {
         root.showCaptureNotice(root.t("vpn.actionFailed", "Action failed"))
