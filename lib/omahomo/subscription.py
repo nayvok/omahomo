@@ -6,7 +6,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .config import detect_format, proxy_names, validate_proxy_names
+from .config import detect_format, proxy_names, sanitize_proxy_names, validate_proxy_names
 from .util import decode_b64_text, now_ts, parse_userinfo
 
 MAX_BODY = 8 * 1024 * 1024
@@ -127,6 +127,7 @@ def _fetch_once(url, timeout=30, etag="", last_modified="", via_proxy=None, user
 
 
 def metadata(headers, body):
+    body, _ = sanitize_proxy_names(body)
     provider = ""
     title = str(headers.get("profile-title", "") or "")[:4096]
     if title:

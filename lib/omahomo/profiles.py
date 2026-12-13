@@ -59,7 +59,11 @@ def needs_migration(st):
     profiles = st.get("profiles")
     if not isinstance(profiles, list):
         return True
-    return version < 4 or any(
+    legacy = st.get("subscription")
+    legacy_pending = (
+        not profiles and isinstance(legacy, dict) and bool(legacy.get("url"))
+    )
+    return legacy_pending or version < 4 or any(
         not isinstance(profile, dict)
         or not PROFILE_ID.match(str(profile.get("id") or ""))
         or "config_mode" not in profile
@@ -83,9 +87,12 @@ def migrate(st):
         version = int(st.get("version") or 1)
     except (TypeError, ValueError):
         version = 1
-    if version < 3:
-        legacy = st.get("subscription")
-        if not profiles and isinstance(legacy, dict) and legacy.get("url"):
+    legacy = st.get("subscription")
+    legacy_pending = (
+        not profiles and isinstance(legacy, dict) and bool(legacy.get("url"))
+    )
+    if version < 3 or legacy_pending:
+        if legacy_pending:
             profile = _subscription_from_legacy(legacy, st)
             profiles.append(profile)
             st["active_profile"] = profile["id"]
@@ -94,7 +101,8 @@ def migrate(st):
         if not st.get("active_profile") and profiles:
             st["active_profile"] = profiles[0]["id"]
             changed = True
-        st["version"] = 3
+        if version < 3:
+            st["version"] = 3
         changed = True
     for profile in profiles:
         if _normalize_profile(profile):
@@ -433,6 +441,7 @@ def _validated_yaml(body):
         raise ProfileError("profile is empty")
     if config.detect_format(text) != "clash":
         raise ProfileError("profile must be a Clash/Mihomo YAML")
+    text, _ = config.sanitize_proxy_names(text)
     names = config.proxy_names(text)
     if not names:
         if config.has_proxy_providers(text):
@@ -448,7 +457,7 @@ def _validated_yaml(body):
 def _detected_mode(text):
     if config.has_proxy_providers(text):
         return "managed"
-    return "native" if config.has_provider_routing(text) else "managed"
+    return "native" if config.has_provider_rules(text) else "managed"
 
 
 def add_yaml(st, body, name=""):
@@ -552,6 +561,8 @@ def set_options(st, profile_id, options):
             text = source(st, profile)
             if config.has_proxy_providers(text):
                 raise ProfileError("native mode is unavailable for proxy-providers")
+            if not config.has_provider_rules(text):
+                raise ProfileError("native mode needs routing rules")
             if not config.proxy_names(text):
                 raise ProfileError("native mode needs an inline proxies block")
         profile["config_mode"] = mode
@@ -572,6 +583,8 @@ def set_options(st, profile_id, options):
 def upsert_subscription(st, url, body, headers, meta):
     profile = find(st, id_for_url(url))
     if not profile:
+        if len(_profile_list(st)) >= MAX_PROFILES:
+            raise ProfileError("too many profiles")
         profile = {
             "id": id_for_url(url),
             "kind": "subscription",

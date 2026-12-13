@@ -66,10 +66,10 @@ class ProfileMigrationTests(IsolatedCase):
         self.assertEqual(profile["provider"], "TestVPN")
         self.assertEqual(profile["node_count"], 2)
         self.assertEqual(result["active_profile"], profile["id"])
-        self.assertEqual(self.read_state()["version"], 7)
+        self.assertEqual(self.read_state()["version"], 8)
         cache = paths.profile_file(profile["id"]).read_text()
         self.assertIn("Alpha", cache)
-        self.assertEqual(self.backups(), ["state.json.v1.bak", "state.json.v2.bak"])
+        self.assertEqual(self.backups(), ["state.json.v1.bak"])
         # The legacy key survives for a git-revert rollback.
         self.assertIn("subscription", self.read_state())
 
@@ -90,7 +90,7 @@ class ProfileMigrationTests(IsolatedCase):
         result = commands.profile_list()
 
         self.assertEqual(result["profiles"], [])
-        self.assertEqual(self.read_state()["version"], 7)
+        self.assertEqual(self.read_state()["version"], 8)
         self.assertEqual(self.backups(), ["state.json.v2.bak"])
 
     def test_legacy_source_is_reused_when_cache_is_missing(self):
@@ -254,6 +254,27 @@ class ProfileSubscriptionTests(IsolatedCase):
         self.assertIn("Alpha", self.read_config())
         self.assertNotIn("Gamma", self.read_config())
 
+    def test_refresh_all_clears_the_cached_exit_ip(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        self.write_state(modern_state())
+        fetch = self.patch_fetch(
+            (SAMPLE_SUB, headers_for("One"), "u1"),
+            (SECOND_SUB, headers_for("One"), "u2"),
+        )
+        commands.profile_add_subscription("https://example.test/one")
+        commands.profile_add_subscription("https://example.test/two")
+        data = state.load()
+        data["meta"]["exit_ip"] = "203.0.113.9"
+        state.save(data)
+        fetch.side_effect = [
+            (SAMPLE_SUB, headers_for("One"), "u3"),
+            (SECOND_SUB, headers_for("One"), "u4"),
+        ]
+        result = commands.profile_refresh_all()
+        self.assertEqual(len(result["summary"]["updated"]), 2)
+        self.assertEqual(state.load()["meta"]["exit_ip"], "")
+
     def test_partial_refresh_all_reports_failures(self):
         env = FakeEnvironment()
         self.patch_environment(env)
@@ -375,6 +396,36 @@ class ConfigRenderingTests(IsolatedCase):
         self.assertNotIn("proxy-groups", idle)
         self.assertIn("enable: false", config.build_check(SAMPLE_SUB, "s", "/tmp/sock"))
 
+    def test_profile_with_reserved_proxy_name_is_imported(self):
+        st = modern_state()
+        profile = profiles.add_yaml(
+            st,
+            """\
+proxies:
+  - name: DIRECT
+    type: socks5
+    server: 127.0.0.1
+    port: 1080
+  - name: Alpha
+    type: socks5
+    server: 127.0.0.1
+    port: 1080
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies: [DIRECT, Alpha]
+rules:
+  - MATCH,PROXY
+""",
+            name="Reserved",
+        )
+        self.assertEqual(profile["node_count"], 2)
+        cache = paths.profile_file(profile["id"]).read_text()
+        self.assertIn('name: "DIRECT (1)"', cache)
+        self.assertIn('name: Alpha', cache)
+        rendered = config.build(cache, "secret", "/tmp/ctrl.sock")
+        self.assertIn('"DIRECT (1)"', rendered)
+
 
 class AutoconnectTests(IsolatedCase):
     def test_disabled_skips(self):
@@ -454,3 +505,32 @@ class SubscriptionIntervalTests(unittest.TestCase):
             with self.subTest(headers=headers):
                 meta = subscription.metadata(headers, SAMPLE_SUB)
                 self.assertEqual(meta["interval_hours"], expected)
+
+
+class RefreshNotModifiedTests(IsolatedCase):
+    def test_successful_no_change_refresh_clears_a_stale_error(self):
+        env = FakeEnvironment()
+        self.patch_environment(env)
+        data = modern_state(
+            profiles_list=[
+                {
+                    "id": "sub-1",
+                    "kind": "subscription",
+                    "name": "Test",
+                    "provider": "Test",
+                    "format": "clash",
+                    "url": "https://example.test/sub",
+                    "auto_update": False,
+                    "interval_hours": 0,
+                    "updated_at": 1700000000,
+                }
+            ],
+            active="sub-1",
+        )
+        data["meta"]["last_error"] = "subscription fetch failed"
+        data["meta"]["last_error_at"] = 1700000000
+        self.write_state(data)
+        self.patch_fetch((None, {}, "https://example.test/sub"))
+        result = commands.profile_refresh("sub-1")
+        self.assertTrue(result.get("not_modified"))
+        self.assertEqual(state.load()["meta"]["last_error"], "")

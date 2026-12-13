@@ -17,7 +17,7 @@ class CaptureMigrationTests(IsolatedCase):
         for mode, expected in cases.items():
             self.write_state(legacy_state(mode=mode))
             st = state.load()
-            self.assertEqual(st["version"], 2)
+            self.assertEqual(st["version"], 8)
             self.assertEqual(st["settings"]["capture"], expected)
             self.assertEqual(st["runtime"]["layers"], expected)
             self.assertEqual(st["settings"]["mode"], state.primary_mode(expected))
@@ -119,6 +119,60 @@ class CaptureApplyTests(IsolatedCase):
         self.assertEqual(state.load()["settings"]["capture"]["tun"], False)
 
 
+class ConnectRollbackTests(IsolatedCase):
+    def test_failed_mode_switch_keeps_a_working_session(self):
+        env = FakeEnvironment(mixed_port=7890)
+        self.patch_environment(env)
+        self.write_state(modern_state(enabled=True))
+        with mock.patch.object(commands, "_ensure_ready"), \
+                mock.patch.object(commands, "_apply_capture", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                commands.connect("tun")
+        st = state.load()
+        self.assertTrue(st["runtime"]["enabled"])
+        self.assertNotIn(("mixed", 0), env.calls)
+
+    def test_failed_first_connect_ends_disconnected(self):
+        env = FakeEnvironment(mixed_port=0)
+        self.patch_environment(env)
+        self.write_state(modern_state(enabled=False))
+        with mock.patch.object(commands, "_ensure_ready"), \
+                mock.patch.object(commands, "_apply_capture", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                commands.connect("socks")
+        st = state.load()
+        self.assertFalse(st["runtime"]["enabled"])
+        self.assertIn(("mixed", 0), env.calls)
+
+
+class SystemProxyRollbackTests(IsolatedCase):
+    def test_incomplete_enable_unsets_proxy_environment(self):
+        fake = mock.Mock(name="sysproxy")
+        snap = {"mode": "'none'", "env": {}}
+        fake.snapshot.return_value = snap
+        fake.enable.return_value = snap
+        fake.state.return_value = {"active": False}
+        st = modern_state()
+        with mock.patch.object(commands, "sysproxy", fake):
+            with self.assertRaises(commands.CommandFailure):
+                commands._enable_system(st, 7890)
+        fake.disable.assert_called_once_with(snap)
+        self.assertIsNone(st["sysproxy"])
+
+    def test_enable_exception_unsets_proxy_environment(self):
+        fake = mock.Mock(name="sysproxy")
+        snap = {"mode": "'none'", "env": {}}
+        fake.snapshot.return_value = snap
+        fake.enable.side_effect = RuntimeError("hyprctl failed")
+        fake.state.return_value = {"active": False}
+        st = modern_state()
+        with mock.patch.object(commands, "sysproxy", fake):
+            with self.assertRaises(RuntimeError):
+                commands._enable_system(st, 7890)
+        fake.disable.assert_called_once_with(snap)
+        self.assertIsNone(st["sysproxy"])
+
+
 class CaptureGuardTests(IsolatedCase):
     def test_socks_cannot_leave_while_system_is_on(self):
         self.write_state(modern_state(capture={"socks": True, "system": True, "tun": False}))
@@ -182,6 +236,36 @@ class CaptureStatusTests(IsolatedCase):
         commands.exit_ip()
         env.manager.exit_ip.assert_called_with(7890, False)
 
+    def test_controller_drop_during_version_read_is_not_an_error(self):
+        env = FakeEnvironment(mixed_port=7890)
+        self.patch_environment(env)
+        env.api.version.side_effect = RuntimeError("controller went away")
+        self.write_state(modern_state(enabled=True))
+        result = commands.status()
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["core"]["version"], "")
+
+    def test_failed_exit_ip_clears_the_cached_address(self):
+        env = FakeEnvironment(mixed_port=7890)
+        self.patch_environment(env)
+        self.write_state(modern_state(enabled=True))
+        data = state.load()
+        data["meta"]["exit_ip"] = "203.0.113.9"
+        state.save(data)
+        env.manager.exit_ip.return_value = ""
+        result = commands.exit_ip()
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["ip"], "")
+        self.assertEqual(state.load()["meta"]["exit_ip"], "")
+
+    def test_disconnect_closes_sockets_left_on_the_port(self):
+        env = FakeEnvironment(mixed_port=7890)
+        self.patch_environment(env)
+        self.write_state(modern_state(enabled=True))
+        commands.disconnect()
+        self.assertIn(("mixed", 0), env.calls)
+        env.api.close_connections.assert_called_once_with()
+
     def test_test_all_returns_a_full_status_document(self):
         env = FakeEnvironment(mixed_port=7890)
         self.patch_environment(env)
@@ -190,6 +274,16 @@ class CaptureStatusTests(IsolatedCase):
         self.assertIn("connection", result)
         self.assertIn("profiles", result)
         self.assertEqual(result["delays"], {"Alpha": 12})
+
+
+class ApiConnectionTests(unittest.TestCase):
+    def test_close_connections_uses_delete(self):
+        from omahomo.api import Api
+
+        client = Api("/tmp/s", "secret")
+        with mock.patch.object(client, "_request") as request:
+            client.close_connections()
+            request.assert_called_once_with("DELETE", "/connections")
 
 
 if __name__ == "__main__":

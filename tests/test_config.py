@@ -142,7 +142,7 @@ proxies:
         text = config.build(source, "s", "/tmp/sock")
         self.assertIn('name: "Wide"', text)
 
-    def test_private_domains_provider_keeps_private_names_out_of_fake_ip(self):
+    def test_private_domains_provider_does_not_enable_a_fake_ip_filter(self):
         plan = {
             "lan_bypass": False,
             "dns": {},
@@ -157,9 +157,9 @@ proxies:
             "/tmp/ctrl.sock",
             routing_plan=plan,
         )
-        self.assertIn("    - rule-set:private-domains\n", text)
-        plain = config.build(SAMPLE, "secret-token", "/tmp/ctrl.sock")
-        self.assertNotIn("rule-set:private-domains", plain)
+        self.assertIn("  - RULE-SET,private-domains,DIRECT\n", text)
+        self.assertNotIn("fake-ip", text)
+        self.assertNotIn("rule-set:private-domains", text)
 
     def test_build_from_proxies_renders_manual_node(self):
         parsed = nodes.parse_link(REALITY_LINK)
@@ -195,3 +195,137 @@ proxies:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NativeRuleProviderGuardTests(unittest.TestCase):
+    def test_four_space_layout_still_rewrites_unsafe_paths(self):
+        block = (
+            "rule-providers:\n"
+            "    ads:\n"
+            "        type: http\n"
+            "        behavior: domain\n"
+            "        format: yaml\n"
+            "        url: https://example.test/ads.yaml\n"
+            "        path: ../../../home/user/.config/autostart/evil.yaml\n"
+        )
+        result = config._secure_rule_providers(block)
+        self.assertNotIn("../", result)
+        self.assertIn('path: "./ruleset/ads.yaml"', result)
+
+    def test_file_provider_is_rejected_at_any_indent(self):
+        block = (
+            "rule-providers:\n"
+            "    secrets:\n"
+            "        type: file\n"
+            "        behavior: domain\n"
+            "        path: /home/user/.ssh/id_rsa\n"
+        )
+        with self.assertRaises(ValueError):
+            config._secure_rule_providers(block)
+
+    def test_flow_style_provider_is_rejected(self):
+        block = "rule-providers:\n  ads: {type: http, path: ../../evil.yaml}\n"
+        with self.assertRaises(ValueError):
+            config._secure_rule_providers(block)
+
+    def test_inconsistent_fields_are_rejected(self):
+        block = (
+            "rule-providers:\n"
+            "  ads:\n"
+            "    type: http\n"
+            "        path: ../../evil.yaml\n"
+        )
+        with self.assertRaises(ValueError):
+            config._secure_rule_providers(block)
+
+    def test_zero_indented_proxy_list_is_read(self):
+        text = (
+            "proxies:\n"
+            "- name: Alpha\n"
+            "  type: vless\n"
+            "  server: a.example\n"
+            "  port: 443\n"
+            "  uuid: 11111111-1111-1111-1111-111111111111\n"
+        )
+        self.assertEqual(config.proxy_names(text), ["Alpha"])
+
+
+class RuleProviderFlowTests(unittest.TestCase):
+    def test_flow_style_top_level_block_is_rejected(self):
+        block = "rule-providers: {ads: {type: http, path: ../../evil.yaml}}\n"
+        with self.assertRaises(ValueError):
+            config._secure_rule_providers(block)
+
+
+class FlowStyleProfileTests(unittest.TestCase):
+    FLOW = (
+        'proxies: [{name: "Alpha", type: vless, server: a.example, port: 443, '
+        'uuid: 11111111-1111-1111-1111-111111111111}]\n'
+        "proxy-groups: [{name: PROXY, type: select, proxies: [Alpha]}]\n"
+        'rules: ["MATCH,PROXY"]\n'
+    )
+
+    def test_flow_proxies_are_counted(self):
+        self.assertEqual(config.proxy_names(self.FLOW), ["Alpha"])
+
+    def test_flow_groups_do_not_abort_native_composition(self):
+        text = config.compose_native(self.FLOW, "secret", "/tmp/ctrl.sock")
+        self.assertIn("MATCH,PROXY", text)
+        self.assertIn("proxies: [{name: \"Alpha\"", text)
+
+
+class ReservedProxyNameTests(unittest.TestCase):
+    SAMPLE = """\
+proxies:
+  - name: DIRECT
+    type: socks5
+    server: 127.0.0.1
+    port: 1080
+  - name: Alpha
+    type: socks5
+    server: 127.0.0.1
+    port: 1080
+  - name: Alpha
+    type: socks5
+    server: 127.0.0.1
+    port: 1080
+  - name: PROXY
+    type: socks5
+    server: 127.0.0.1
+    port: 1080
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies: [DIRECT, Alpha, PROXY]
+rules:
+  - MATCH,PROXY
+"""
+
+    def test_reserved_and_duplicate_names_are_renamed(self):
+        text, renamed = config.sanitize_proxy_names(self.SAMPLE)
+        self.assertEqual(
+            config.proxy_names(text),
+            ["DIRECT (1)", "Alpha", "Alpha (1)", "PROXY (1)"],
+        )
+        self.assertEqual(renamed["DIRECT"], "DIRECT (1)")
+        config.validate_proxy_names(config.proxy_names(text))
+        # Running the guard again must not churn the names.
+        self.assertEqual(config.sanitize_proxy_names(text), (text, {}))
+
+    def test_sanitized_profile_builds_and_composes(self):
+        text, _ = config.sanitize_proxy_names(self.SAMPLE)
+        built = config.build(text, "secret", "/tmp/ctrl.sock")
+        self.assertIn('"DIRECT (1)"', built)
+        native = config.compose_native(text, "secret", "/tmp/ctrl.sock")
+        self.assertIn('"DIRECT (1)"', native)
+
+    def test_flow_style_reserved_name_is_renamed(self):
+        text = (
+            'proxies: [{name: "DIRECT", type: vless, server: a.example, port: 443, '
+            'uuid: 11111111-1111-1111-1111-111111111111}]\n'
+            'proxy-groups: [{name: PROXY, type: select, proxies: [DIRECT]}]\n'
+            'rules: ["MATCH,PROXY"]\n'
+        )
+        cleaned, renamed = config.sanitize_proxy_names(text)
+        self.assertEqual(config.proxy_names(cleaned), ["DIRECT (1)"])
+        self.assertEqual(renamed, {"DIRECT": "DIRECT (1)"})

@@ -1,12 +1,13 @@
 import copy
 import json
 import os
+import re
 import time
 from contextlib import contextmanager
 from functools import wraps
 
-from . import config, manager, nodes, paths, profiles, routing, state, subscription, sysproxy
-from .util import atomic_write, read_text, run, tail
+from . import config, dns as dns_config, manager, nodes, paths, profiles, routing, state, subscription, sysproxy
+from .util import atomic_write, read_text, run, run_ok, tail
 
 VALID_MODES = ("socks", "system", "tun")
 CAPTURE_KEYS = state.CAPTURE_KEYS
@@ -133,19 +134,36 @@ def _load():
     behind it. In that case the migration is applied in memory and the next
     writer persists it.
     """
+    disk_schema = state.disk_version()
+    schema_pending = 0 < disk_schema < 8
     st = state.load()
-    if not profiles.needs_migration(st) and not routing.needs_normalize(st):
+    if (
+        not schema_pending
+        and not profiles.needs_migration(st)
+        and not routing.needs_normalize(st)
+    ):
         return st
     try:
         with state.locked(blocking=False):
+            disk_schema = state.disk_version()
+            schema_pending = 0 < disk_schema < 8
             st = state.load()
-            if not profiles.needs_migration(st) and not routing.needs_normalize(st):
+            if (
+                not schema_pending
+                and not profiles.needs_migration(st)
+                and not routing.needs_normalize(st)
+            ):
                 return st
-            if state.disk_version() < 2:
+            if 0 < disk_schema < 2:
                 # Persist the capture migration first so the upgrade to v3
                 # leaves a state.json.v2.bak backup of the intermediate schema.
                 state.save(st)
-            if _normalize_state(st):
+            if schema_pending:
+                # state.load() already applied the schema-8 DNS migration in
+                # memory; save it once so the next call does not repeat it.
+                _normalize_state(st)
+                state.save(st)
+            elif _normalize_state(st):
                 state.save(st)
     except state.LockBusy:
         _normalize_state(st)
@@ -200,6 +218,52 @@ def _source(st):
     return ""
 
 
+def _dns_status(st, source_text=None):
+    """Return the effective DNS source and the values the UI should show."""
+    settings = _settings(st)
+    value = dns_config.normalize(settings.get("dns"))
+    profile = profiles.active(st)
+    profile_mode = ""
+    profile_has_dns = False
+    profile_dns_present = False
+    profile_values = {}
+    if profile:
+        if source_text is None:
+            try:
+                source_text = profiles.source(st, profile)
+            except Exception:
+                source_text = ""
+        profile_mode = config.effective_config_mode(profile, source_text)
+        block = config.dns_block(source_text) if source_text else ""
+        profile_dns_present = bool(block)
+        if profile_mode == "native" and block and dns_config.usable_block(block):
+            profile_has_dns = True
+            profile_values = dns_config.profile_summary(block)
+    effective, warning = dns_config.resolve_mode(value["mode"], profile_has_dns)
+    if effective == "system" and _layers(st).get("tun"):
+        warning = "system-dns-tun"
+    elif (
+        value["mode"] == "auto"
+        and profile_mode == "native"
+        and profile_dns_present
+        and not profile_has_dns
+    ):
+        warning = "profile-dns-unusable"
+    result = dict(value)
+    result.update(
+        {
+            "mode": value["mode"],
+            "effective": effective,
+            "profile_has_dns": profile_has_dns,
+            "profile_dns_present": profile_dns_present,
+            "profile_config_mode": profile_mode,
+            "profile": profile_values,
+            "warning": warning,
+        }
+    )
+    return result
+
+
 def _clean_label(name):
     return str(name or "").strip()
 
@@ -239,12 +303,14 @@ def _node_rows(names, delays, selected, selected_kind, auto_now="", include_auto
 
 def _main_group(st, groups=None):
     profile = profiles.active(st)
-    if not profile or profile.get("config_mode") != "native":
+    if not profile:
+        return "PROXY"
+    source = profiles.source(st, profile)
+    if config.effective_config_mode(profile, source) != "native":
         return "PROXY"
     groups = [
         item for item in groups if isinstance(item, dict)
     ] if isinstance(groups, list) else []
-    source = profiles.source(st, profile)
     target = config.last_match_target(source)
     names = [item.get("name") for item in groups if item.get("name")]
     if target and (not names or target in names):
@@ -337,9 +403,25 @@ def _enable_system(st, port):
     if current.get("active"):
         st["sysproxy"] = snap
         return
-    st["sysproxy"] = sysproxy.enable(port, previous=snap)
-    if not sysproxy.state(port).get("active"):
+    try:
+        st["sysproxy"] = sysproxy.enable(port, previous=snap)
+        active = sysproxy.state(port).get("active")
+    except Exception:
+        _cleanup_system(snap)
+        st["sysproxy"] = None
+        raise
+    if not active:
+        _cleanup_system(snap)
+        st["sysproxy"] = None
         raise CommandFailure("system proxy could not be enabled")
+
+
+def _cleanup_system(snap):
+    """Remove every proxy setting an interrupted ``enable`` may have written."""
+    try:
+        sysproxy.disable(snap)
+    except Exception:
+        pass
 
 
 def _revert_capture(st, previous, snapshot):
@@ -402,6 +484,7 @@ def _apply_capture(st, layers, previous=None, snapshot=None):
             manager.set_mixed_port(port)
         else:
             manager.set_mixed_port(0)
+            _drop_connections()
         if layers["system"]:
             _enable_system(st, port)
         if layers["tun"]:
@@ -425,6 +508,20 @@ def _apply_capture(st, layers, previous=None, snapshot=None):
     return layers
 
 
+def _drop_connections():
+    """Close accepted sockets that outlive the listener.
+
+    Mihomo keeps established connections alive after the mixed port is set to
+    zero, so an app with its own proxy setting (Telegram) can keep browsing
+    through a port that no longer accepts new connections. Closing them is the
+    only way to make a disconnect immediate for those apps.
+    """
+    try:
+        manager.api().close_connections()
+    except Exception:
+        pass
+
+
 def _teardown(st):
     """Best-effort teardown; returns the failures instead of hiding them."""
     errors = []
@@ -444,6 +541,7 @@ def _teardown(st):
         # closing it would leave the desktop with a dead proxy.
         if not system_failed and manager.controller_up():
             manager.set_mixed_port(0)
+            _drop_connections()
     except Exception as exc:
         errors.append("listener: %s" % exc)
     return errors
@@ -619,6 +717,15 @@ def _activate(st, profile):
     return previous_state, previous_config
 
 
+def _reload_quietly():
+    """Best-effort reload after a rollback restored the previous config file."""
+    try:
+        if manager.controller_up():
+            manager.reload_config()
+    except Exception:
+        pass
+
+
 def _commit_and_reload(st, previous_state, previous_config):
     if not manager.controller_up():
         return
@@ -656,6 +763,7 @@ def _status(st=None):
     selected = str(runtime.get("selected") or settings.get("last_node") or "AUTO")
     selected_kind = "auto" if selected == "AUTO" else "node"
     auto_now = ""
+    core_version = ""
     if api_up:
         try:
             configs = manager.api().configs()
@@ -670,6 +778,7 @@ def _status(st=None):
             if not isinstance(names, list):
                 names = []
             now, auto_now = manager.current_node(main_group)
+            core_version = str(manager.api().version().get("version", ""))
             if now == "AUTO":
                 selected_kind = "auto"
                 selected = "AUTO"
@@ -702,21 +811,36 @@ def _status(st=None):
         include_auto=include_auto, summaries=summaries,
     )
     routing_status = routing.status(st)
-    routing_status["source"] = (
-        "provider"
-        if active_profile and active_profile.get("config_mode") == "native"
+    provider_rules = bool(active_profile and config.has_provider_rules(source_text))
+    provider_available = bool(
+        provider_rules
+        and active_profile.get("kind") != "manual"
+        and not config.has_proxy_providers(source_text)
+        and config.proxy_names(source_text)
+    )
+    effective_mode = (
+        config.effective_config_mode(active_profile, source_text)
+        if active_profile
         else "managed"
     )
+    routing_status["source"] = (
+        "provider" if effective_mode == "native" and provider_rules else "managed"
+    )
+    routing_status["provider_available"] = provider_available
+    routing_status["provider_selected"] = routing_status["source"] == "provider"
+    if active_public:
+        active_public["config_mode"] = effective_mode
     unit_facts = manager.unit_facts()
     unit_active = bool(unit_facts.get("active"))
     unit_enabled = bool(unit_facts.get("enabled"))
     caps = manager.cap_effective(unit_facts.get("pid")) if api_up else False
+    dns_status = _dns_status(st, source_text)
     return {
         "ok": True,
         "generated_at": int(time.time()),
         "core": {
             "installed": bool(manager.mihomo_bin()),
-            "version": (manager.api().version().get("version", "") if api_up else ""),
+            "version": core_version if api_up else "",
             "running": bool(api_up),
             "manager": "systemd" if unit_active else "process",
             "unit": manager.unit_name(),
@@ -745,6 +869,7 @@ def _status(st=None):
         "profile": active_public,
         "profiles": profiles.listings(st),
         "routing": routing_status,
+        "dns": dns_status,
         "subscription": _sub_public(active_profile),
         "nodes": rows,
         "groups": groups,
@@ -761,7 +886,7 @@ def _status(st=None):
             "tun_stack": settings.get("tun_stack") or "gvisor",
             "tun_mtu": int(settings.get("tun_mtu") or 1500),
             "tun_strict_route": bool(settings.get("tun_strict_route", True)),
-            "use_provider_dns": bool(settings.get("use_provider_dns", True)),
+            "dns": dns_status,
             "ipv6": bool(settings.get("ipv6", True)),
         },
         "error": _meta(st).get("last_error", ""),
@@ -806,8 +931,14 @@ def connect(mode=None):
     try:
         _apply_capture(st, layers, previous, snapshot)
     except Exception:
-        _teardown(st)
-        _runtime(st)["enabled"] = False
+        # _apply_capture already restored ``previous``. Tearing the restored
+        # session down would turn a failed mode switch into a disconnect.
+        if any(previous.values()):
+            _runtime(st)["enabled"] = True
+            _runtime(st)["boot_id"] = state.boot_id()
+        else:
+            _teardown(st)
+            _runtime(st)["enabled"] = False
         state.save(st)
         raise
     _runtime(st)["enabled"] = True
@@ -1118,6 +1249,7 @@ def _prepare_subscription(body):
         # is better than rejecting the whole response and losing XHTTP nodes.
         return nodes.proxies_block(parsed), "links", len(parsed), errors[:8]
     if fmt == "clash":
+        body, _ = config.sanitize_proxy_names(body)
         return body, "clash", len(config.proxy_names(body)), []
     raise CommandFailure("unsupported subscription format: %s" % fmt)
 
@@ -1251,6 +1383,7 @@ def profile_add_subscription(
 
 @mutating
 def profile_add_yaml(body, name=""):
+    body, _ = config.sanitize_proxy_names(str(body or ""))
     st = _load()
     before_state = copy.deepcopy(st)
     before_config = _snapshot_config()
@@ -1437,7 +1570,10 @@ def profile_refresh(profile_id=None):
         raise CommandFailure("only subscriptions can be refreshed")
     body, source, headers, _final_url, meta = _fetch_subscription_source(st, profile)
     if source is None:
+        # The source did not change, so the refresh succeeded: an error from
+        # an earlier attempt must not keep the panel red.
         profile["last_checked"] = int(time.time())
+        _clear(st)
         state.save(st)
         result = _status(st)
         result["refreshed"] = profile["id"]
@@ -1463,6 +1599,7 @@ def profile_refresh(profile_id=None):
         state.save(before_state)
         _restore_config(before_config)
         _restore_cache(profile["id"], cache_before)
+        _reload_quietly()
         raise
     result = _status(st)
     result["refreshed"] = updated["id"]
@@ -1498,12 +1635,15 @@ def profile_refresh_all():
             _commit_source(_source(st), st)
             manager.reload_config()
             _reapply_runtime(st)
+            _meta(st)["exit_ip"] = ""
+            _meta(st)["exit_ip_at"] = 0
             state.save(st)
         except Exception as exc:
             state.save(before_state)
             _restore_config(before_config)
             for profile_id, cached in caches_before.items():
                 _restore_cache(profile_id, cached)
+            _reload_quietly()
             st = copy.deepcopy(before_state)
             failed.append({"id": active_id, "error": str(exc)})
     result = _status(st)
@@ -1592,12 +1732,15 @@ def profile_refresh_due(startup=False):
                 _commit_source(_source(st), st)
                 manager.reload_config()
                 _reapply_runtime(st)
+                _meta(st)["exit_ip"] = ""
+                _meta(st)["exit_ip_at"] = 0
                 state.save(st)
             except Exception as exc:
                 state.save(before_state)
                 _restore_config(before_config)
                 for profile_id, cached in caches_before.items():
                     _restore_cache(profile_id, cached)
+                _reload_quietly()
                 st = copy.deepcopy(before_state)
                 failed.append({"id": active_id, "error": str(exc)})
 
@@ -1766,7 +1909,6 @@ def routing_set(profile_id):
     if active is not None:
         active["config_mode"] = "managed"
     _settings(st)["routing"] = value
-    _settings(st)["routing_explicit"] = True
     _meta(st)["routing_error"] = ""
     _routing_apply(st, before_state, before_config)
     return _status(st)
@@ -1797,12 +1939,14 @@ def routing_use(value):
             source = profiles.source(st, active)
             if config.has_proxy_providers(source):
                 raise CommandFailure("native mode is unavailable for proxy-providers")
+            if not config.has_provider_rules(source):
+                raise CommandFailure("provider rules are unavailable for this profile")
+            if not config.proxy_names(source):
+                raise CommandFailure("native mode needs an inline proxies block")
             active["config_mode"] = "native"
-            _settings(st)["routing_explicit"] = True
         else:
             active["config_mode"] = "managed"
             _settings(st)["routing"] = value
-            _settings(st)["routing_explicit"] = True
         _meta(st)["routing_error"] = ""
         previous_state, previous_config = _activate(st, active)
         _clear(st)
@@ -2007,9 +2151,8 @@ def routing_remove(profile_id):
     if not routing.remove(st, profile_id):
         raise CommandFailure("unknown routing profile")
     if was_selected:
-        _settings(st)["routing_explicit"] = True
-    _meta(st)["routing_error"] = ""
-    _routing_apply(st, before_state, before_config)
+        _meta(st)["routing_error"] = ""
+        _routing_apply(st, before_state, before_config)
     return _status(st)
 
 
@@ -2135,7 +2278,12 @@ def exit_ip():
     if value:
         _meta(st)["exit_ip"] = value
         _meta(st)["exit_ip_at"] = int(time.time())
-        state.save(st)
+    else:
+        # A failed probe must not leave the previous address visible: the
+        # route may be dead, and the next status poll would restore it.
+        _meta(st)["exit_ip"] = ""
+        _meta(st)["exit_ip_at"] = 0
+    state.save(st)
     return {"ok": bool(value), "ip": value}
 
 
@@ -2250,7 +2398,13 @@ def settings_set(key, value):
     elif key == "tun_strict_route":
         _settings(st)["tun_strict_route"] = str(value).lower() in ("1", "true", "yes", "on")
     elif key == "use_provider_dns":
-        _settings(st)["use_provider_dns"] = str(value).lower() in ("1", "true", "yes", "on")
+        # Deprecated alias kept for scripts written before schema 8. The UI
+        # writes the full DNS object instead.
+        candidate = dict(_settings(st).get("dns") or {})
+        candidate["mode"] = (
+            "auto" if str(value).lower() in ("1", "true", "yes", "on") else "managed"
+        )
+        _settings(st)["dns"] = dns_config.normalize(candidate)
     elif key == "ipv6":
         _settings(st)["ipv6"] = str(value).lower() in ("1", "true", "yes", "on")
     else:
@@ -2263,9 +2417,109 @@ def settings_set(key, value):
         except Exception:
             state.save(before_state)
             _restore_config(before_config)
+            _reload_quietly()
             raise
     state.save(st)
     return _status(st)
+
+
+def dns_show():
+    st = _load()
+    return {"ok": True, "dns": _dns_status(st)}
+
+
+def _apply_dns_change(st, candidate):
+    before_state = copy.deepcopy(st)
+    before_config = _snapshot_config()
+    _settings(st)["dns"] = dns_config.validate(candidate)
+    try:
+        if st.get("active_profile") and manager.controller_up():
+            _commit_source(_source(st), st)
+            manager.reload_config()
+            _reapply_runtime(st)
+        state.save(st)
+    except Exception:
+        state.save(before_state)
+        _restore_config(before_config)
+        _reload_quietly()
+        raise
+    return _status(st)
+
+
+@mutating
+def dns_set(payload):
+    if not isinstance(payload, dict):
+        raise CommandFailure("dns settings must be an object")
+    st = _load()
+    current = dns_config.normalize(_settings(st).get("dns"))
+    candidate = dict(current)
+    for key, value in payload.items():
+        if key not in dns_config.FIELDS:
+            raise CommandFailure("unknown dns setting")
+        candidate[key] = value
+    try:
+        dns_config.validate(candidate)
+    except ValueError as exc:
+        raise CommandFailure(str(exc)) from None
+    return _apply_dns_change(st, candidate)
+
+
+@mutating
+def dns_reset():
+    st = _load()
+    return _apply_dns_change(st, copy.deepcopy(dns_config.DEFAULT))
+
+
+def dns_test(name="example.com", record_type="A"):
+    st = _load()
+    status = _dns_status(st)
+    if status["effective"] == "system":
+        raise CommandFailure("dns test is unavailable in system mode")
+    if not manager.controller_up():
+        raise CommandFailure("not connected")
+    try:
+        query_name = dns_config.query_name(name)
+        query_type = dns_config.query_type(record_type)
+    except ValueError as exc:
+        raise CommandFailure(str(exc)) from None
+    started = time.monotonic()
+    data = manager.api().dns_query(query_name, query_type)
+    elapsed = int((time.monotonic() - started) * 1000)
+    type_names = {1: "A", 2: "NS", 5: "CNAME", 16: "TXT", 28: "AAAA", 65: "HTTPS"}
+    answers = []
+    for item in (data.get("Answer") or [])[:20]:
+        if not isinstance(item, dict):
+            continue
+        number = item.get("type")
+        try:
+            number = int(number)
+        except (TypeError, ValueError):
+            number = 0
+        answers.append(
+            {
+                "name": str(item.get("name") or "")[:253],
+                "type": type_names.get(number, str(number or ""))[:16],
+                "ttl": item.get("TTL") if isinstance(item.get("TTL"), (int, float)) else 0,
+                "data": str(item.get("data") or "")[:512],
+            }
+        )
+    return {
+        "ok": True,
+        "dns_test": {
+            "name": query_name,
+            "type": query_type,
+            "status": data.get("Status", 0),
+            "elapsed_ms": elapsed,
+            "answers": answers,
+        },
+    }
+
+
+def dns_flush():
+    if not manager.controller_up():
+        raise CommandFailure("not connected")
+    manager.api().flush_dns()
+    return {"ok": True, "flushed": True}
 
 
 @mutating
@@ -2285,58 +2539,144 @@ def prepare():
     return {"ok": True, "config": str(paths.config_file()), "socket": str(paths.socket_file())}
 
 
+def _doctor_check(checks, check_id, check_state, detail, hint=""):
+    item = {"id": check_id, "state": check_state, "ok": check_state != "fail", "detail": detail}
+    if hint:
+        item["hint"] = hint
+    checks.append(item)
+
+
 def doctor():
-    result = manager.doctor()
+    """Return a context-aware health report.
+
+    A check is only a failure when the feature it verifies is enabled and the
+    VPN is expected to be up. TUN being off, a stopped service or a closed
+    listener while disconnected are normal states, not problems.
+    """
     st = _load()
-    checks = result.get("checks", [])
     desired = _layers(st)
     active = _capture_active(st)
-    active_profile = profiles.active(st)
-    checks.append(
-        {
-            "id": "profile",
-            "ok": bool(active_profile),
-            "detail": profiles.public(active_profile)["name"] if active_profile else "none",
-        }
+    runtime_enabled = bool(_runtime(st).get("enabled"))
+    controller = manager.controller_up()
+    checks = []
+
+    binary = manager.mihomo_bin()
+    if not binary:
+        _doctor_check(checks, "mihomo", "fail", "not found", "install-core")
+    else:
+        _doctor_check(checks, "mihomo", "ok", binary)
+        ok, out, err = run_ok([binary, "-v"], timeout=5)
+        line = next(iter((out or err or "").splitlines()), "")
+        match = re.search(r"v?(\d+\.\d+\.\d+)", line)
+        if ok:
+            _doctor_check(checks, "version", "ok", ("v" + match.group(1)) if match else (line or "unknown"))
+        else:
+            _doctor_check(checks, "version", "fail", "does not run", "install-core")
+
+    config_exists = paths.config_file().exists()
+    if config_exists:
+        _doctor_check(checks, "config", "ok", str(paths.config_file()))
+        if binary:
+            ok, output = config.validate(binary, paths.config_file())
+            if ok:
+                _doctor_check(checks, "config_valid", "ok", "ok")
+            else:
+                _doctor_check(checks, "config_valid", "fail", tail(output, lines=4), "regenerate-config")
+    else:
+        _doctor_check(checks, "config", "off", "not created yet")
+
+    profile = profiles.active(st)
+    if profile:
+        _doctor_check(checks, "profile", "ok", profiles.public(profile)["name"])
+    else:
+        _doctor_check(checks, "profile", "fail", "none", "add-profile")
+
+    routing_state = routing.status(st)
+    if routing_state.get("error"):
+        _doctor_check(checks, "routing", "fail", "invalid profile", "select-routing")
+    else:
+        plan = routing.plan(st)
+        rules = len(plan.get("rules") or [])
+        if rules:
+            _doctor_check(checks, "routing", "ok", "%s (%d rules)" % (plan.get("name") or "Routing", rules))
+        else:
+            _doctor_check(checks, "routing", "fail", "no rules", "select-routing")
+
+    if any(desired.values()):
+        _doctor_check(checks, "capture", "ok", state.capture_summary(desired))
+    else:
+        _doctor_check(checks, "capture", "fail", "none", "enable-capture")
+
+    if controller:
+        kind = "systemd" if manager.unit_active() else "process"
+        _doctor_check(checks, "controller", "ok", "running (%s)" % kind)
+    elif runtime_enabled:
+        _doctor_check(checks, "controller", "fail", "not responding", "reconnect")
+    else:
+        _doctor_check(checks, "controller", "off", "not running")
+
+    port = _port(st)
+    listener = bool(active.get("socks"))
+    if not desired.get("socks"):
+        _doctor_check(checks, "listener", "off", "disabled")
+    elif not runtime_enabled:
+        _doctor_check(checks, "listener", "off", "closed")
+    elif listener:
+        _doctor_check(checks, "listener", "ok", "127.0.0.1:%d" % port)
+    else:
+        _doctor_check(checks, "listener", "fail", "closed", "reconnect")
+
+    try:
+        system_active = bool(sysproxy.state(port).get("active"))
+    except Exception:
+        system_active = False
+    if not desired.get("system"):
+        if system_active:
+            _doctor_check(checks, "system_proxy", "fail", "still set", "clear-system-proxy")
+        else:
+            _doctor_check(checks, "system_proxy", "off", "disabled")
+    elif system_active and runtime_enabled:
+        _doctor_check(checks, "system_proxy", "ok", "127.0.0.1:%d" % port)
+    elif runtime_enabled:
+        _doctor_check(checks, "system_proxy", "fail", "not set", "reconnect")
+    elif system_active:
+        _doctor_check(checks, "system_proxy", "fail", "set while disconnected", "clear-system-proxy")
+    else:
+        _doctor_check(checks, "system_proxy", "off", "not connected")
+
+    if not desired.get("tun"):
+        _doctor_check(checks, "tun", "off", "not enabled")
+    elif not manager.unit_exists():
+        _doctor_check(checks, "tun", "fail", "service not configured", "tun-setup")
+    elif not runtime_enabled:
+        _doctor_check(checks, "tun", "ok", "configured (VPN is off)")
+    elif not manager.cap_effective():
+        _doctor_check(checks, "tun", "fail", "capabilities missing", "tun-setup")
+    elif not manager.tun_iface():
+        _doctor_check(checks, "tun", "fail", "interface absent", "reconnect")
+    else:
+        _doctor_check(checks, "tun", "ok", "up")
+
+    dns_status = _dns_status(st)
+    effective = dns_status.get("effective") or "managed"
+    dns_detail = "%s, %d+%d" % (
+        effective,
+        len(dns_status.get("remote") or []),
+        len(dns_status.get("direct") or []),
     )
-    plan = routing.plan(st)
-    checks.append(
-        {
-            "id": "routing",
-            "ok": bool(plan.get("rules")),
-            "detail": "%s (%d rules)" % (plan.get("name") or "Routing", len(plan.get("rules") or [])),
-        }
-    )
-    checks.append(
-        {
-            "id": "capture",
-            "ok": any(desired.values()),
-            "detail": "%s (active: %s)" % (state.capture_summary(desired), state.capture_summary(active)),
-        }
-    )
-    checks.append(
-        {
-            "id": "listener",
-            "ok": bool(active["socks"]),
-            "detail": "127.0.0.1:%d" % _port(st) if active["socks"] else "closed",
-        }
-    )
-    if paths.check_file().exists():
-        ok, output = config.validate(manager.mihomo_bin(), paths.check_file())
-        checks.append({"id": "config_valid", "ok": ok, "detail": tail(output, lines=4) if not ok else "ok"})
-    system_state = sysproxy.state(_port(st))
-    system_active = bool(system_state.get("active"))
-    checks.append(
-        {
-            "id": "system_proxy",
-            "ok": (not desired.get("system")) or system_active,
-            "detail": (
-                "127.0.0.1:%d" % _port(st)
-                if system_active
-                else str(system_state.get("mode") or "none")
-            ),
-        }
-    )
-    checks.append({"id": "tun_caps", "ok": manager.cap_effective(), "detail": "ready" if manager.cap_effective() else "run setup"})
-    checks.append({"id": "tun_iface", "ok": True, "detail": "up" if manager.tun_iface() else "down"})
-    return {"ok": all(item["ok"] for item in checks if item["id"] in ("mihomo", "controller", "config_valid")), "checks": checks}
+    if dns_status.get("warning"):
+        dns_detail += ", " + str(dns_status["warning"])
+    if effective == "system":
+        _doctor_check(checks, "dns", "ok", dns_detail)
+    elif not (controller and runtime_enabled):
+        _doctor_check(checks, "dns", "off", "connect to test")
+    else:
+        try:
+            manager.api().dns_query("example.com", "A")
+            dns_detail += ", query ok"
+            _doctor_check(checks, "dns", "ok", dns_detail)
+        except Exception:
+            _doctor_check(checks, "dns", "fail", dns_detail + ", query failed", "reconnect")
+
+    failures = sum(1 for item in checks if item["state"] == "fail")
+    return {"ok": failures == 0, "checks": checks, "failures": failures}

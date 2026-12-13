@@ -19,7 +19,10 @@ IGNORE_HOSTS = "['localhost', '127.0.0.0/8', '::1', '10.0.0.0/8', '172.16.0.0/12
 
 
 def _get(schema, key, fallback=""):
-    proc = run([GSETTINGS, "get", schema, key], timeout=5)
+    try:
+        proc = run([GSETTINGS, "get", schema, key], timeout=5)
+    except Exception:
+        return fallback
     if proc.returncode != 0:
         return fallback
     return (proc.stdout or "").strip()
@@ -33,7 +36,10 @@ def _all_settings():
     prints the parent schema and its children, so one process is enough. A
     missing key falls back to the old per-key read below.
     """
-    proc = run([GSETTINGS, "list-recursively", "org.gnome.system.proxy"], timeout=5)
+    try:
+        proc = run([GSETTINGS, "list-recursively", "org.gnome.system.proxy"], timeout=5)
+    except Exception:
+        return None
     if proc.returncode != 0:
         return None
     result = {}
@@ -51,12 +57,18 @@ def _read(table, schema, key, fallback=""):
 
 
 def _set(schema, key, value):
-    proc = run([GSETTINGS, "set", schema, key, value], timeout=5)
+    try:
+        proc = run([GSETTINGS, "set", schema, key, value], timeout=5)
+    except Exception:
+        return False
     return proc.returncode == 0
 
 
 def _env():
-    proc = run(["systemctl", "--user", "show-environment"], timeout=5)
+    try:
+        proc = run(["systemctl", "--user", "show-environment"], timeout=5)
+    except Exception:
+        return {}
     result = {}
     if proc.returncode != 0:
         return result
@@ -86,15 +98,18 @@ def snapshot():
 
 
 def _hypr_set(key, value):
-    run(["hyprctl", "setenv", key, value], timeout=5)
+    try:
+        run(["hyprctl", "setenv", key, value], timeout=5)
+    except Exception:
+        pass
 
 
 def _systemd_set(values):
     if not values:
         return
     pairs = ["%s=%s" % item for item in values.items()]
-    run(["systemctl", "--user", "set-environment"] + pairs, timeout=5)
     try:
+        run(["systemctl", "--user", "set-environment"] + pairs, timeout=5)
         run(["dbus-update-activation-environment", "--systemd"] + pairs, timeout=5)
     except Exception:
         pass
@@ -103,7 +118,10 @@ def _systemd_set(values):
 def _systemd_unset(keys):
     if not keys:
         return
-    run(["systemctl", "--user", "unset-environment"] + list(keys), timeout=5)
+    try:
+        run(["systemctl", "--user", "unset-environment"] + list(keys), timeout=5)
+    except Exception:
+        pass
 
 
 def enable(port, previous=None):

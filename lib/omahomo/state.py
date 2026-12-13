@@ -6,7 +6,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import paths
+from . import dns, paths
 from .util import load_json, save_json, atomic_write, read_text
 
 CAPTURE_KEYS = ("socks", "system", "tun")
@@ -14,7 +14,7 @@ CAPTURE_KEYS = ("socks", "system", "tun")
 DEFAULT_LAYERS = {"socks": True, "system": False, "tun": False}
 
 DEFAULT_STATE = {
-    "version": 7,
+    "version": 8,
     "subscription": None,
     "profiles": [],
     "active_profile": "",
@@ -26,12 +26,11 @@ DEFAULT_STATE = {
         "mode": "socks",
         "connect_on_login": False,
         "routing": "builtin:global",
-        "routing_explicit": False,
         "last_node": "AUTO",
         "tun_stack": "gvisor",
         "tun_mtu": 1500,
         "tun_strict_route": True,
-        "use_provider_dns": True,
+        "dns": copy.deepcopy(dns.DEFAULT),
         "ipv6": True,
     },
     "runtime": {
@@ -139,7 +138,6 @@ def normalize_state(st):
     settings["mode"] = primary_mode(capture)
     settings["connect_on_login"] = _bool(settings.get("connect_on_login"))
     settings["routing"] = _text(settings.get("routing"), "builtin:global", 80) or "builtin:global"
-    settings["routing_explicit"] = _bool(settings.get("routing_explicit"))
     settings.pop("routing_switch", None)
     settings.pop("routing_suggestion", None)
     settings["last_node"] = _node_text(settings.get("last_node"), "AUTO", 300)
@@ -147,7 +145,7 @@ def normalize_state(st):
     settings["tun_stack"] = stack if stack in ("gvisor", "mixed", "system", "mips") else "gvisor"
     settings["tun_mtu"] = _int(settings.get("tun_mtu"), 1500, 1280, 9000)
     settings["tun_strict_route"] = _bool(settings.get("tun_strict_route"), True)
-    settings["use_provider_dns"] = _bool(settings.get("use_provider_dns"), True)
+    settings["dns"] = dns.normalize(settings.get("dns"))
     settings["ipv6"] = _bool(settings.get("ipv6"), True)
     st["settings"] = settings
 
@@ -301,6 +299,22 @@ def primary_mode(layers):
     return "socks"
 
 
+def needs_migration(st):
+    """Whether the on-disk shape still needs the schema-8 DNS migration."""
+    if not isinstance(st, dict):
+        return False
+    try:
+        version = int(st.get("version") or 1)
+    except (TypeError, ValueError):
+        version = 1
+    settings = st.get("settings") if isinstance(st.get("settings"), dict) else {}
+    return (
+        version < 8
+        or "use_provider_dns" in settings
+        or dns.needs_normalize(settings.get("dns"))
+    )
+
+
 def migrate(st, raw=None):
     """Upgrade the state in memory. Returns True when something changed."""
     changed = False
@@ -347,6 +361,21 @@ def migrate(st, raw=None):
     runtime_primary = primary_mode(runtime.get("layers"))
     if runtime.get("mode") != runtime_primary:
         runtime["mode"] = runtime_primary
+        changed = True
+
+    legacy = raw_settings.get("use_provider_dns")
+    if legacy is None and "use_provider_dns" in settings:
+        # A hand-edited file may carry the legacy key after the upgrade.
+        legacy = settings.get("use_provider_dns")
+    if legacy is not None and not isinstance(raw_settings.get("dns"), dict):
+        candidate = dict(settings.get("dns") or {})
+        candidate["mode"] = "auto" if _bool(legacy, True) else "managed"
+        settings["dns"] = dns.normalize(candidate)
+    if "use_provider_dns" in settings:
+        settings.pop("use_provider_dns", None)
+        changed = True
+    if version < 8:
+        st["version"] = 8
         changed = True
     return changed
 

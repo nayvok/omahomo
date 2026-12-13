@@ -31,11 +31,13 @@ def read_stdin_text(quiet=0.25):
     except (AttributeError, ValueError, OSError):
         return sys.stdin.read()
     chunks = []
+    total = 0
+    limit = 16 * 1024 * 1024
     # Read bytes from the descriptor directly. Mixing select() with
     # sys.stdin.readline() is unsafe: readline() fills TextIOWrapper's internal
     # buffer, so the lines it already consumed are invisible to select() and the
     # loop stops early (a multi-link paste arrived as only its first line).
-    while True:
+    while total < limit:
         ready, _writable, _errors = select.select([fd], [], [], quiet)
         if not ready:
             break
@@ -43,6 +45,7 @@ def read_stdin_text(quiet=0.25):
         if not chunk:
             break
         chunks.append(chunk)
+        total += len(chunk)
     return b"".join(chunks).decode("utf-8", errors="replace")
 
 
@@ -163,6 +166,17 @@ def main(argv=None):
     routing_sub.add_parser("providers-refresh").add_argument("id")
     routing_show = routing_sub.add_parser("show")
     routing_show.add_argument("id")
+
+    dns = sub.add_parser("dns")
+    dns_sub = dns.add_subparsers(dest="dns_command")
+    dns_sub.add_parser("show")
+    dns_set = dns_sub.add_parser("set")
+    dns_set.add_argument("--stdin", action="store_true", help="read a JSON object from stdin")
+    dns_sub.add_parser("reset")
+    dns_test = dns_sub.add_parser("test")
+    dns_test.add_argument("name", nargs="?", default="example.com")
+    dns_test.add_argument("--type", default="A", choices=("A", "AAAA"))
+    dns_sub.add_parser("flush")
 
     setting = sub.add_parser("setting")
     setting_sub = setting.add_subparsers(dest="setting_command")
@@ -342,6 +356,28 @@ def main(argv=None):
                 result = commands.routing_show(args.id)
             else:
                 parser.error("routing subcommand required")
+                return 2
+        elif args.command == "dns":
+            if args.dns_command == "show":
+                result = commands.dns_show()
+            elif args.dns_command == "set":
+                try:
+                    payload = json.loads(read_stdin_text().strip() or "{}")
+                except ValueError:
+                    parser.error("dns set expects a JSON object on stdin")
+                    return 2
+                if not isinstance(payload, dict):
+                    parser.error("dns set expects a JSON object on stdin")
+                    return 2
+                result = commands.dns_set(payload)
+            elif args.dns_command == "reset":
+                result = commands.dns_reset()
+            elif args.dns_command == "test":
+                result = commands.dns_test(args.name, args.type)
+            elif args.dns_command == "flush":
+                result = commands.dns_flush()
+            else:
+                parser.error("dns subcommand required")
                 return 2
         elif args.command == "setting":
             if args.setting_command == "get":

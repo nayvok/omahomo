@@ -1,0 +1,63 @@
+import unittest
+from unittest import mock
+
+from support import IsolatedCase
+
+from omahomo import manager, paths
+
+
+class LogTests(IsolatedCase):
+    def test_oversized_log_is_rotated(self):
+        paths.log_file().write_text("x" * (manager.LOG_LIMIT + 1))
+        manager._rotate_log()
+        self.assertFalse(paths.log_file().exists())
+        self.assertTrue(paths.log_file().with_name("mihomo.log.1").exists())
+
+    def test_log_tail_reads_only_the_end(self):
+        lines = ["line %d" % index for index in range(5000)]
+        paths.log_file().write_text("\n".join(lines) + "\n")
+        tail = manager.log_tail(lines=2)
+        self.assertEqual(tail.strip().splitlines(), ["line 4998", "line 4999"])
+
+
+class EnsureRunningTests(IsolatedCase):
+    def test_slow_systemd_unit_does_not_start_a_second_core(self):
+        with mock.patch.object(manager, "controller_up", return_value=False), \
+                mock.patch.object(manager, "unit_exists", return_value=True), \
+                mock.patch.object(manager, "start_systemd", side_effect=RuntimeError("slow")), \
+                mock.patch.object(manager, "unit_active", return_value=True), \
+                mock.patch.object(manager, "start_process") as start:
+            with self.assertRaises(RuntimeError):
+                manager.ensure_running()
+        start.assert_not_called()
+
+    def test_inactive_unit_falls_back_to_a_process(self):
+        with mock.patch.object(manager, "controller_up", return_value=False), \
+                mock.patch.object(manager, "unit_exists", return_value=True), \
+                mock.patch.object(manager, "start_systemd", side_effect=RuntimeError("no polkit")), \
+                mock.patch.object(manager, "unit_active", return_value=False), \
+                mock.patch.object(manager, "unit_pid", return_value=0), \
+                mock.patch.object(manager, "start_process", return_value=123) as start:
+            self.assertEqual(manager.ensure_running(), "process")
+        start.assert_called_once()
+
+
+class ExitIpTests(IsolatedCase):
+    def test_direct_probe_ignores_proxy_environment(self):
+        proc = mock.Mock(returncode=0, stdout="203.0.113.7\n")
+        with mock.patch.object(manager, "run", return_value=proc) as run:
+            self.assertEqual(manager.exit_ip(7890, use_proxy=False), "203.0.113.7")
+        argv = run.call_args.args[0]
+        self.assertIn("--noproxy", argv)
+        self.assertNotIn("--proxy", argv)
+
+    def test_proxy_probe_uses_the_local_listener(self):
+        proc = mock.Mock(returncode=0, stdout="203.0.113.8\n")
+        with mock.patch.object(manager, "run", return_value=proc) as run:
+            manager.exit_ip(7890, use_proxy=True)
+        argv = run.call_args.args[0]
+        self.assertIn("socks5h://127.0.0.1:7890", argv)
+
+
+if __name__ == "__main__":
+    unittest.main()

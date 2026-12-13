@@ -101,7 +101,7 @@ def modern_state(capture=None, layers=None, enabled=False, profiles_list=None, a
     if extra_settings:
         settings.update(extra_settings)
     return {
-        "version": 7,
+        "version": 8,
         "settings": settings,
         "runtime": {
             "enabled": bool(enabled),
@@ -131,6 +131,7 @@ class FakeEnvironment:
         self.api.is_up.return_value = True
         self.api.proxies.return_value = {"proxies": {}}
         self.api.node_delay.return_value = {}
+        self.api.dns_query.return_value = {}
         self.api.group_delay.return_value = {}
         self.manager.api.return_value = self.api
         self.manager.controller_up.return_value = bool(controller)
@@ -145,6 +146,7 @@ class FakeEnvironment:
         self.manager.proxies_map.return_value = {}
         self.manager.node_delays.return_value = {}
         self.manager.unit_active.return_value = False
+        self.manager.unit_exists.return_value = True
         self.manager.unit_enabled.return_value = False
         self.manager.unit_facts.return_value = {"active": False, "enabled": False, "pid": 0}
         self.manager.unit_name.return_value = "omarchy-vpn.service"

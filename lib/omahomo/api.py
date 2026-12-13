@@ -111,3 +111,17 @@ class Api:
 
     def connections(self):
         return self._request("GET", "/connections") or {}
+
+    def close_connections(self):
+        """Close every established connection, e.g. when the listener stops."""
+        self._request("DELETE", "/connections")
+
+    def dns_query(self, name, record_type="A"):
+        query = urllib.parse.urlencode({"name": str(name), "type": str(record_type)})
+        return self._request("GET", "/dns/query?" + query) or {}
+
+    def flush_dns(self):
+        """Clear both mihomo caches. Returns True when both requests succeed."""
+        self._request("POST", "/cache/dns/flush")
+        self._request("POST", "/cache/fakeip/flush")
+        return True

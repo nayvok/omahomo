@@ -4,6 +4,7 @@ import re
 import tempfile
 from pathlib import Path
 
+from . import dns as dns_config
 from . import paths, routing
 from .util import atomic_write, run, tail
 
@@ -120,10 +121,140 @@ def proxy_names(source):
     block = split_blocks(source).get("proxies", "")
     names = []
     for line in block.splitlines():
-        match = re.match(r"^\s{2,8}-\s+name:\s*(.+)$", line)
+        match = re.match(r"^\s*-\s+name:\s*(.+)$", line)
         if match:
             names.append(unquote_yaml(match.group(1)))
+    if names:
+        return names
+    # Flow-style YAML (``proxies: [{name: "A", ...}]``) is valid mihomo input
+    # but has no list lines to scan.
+    for match in re.finditer(
+        r"(?:^|[{,])\s*name:\s*(\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'|[^,}\]]+)",
+        block,
+    ):
+        value = unquote_yaml(match.group(1).strip())
+        if value:
+            names.append(value)
     return names
+
+
+def _unique_proxy_name(name, used):
+    """Return a mihomo-safe replacement for a reserved or duplicate name."""
+    base = " ".join(str(name or "").split()) or "node"
+    base = base[: MAX_PROXY_NAME - 16].rstrip() or "node"
+    number = 1
+    while number < 10000:
+        candidate = "%s (%d)" % (base, number)
+        if (
+            candidate not in used
+            and candidate not in RESERVED_PROXY_NAMES
+            and len(candidate) <= MAX_PROXY_NAME
+        ):
+            return candidate
+        number += 1
+    raise ValueError("profile has no usable server name")
+
+
+def _proxy_block_span(lines):
+    start = None
+    for index, line in enumerate(lines):
+        match = TOP_KEY.match(line)
+        if not match:
+            continue
+        if start is None:
+            if match.group(1) == "proxies":
+                start = index
+        else:
+            return start, index
+    return (start, len(lines)) if start is not None else (None, None)
+
+
+def _rewrite_proxy_block(lines, start, end, replacements):
+    """Rewrite proxy name scalars, preserving everything else in the block."""
+    name_line = re.compile(r"^(\s*-\s+name:\s*)(.*?)\s*$")
+    line_indexes = [
+        index
+        for index in range(start, end)
+        if name_line.match(lines[index])
+    ]
+    if len(line_indexes) == len(replacements):
+        for position, line_index in enumerate(line_indexes):
+            replacement = replacements[position]
+            if replacement is None:
+                continue
+            prefix = name_line.match(lines[line_index]).group(1)
+            lines[line_index] = prefix + json.dumps(replacement, ensure_ascii=False)
+        return lines
+
+    # Flow-style proxies have no list lines. Rewrite each ``name:`` scalar in
+    # source order; leave entries that do not need a new name untouched.
+    block = "\n".join(lines[start:end])
+    pattern = re.compile(
+        r"((?:^|[{,])\s*name:\s*)"
+        r"(\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'|[^,}\]\n]+)"
+    )
+    position = 0
+
+    def replace(match):
+        nonlocal position
+        if position >= len(replacements):
+            return match.group(0)
+        replacement = replacements[position]
+        position += 1
+        if replacement is None:
+            return match.group(0)
+        return match.group(1) + json.dumps(replacement, ensure_ascii=False)
+
+    rewritten = pattern.sub(replace, block)
+    if position != len(replacements):
+        return None
+    return lines[:start] + rewritten.split("\n") + lines[end:]
+
+
+def sanitize_proxy_names(source):
+    """Rename reserved or duplicate proxy names instead of rejecting a profile.
+
+    mihomo rejects a proxy called ``DIRECT``/``PROXY``/``AUTO`` (and the other
+    built-in outbounds) with "duplicate name". Subscriptions occasionally ship
+    such entries even though the rest of the profile is usable. Renaming only
+    the proxy entry keeps the profile importable; provider groups and rules
+    that named the built-in keep pointing at the built-in, and the renamed node
+    remains available in managed mode.
+    """
+    text = str(source or "")
+    names = proxy_names(text)
+    if not names:
+        return text, {}
+
+    used = set(names)
+    seen = set()
+    replacements = []
+    for name in names:
+        if name not in RESERVED_PROXY_NAMES and name not in seen:
+            seen.add(name)
+            replacements.append(None)
+            continue
+        candidate = _unique_proxy_name(name, used)
+        used.add(candidate)
+        seen.add(candidate)
+        replacements.append(candidate)
+
+    if not any(replacements):
+        return text, {}
+
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    start, end = _proxy_block_span(lines)
+    if start is None:
+        return text, {}
+    rewritten = _rewrite_proxy_block(lines, start, end, replacements)
+    if rewritten is None:
+        return text, {}
+    renamed = {
+        old: new
+        for old, new in zip(names, replacements)
+        if new is not None and old != new
+    }
+    return "\n".join(rewritten), renamed
 
 
 def count_proxies(source):
@@ -297,19 +428,46 @@ def last_match_target(source):
     block = split_blocks(source).get("rules", "")
     target = ""
     for line in block.splitlines():
-        match = re.match(r"^  -\s*MATCH\s*,\s*(.+?)\s*$", line)
+        match = re.match(r"^\s*-\s*MATCH\s*,\s*(.+?)\s*$", line)
         if match:
             target = unquote_yaml(match.group(1))
     return target
 
 
-def has_provider_routing(source):
-    """Whether a YAML carries routing/DNS worth preserving in native mode."""
+PROVIDER_RULE_KEYS = ("proxy-groups", "rules", "rule-providers")
+
+
+def has_provider_rules(source):
+    """Whether a YAML carries its own proxy groups, rules or rule sets.
+
+    DNS, hosts and the sniffer are not routing.  A profile that only has a
+    ``dns:`` block is managed; otherwise it would be labelled "rules from
+    YAML" without carrying any rules at all.
+    """
     blocks = split_blocks(source)
-    return any(
-        key in blocks
-        for key in ("proxy-groups", "rules", "rule-providers", "dns", "hosts", "sniffer")
-    )
+    return any(key in blocks for key in PROVIDER_RULE_KEYS)
+
+
+def effective_config_mode(profile, source):
+    """Return ``native`` only when the profile can actually own its routing."""
+    if not profile or str(profile.get("config_mode") or "managed") != "native":
+        return "managed"
+    source = str(source or "")
+    if not source or has_proxy_providers(source) or not has_provider_rules(source):
+        return "managed"
+    if not proxy_names(source):
+        return "managed"
+    return "native"
+
+
+def dns_block(source):
+    """Return the raw ``dns:`` block of a profile, or an empty string."""
+    block = split_blocks(source).get("dns", "")
+    return block if block.strip() and block.strip() != "dns:" else ""
+
+
+def has_dns(source):
+    return dns_config.usable_block(dns_block(source))
 
 
 def _generated_groups(names):
@@ -394,28 +552,40 @@ def _force_dns_enabled(block):
     lines = block.splitlines()
     if not lines or lines[0].strip() != "dns:":
         return ""
+    key_indent = None
+    for line in lines[1:]:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or ":" not in stripped:
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent > 0:
+            key_indent = indent
+            break
+    if key_indent is None:
+        return "dns:\n  enable: true\n"
+    prefix = " " * key_indent
     output = []
     seen = False
     skip_listen = False
     for line in lines:
-        if re.match(r"^  listen\s*:", line):
-            skip_listen = True
-            continue
         if skip_listen:
-            if line.startswith("    ") or not line.strip():
+            if not line.strip() or len(line) - len(line.lstrip(" ")) > key_indent:
                 continue
             skip_listen = False
-        if re.match(r"^  enable\s*:", line):
-            output.append("  enable: true")
+        if re.match(r"^%slisten\s*:" % prefix, line):
+            skip_listen = True
+            continue
+        if re.match(r"^%senable\s*:" % prefix, line):
+            output.append(prefix + "enable: true")
             seen = True
         else:
             output.append(line)
     if not seen:
-        output.insert(1, "  enable: true")
+        output.insert(1, prefix + "enable: true")
     return "\n".join(output).rstrip() + "\n"
 
 
-def _tun_block(settings, lan_bypass=False):
+def _tun_block(settings, lan_bypass=False, dns_enabled=True):
     settings = settings if isinstance(settings, dict) else {}
     exclude = LAN_EXCLUDE + ALWAYS_EXCLUDE if lan_bypass else ALWAYS_EXCLUDE
     stack = str(settings.get("tun_stack") or "gvisor").strip().lower()
@@ -428,21 +598,23 @@ def _tun_block(settings, lan_bypass=False):
     mtu = max(1280, min(9000, mtu))
     strict = settings.get("tun_strict_route", True)
     strict = bool(strict) if isinstance(strict, (bool, int)) else True
-    return (
-        "tun:\n"
-        "  enable: false\n"
-        "  stack: %s\n"
-        "  device: Meta\n"
-        "  mtu: %d\n"
-        "  auto-route: true\n"
-        "  auto-detect-interface: true\n"
-        "  strict-route: %s\n"
-        "  dns-hijack:\n"
-        "    - any:53\n"
-        "  route-exclude-address:\n"
-        % (stack, mtu, "true" if strict else "false")
-        + "".join("    - %s\n" % item for item in exclude)
-    )
+    lines = [
+        "tun:\n",
+        "  enable: false\n",
+        "  stack: %s\n" % stack,
+        "  device: Meta\n",
+        "  mtu: %d\n" % mtu,
+        "  auto-route: true\n",
+        "  auto-detect-interface: true\n",
+        "  strict-route: %s\n" % ("true" if strict else "false"),
+    ]
+    if dns_enabled:
+        # With dns.enable=false the core has no DNS listener; leaving the
+        # hijack in place sends every query to a closed socket.
+        lines.extend(["  dns-hijack:\n", "    - any:53\n"])
+    lines.append("  route-exclude-address:\n")
+    lines.extend("    - %s\n" % item for item in exclude)
+    return "".join(lines)
 
 
 def compose_native(source, secret, socket_path, settings=None, profile=None):
@@ -451,6 +623,7 @@ def compose_native(source, secret, socket_path, settings=None, profile=None):
     Provider-owned blocks are kept verbatim.  Only Omahomo's control surface
     (ports, controller, TUN, mode, DNS toggle) is replaced.
     """
+    source, _ = sanitize_proxy_names(source)
     settings = settings if isinstance(settings, dict) else {}
     blocks = split_blocks(source)
     if "proxy-providers" in blocks:
@@ -460,6 +633,12 @@ def compose_native(source, secret, socket_path, settings=None, profile=None):
     names = validate_proxy_names(proxy_names(source))
     if not names:
         raise ValueError("profile has no proxies")
+    profile_dns = dns_block(source)
+    if profile_dns and not dns_config.usable_block(profile_dns):
+        profile_dns = ""
+    dns_value = dns_config.normalize(settings.get("dns"), settings.get("use_provider_dns"))
+    dns_mode, _ = dns_config.resolve_mode(dns_value["mode"], bool(profile_dns))
+    dns_enabled = dns_mode != "system"
 
     for key in NATIVE_DROP:
         blocks.pop(key, None)
@@ -482,9 +661,8 @@ def compose_native(source, secret, socket_path, settings=None, profile=None):
     blocks["profile"] = (
         "profile:\n"
         "  store-selected: true\n"
-        "  store-fake-ip: true\n"
     )
-    blocks["tun"] = _tun_block(settings, lan_bypass=True)
+    blocks["tun"] = _tun_block(settings, lan_bypass=True, dns_enabled=dns_enabled)
 
     groups = blocks.get("proxy-groups", "")
     main_name = last_match_target(source)
@@ -492,16 +670,22 @@ def compose_native(source, secret, socket_path, settings=None, profile=None):
         groups = _generated_groups(names)
         main_name = "PROXY"
     else:
-        groups = _inject_auto(groups, main_name)
         entries = group_entries(groups)
-        names_set = {entry["name"] for entry in entries}
-        if main_name not in names_set:
-            main_name = next(
-                (entry["name"] for entry in entries if entry["type"] == "select"),
-                entries[0]["name"] if entries else "",
-            )
-        if not main_name:
-            raise ValueError("profile has no usable proxy group")
+        if entries:
+            groups = _inject_auto(groups, main_name)
+            names_set = {entry["name"] for entry in entries}
+            if main_name not in names_set:
+                main_name = next(
+                    (entry["name"] for entry in entries if entry["type"] == "select"),
+                    entries[0]["name"] if entries else "",
+                )
+            if not main_name:
+                raise ValueError("profile has no usable proxy group")
+        else:
+            # A flow-style proxy-groups document cannot be scanned line by
+            # line. Keep it verbatim and let mihomo validate the target; this
+            # is better than rejecting an otherwise valid profile.
+            main_name = last_match_target(source) or "PROXY"
     blocks["proxy-groups"] = groups
 
     rules = blocks.get("rules", "")
@@ -513,12 +697,27 @@ def compose_native(source, secret, socket_path, settings=None, profile=None):
     if blocks.get("rule-providers"):
         blocks["rule-providers"] = _secure_rule_providers(blocks["rule-providers"])
 
-    has_private = _has_rule_provider(source, "private-domains")
-    if settings.get("use_provider_dns", True) and blocks.get("dns"):
-        dns = _force_dns_enabled(blocks["dns"])
-        blocks["dns"] = dns or _dns_block({}, private_filter=has_private, proxy_group=main_name)
+    if dns_mode == "profile" and profile_dns:
+        dns_text = _force_dns_enabled(profile_dns)
+        blocks["dns"] = dns_text or dns_config.render_block(
+            dns_value,
+            proxy_group=main_name,
+        )
+    elif dns_mode == "system":
+        blocks["dns"] = dns_config.render_block(
+            dns_value,
+            proxy_group=main_name,
+            dns_enabled=False,
+        )
     else:
-        blocks["dns"] = _dns_block({}, private_filter=has_private, proxy_group=main_name)
+        # Native TUN excludes LAN destinations; local names must still resolve
+        # through the system resolver instead of leaking to the DoH provider.
+        tun_enabled = bool((settings.get("capture") or {}).get("tun"))
+        blocks["dns"] = dns_config.render_block(
+            dns_value,
+            proxy_group=main_name,
+            lan_suffixes=tun_enabled,
+        )
 
     if not blocks.get("sniffer"):
         blocks["sniffer"] = SNIFFER_BLOCK
@@ -586,130 +785,80 @@ def _secure_rule_providers(block):
     mihomo directory (``../../`` or an absolute path), and ``type: file`` must
     not read arbitrary local files. Rewriting an unsafe path to the normal
     cache location keeps the provider's rule usable without the write-outside
-    primitive.
+    primitive. The guard reads relative indentation instead of assuming a
+    two-space layout: a valid YAML profile may indent its maps differently.
     """
-    result = []
-    key = ""
-    extension = "mrs"
-    for line in str(block or "").splitlines():
-        match = re.match(r"^  ([A-Za-z0-9_-]{1,64}):\s*$", line)
-        if match:
-            key = match.group(1)
-            extension = "mrs"
-        match = re.match(r"^    type:\s*(.+?)\s*$", line)
-        if match and unquote_yaml(match.group(1)).lower() != "http":
-            raise ValueError("native rule-providers must use type: http")
-        match = re.match(r"^    format:\s*(.+?)\s*$", line)
-        if match:
-            extension = {"mrs": "mrs", "yaml": "yaml", "text": "txt"}.get(
-                unquote_yaml(match.group(1)).lower(), "mrs"
-            )
-        match = re.match(r"^    path:\s*(.+?)\s*$", line)
-        if match:
-            path = unquote_yaml(match.group(1))
-            unsafe = (
-                not key
-                or path.startswith(("/", "~"))
-                or ".." in path.replace("\\", "/").split("/")
-                or "\\" in path
-            )
-            if unsafe:
-                line = "    path: %s" % _quote("./ruleset/%s.%s" % (key, extension))
-        result.append(line)
+    lines = str(block or "").splitlines()
+    if lines and "{" in lines[0]:
+        raise ValueError("native rule-providers must use block style")
+    entry_indent = None
+    field_indent = None
+    entries = []
+    current = None
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if ":" not in stripped:
+            continue
+        key, _value = stripped.split(":", 1)
+        key = key.strip().strip("\"'")
+        if indent <= 0:
+            continue
+        if entry_indent is None:
+            entry_indent = indent
+        if indent == entry_indent:
+            if "{" in stripped:
+                raise ValueError("native rule-providers must use block style")
+            current = {"key": key, "indent": indent, "format": "mrs", "fields": []}
+            entries.append(current)
+            field_indent = None
+            continue
+        if current is None:
+            continue
+        if field_indent is None:
+            field_indent = indent
+        if indent != field_indent:
+            raise ValueError("native rule-providers must use consistent indentation")
+        current["fields"].append((index, key, indent))
+    if not entries:
+        for line in lines[1:]:
+            if line.strip() and not line.lstrip().startswith("#"):
+                raise ValueError("native rule-providers must use block style")
+        return str(block or "").rstrip() + "\n"
+
+    result = list(lines)
+    for entry in entries:
+        key = entry["key"]
+        extension = "mrs"
+        for index, field, indent in entry["fields"]:
+            raw = lines[index].split(":", 1)[1].strip()
+            value = unquote_yaml(raw)
+            if field == "type" and value.lower() != "http":
+                raise ValueError("native rule-providers must use type: http")
+            if field == "format":
+                extension = {"mrs": "mrs", "yaml": "yaml", "text": "txt"}.get(value.lower(), "mrs")
+            if field == "path":
+                unsafe = (
+                    not key
+                    or value.startswith(("/", "~"))
+                    or ".." in value.replace("\\", "/").split("/")
+                    or "\\" in value
+                )
+                if unsafe:
+                    result[index] = "%spath: %s" % (" " * indent, _quote("./ruleset/%s.%s" % (key, extension)))
     return "\n".join(result).rstrip() + "\n"
 
 
-def _has_rule_provider(source, key):
-    block = split_blocks(source).get("rule-providers", "")
-    return bool(re.search(r"^  %s:\s*$" % re.escape(key), block, re.MULTILINE))
-
-
-def _dns_block(overrides, proxy_group="PROXY", private_filter=False, lan_bypass=False):
-    overrides = overrides if isinstance(overrides, dict) else {}
-
-    def values(key, fallback):
-        raw = overrides.get(key)
-        if not isinstance(raw, (list, tuple)) or not raw:
-            return list(fallback)
-        result = []
-        for item in raw[:8]:
-            text = str(item or "").strip()
-            if text and "\n" not in text and "\r" not in text:
-                result.append(text)
-        return result or list(fallback)
-
-    default_ns = values("default-nameserver", ["77.88.8.8", "8.8.8.8"])
-    direct_ns = values("direct-nameserver", ["https://77.88.8.8/dns-query"])
-    remote_ns = values(
-        "nameserver", ["https://8.8.8.8/dns-query#%s" % (proxy_group or "PROXY")]
+def _dns_block(settings=None, proxy_group="PROXY", lan_bypass=False, dns_enabled=True):
+    """Compatibility wrapper around the DNS renderer."""
+    return dns_config.render_block(
+        settings,
+        proxy_group=proxy_group,
+        lan_bypass=lan_bypass,
+        dns_enabled=dns_enabled,
     )
-    local_filter = [
-        '    - "+.lan"\n',
-        '    - "+.local"\n',
-        '    - "+.home.arpa"\n',
-        '    - "localhost"\n',
-    ]
-    local_policy = []
-    if lan_bypass:
-        # A hostname without a dot is a local name on a home network.  Resolve
-        # it through the system resolver and never hand it a fake IP.
-        local_filter = [
-            '    - "*"\n',
-            '    - "+.lan"\n',
-            '    - "+.local"\n',
-            '    - "+.home.arpa"\n',
-            '    - "+.internal"\n',
-            '    - "+.home"\n',
-            '    - "+.localdomain"\n',
-            '    - "+.ts.net"\n',
-            '    - "localhost"\n',
-        ]
-        local_policy = [
-            "*",
-            "+.lan",
-            "+.local",
-            "+.home.arpa",
-            "+.internal",
-            "+.home",
-            "+.localdomain",
-            "+.ts.net",
-            "localhost",
-        ]
-    lines = [
-        "dns:\n",
-        "  enable: true\n",
-        "  ipv6: false\n",
-        "  enhanced-mode: fake-ip\n",
-        "  fake-ip-range: 198.18.0.1/16\n",
-        "  use-hosts: true\n",
-        "  fake-ip-filter:\n",
-        ("    - rule-set:private-domains\n" if private_filter else ""),
-    ]
-    lines.extend(local_filter)
-    lines.extend(
-        [
-            '    - "*.msftconnecttest.com"\n',
-            '    - "*.msftncsi.com"\n',
-            "  default-nameserver:\n",
-        ]
-    )
-    lines.extend("    - %s\n" % item for item in default_ns)
-    lines.append("  proxy-server-nameserver:\n")
-    lines.extend(["    - 77.88.8.8\n", "    - 1.1.1.1\n"])
-    lines.append("  direct-nameserver:\n")
-    lines.extend("    - %s\n" % item for item in direct_ns)
-    lines.append("  nameserver:\n")
-    lines.extend("    - %s\n" % item for item in remote_ns)
-    if lan_bypass:
-        lines.append("  nameserver-policy:\n")
-        for domain in local_policy:
-            lines.append("    %s: system\n" % json.dumps(domain))
-    hosts = overrides.get("hosts")
-    if isinstance(hosts, dict) and hosts:
-        lines.append("  hosts:\n")
-        for key, value in list(hosts.items())[:512]:
-            lines.append("    %s: %s\n" % (_quote(key), _quote(value)))
-    return "".join(lines)
 
 
 def _rules_block(rules):
@@ -783,21 +932,24 @@ def build_from_proxies(
     chunks.append(
         "profile:\n"
         "  store-selected: true\n"
-        "  store-fake-ip: true\n"
     )
 
-    chunks.append(_tun_block(settings, bool(plan.get("lan_bypass"))))
-
-    private_filter = any(
-        str(provider.get("name") or "") == "private-domains"
-        for provider in (plan.get("provider_meta") or [])
-        if isinstance(provider, dict)
+    dns_value = dns_config.normalize(settings.get("dns"), settings.get("use_provider_dns"))
+    dns_mode, _ = dns_config.resolve_mode(dns_value["mode"], False)
+    dns_enabled = dns_mode != "system"
+    chunks.append(
+        _tun_block(
+            settings,
+            bool(plan.get("lan_bypass")),
+            dns_enabled=dns_enabled,
+        )
     )
+
     chunks.append(
         _dns_block(
-            plan.get("dns") or {},
+            dns_value,
             lan_bypass=bool(plan.get("lan_bypass")),
-            private_filter=private_filter,
+            dns_enabled=dns_enabled,
         )
     )
 
@@ -838,6 +990,7 @@ def build_from_proxies(
 
 
 def build(source, secret, socket_path, mixed_port=0, routing_plan=None, settings=None):
+    source, _ = sanitize_proxy_names(source)
     blocks = split_blocks(source)
     proxies = blocks.get("proxies")
     if not proxies:
@@ -895,7 +1048,7 @@ def build_check(source, secret, socket_path, routing_plan=None, settings=None):
 
 def render(source, secret, socket_path, profile=None, settings=None, routing_plan=None):
     """Return ``(runtime_text, check_text)`` for the profile's config mode."""
-    mode = str((profile or {}).get("config_mode") or "managed")
+    mode = effective_config_mode(profile, source)
     if mode == "native":
         return (
             compose_native(source, secret, socket_path, settings=settings, profile=profile),
@@ -1002,8 +1155,15 @@ def commit_idle(secret, socket_path, mihomo_bin, target=None):
     return target
 
 
-def build_check_from_proxies(proxies, secret, socket_path, routing_plan=None):
-    text = build_from_proxies(proxies, secret, socket_path, mixed_port=0, routing_plan=routing_plan)
+def build_check_from_proxies(proxies, secret, socket_path, routing_plan=None, settings=None):
+    text = build_from_proxies(
+        proxies,
+        secret,
+        socket_path,
+        mixed_port=0,
+        routing_plan=routing_plan,
+        settings=settings,
+    )
     blocks = split_blocks(text)
     for key in ("tun", "external-controller-unix", "secret"):
         blocks.pop(key, None)

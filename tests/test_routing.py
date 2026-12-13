@@ -119,6 +119,53 @@ class RoutingParseTests(unittest.TestCase):
         self.assertIn("rule-providers:", parsed["providers"])
         self.assertIn("interval: 7200", parsed["providers"])
 
+    def test_flow_style_rules_and_groups(self):
+        parsed = routing.parse_yaml(
+            """\
+rules: ["DOMAIN-SUFFIX,example.com,DIRECT", "MATCH,PROXY"]
+proxy-groups: [{name: "Streaming", type: select, proxies: ["PROXY", "DIRECT"]}]
+"""
+        )
+        self.assertEqual(
+            parsed["rules"],
+            ["DOMAIN-SUFFIX,example.com,DIRECT", "MATCH,PROXY"],
+        )
+        self.assertEqual(parsed["group_meta"][0]["name"], "Streaming")
+        self.assertEqual(parsed["group_meta"][0]["proxies"], ["PROXY", "DIRECT"])
+        self.assertIn("proxies:", parsed["groups"][0])
+
+    def test_flow_style_providers(self):
+        parsed = routing.parse_yaml(
+            """\
+rule-providers: {ads: {type: http, behavior: domain, format: mrs, url: "https://example.test/ads.mrs", path: "./ruleset/ads.mrs", interval: 86400}}
+rules: ["RULE-SET,ads,REJECT", "MATCH,PROXY"]
+"""
+        )
+        self.assertEqual(parsed["provider_meta"][0]["name"], "ads")
+        self.assertEqual(parsed["provider_meta"][0]["path"], "./ruleset/ads.mrs")
+        self.assertIn("interval: 86400", parsed["providers"])
+
+    def test_flow_style_document_and_entries(self):
+        parsed = routing.parse_yaml(
+            """\
+{proxy-groups: [{name: Streaming, type: select, proxies: [PROXY, DIRECT]}],
+ rules: ["MATCH,Streaming"]}
+"""
+        )
+        self.assertEqual(parsed["rules"], ["MATCH,Streaming"])
+        self.assertEqual(parsed["group_meta"][0]["name"], "Streaming")
+        nested = routing.parse_yaml(
+            """\
+proxy-groups:
+  - {name: Streaming, type: select, proxies: [PROXY, DIRECT]}
+rule-providers:
+  ads: {type: http, behavior: domain, format: mrs, url: "https://example.test/ads.mrs", interval: 86400}
+rules: ["RULE-SET,ads,REJECT", "MATCH,Streaming"]
+"""
+        )
+        self.assertEqual(nested["provider_meta"][0]["name"], "ads")
+        self.assertEqual(nested["group_meta"][0]["name"], "Streaming")
+
     def test_match_is_appended_only_when_missing(self):
         parsed = routing.parse_yaml("DOMAIN-SUFFIX,a.test,DIRECT\n")
         self.assertEqual(parsed["rules"][-1], "MATCH,PROXY")
@@ -271,9 +318,28 @@ rules:
         self.assertEqual(blocks["mixed-port"]["status"], "managed")
         self.assertEqual(blocks["mixed-port"]["summary"], "7890")
         self.assertEqual(blocks["tun"]["summary"], "system, on")
+        self.assertEqual(blocks["dns"]["status"], "ignored")
         self.assertEqual(blocks["dns"]["summary"], "fake-ip")
         self.assertEqual(blocks["proxy-providers"]["status"], "ignored")
         self.assertEqual(blocks["listeners"]["status"], "unsupported")
+        self.assertIn("dns", parsed["ignored"])
+
+    def test_only_app_owned_groups_are_managed(self):
+        parsed = routing.parse_yaml(
+            """\
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies: [DIRECT]
+rules:
+  - MATCH,PROXY
+"""
+        )
+        blocks = {item["key"]: item for item in parsed["config_blocks"]}
+        self.assertEqual(blocks["proxy-groups"]["status"], "managed")
+        self.assertEqual(blocks["proxy-groups"]["summary"], "PROXY + AUTO")
+        self.assertEqual(parsed["ignored"], [])
+        self.assertEqual(parsed["config_blocks"][0]["reason"], "groups")
 
     def test_rule_meta_and_group_metadata(self):
         parsed = routing.parse_yaml(FULLISH)
@@ -296,11 +362,13 @@ rules:
 proxies: []
 dns:
   enable: true
+hosts:
+  example.test: 127.0.0.1
 rules:
   - MATCH,PROXY
 """
         )
-        self.assertEqual(parsed["ignored"], ["dns", "proxies"])
+        self.assertEqual(parsed["ignored"], ["dns", "hosts", "proxies"])
 
 
 class RoutingStateTests(IsolatedCase):
@@ -620,7 +688,7 @@ class RoutingStateTests(IsolatedCase):
         self.assertEqual(result["routing"]["selected"], "builtin:lan")
         self.assertEqual(result["routing"]["profiles"], [])
         saved = self.read_state()
-        self.assertEqual(saved["version"], 7)
+        self.assertEqual(saved["version"], 8)
         self.assertNotIn("routing_switch", saved["settings"])
         self.assertNotIn("routing_suggestion", saved["settings"])
 
@@ -735,14 +803,12 @@ class RoutingConfigTests(unittest.TestCase):
             SOURCE, "s", "/tmp/sock", routing_plan=routing.builtin_plan()
         )
         self.assertNotIn("rule-set:private-domains", text)
-        self.assertIn("+.lan", text)
+        self.assertNotIn("fake-ip", text)
 
     def test_lan_bypass_dns_resolves_local_names_directly(self):
         text = config.build_from_proxies(
             SOURCE, "s", "/tmp/sock", routing_plan=routing.builtin_plan("builtin:lan")
         )
-        self.assertIn('    - "*"\n', text)
-        self.assertIn('    - "+.home.arpa"\n', text)
         self.assertIn("  nameserver-policy:\n", text)
         self.assertIn('    "*": system\n', text)
         self.assertIn('    "+.lan": system\n', text)
@@ -766,3 +832,58 @@ class RoutingConfigTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InvalidStoredRoutingTests(IsolatedCase):
+    def test_broken_profile_falls_back_to_global(self):
+        route_id = "route-0123456789ab"
+        data = modern_state()
+        data["settings"]["routing"] = route_id
+        data["routing_profiles"] = [
+            {
+                "id": route_id,
+                "name": "Broken",
+                "source": "manual",
+                "yaml": "rules:\n  - MATCH,MissingGroup\n",
+                "auto_update": False,
+                "interval_hours": 0,
+            }
+        ]
+        plan = routing.plan(data)
+        self.assertEqual(plan["rules"], ["MATCH,PROXY"])
+        status = routing.status(data)
+        self.assertIn("invalid", status["error"])
+
+    def test_rendering_does_not_fail_with_a_broken_profile(self):
+        route_id = "route-0123456789ab"
+        data = modern_state()
+        data["settings"]["routing"] = route_id
+        data["routing_profiles"] = [
+            {
+                "id": route_id,
+                "name": "Broken",
+                "source": "manual",
+                "yaml": "rules:\n  - MATCH,MissingGroup\n",
+                "auto_update": False,
+                "interval_hours": 0,
+            }
+        ]
+        self.write_state(data)
+        text, _check = commands._render_pair(
+            'proxies:\n  - name: "A"\n    type: vless\n    server: a.example\n    port: 443\n    uuid: 11111111-1111-1111-1111-111111111111\n',
+            state.load(),
+        )
+        self.assertIn("MATCH,PROXY", text)
+
+
+class ProviderTextTests(unittest.TestCase):
+    def test_interval_is_rewritten_to_the_validated_value(self):
+        provider = {
+            "text": "rule-providers:\n  ads:\n    type: http\n    interval: 60\n    path: ./x.mrs\n",
+            "path": "./ruleset/ads.mrs",
+            "interval": 3600,
+        }
+        text = routing._provider_text(provider)
+        self.assertIn("interval: 3600", text)
+        self.assertNotIn("interval: 60", text)
+        self.assertIn('path: "./ruleset/ads.mrs"', text)

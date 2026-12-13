@@ -76,14 +76,14 @@ MANAGED_TOP_LEVEL = {
     "secret": "controller",
     "profile": "cache",
     "tun": "tun",
-    "dns": "dns",
     "sniffer": "sniffer",
-    "hosts": "hosts",
     "tls": "controller",
 }
 IGNORED_TOP_LEVEL = {
     "proxies": "proxies",
     "proxy-providers": "proxy_providers",
+    "dns": "dns",
+    "hosts": "hosts",
 }
 UNSUPPORTED_TOP_LEVEL = {
     "listeners": "unsupported",
@@ -338,7 +338,7 @@ def _block_summary(key, block, rules, groups, providers):
     if key == "rules":
         return str(len(rules))
     if key == "proxy-groups":
-        return str(len(groups))
+        return str(len(groups)) if groups else "PROXY + AUTO"
     if key == "rule-providers":
         return str(len(providers))
     if key == "proxy-providers":
@@ -378,7 +378,10 @@ def _config_blocks(blocks, order, rules, groups, providers):
         if key in seen:
             continue
         seen.add(key)
-        if key in TOP_LEVEL_KEYS:
+        if key == "proxy-groups" and not groups:
+            # Only PROXY/AUTO were declared; both are owned by Omahomo.
+            status, reason = "managed", "groups"
+        elif key in TOP_LEVEL_KEYS:
             status, reason = "used", key
         elif key in MANAGED_TOP_LEVEL:
             status, reason = "managed", MANAGED_TOP_LEVEL[key]
@@ -790,14 +793,353 @@ def _provider_text(provider):
     replaced = False
     result = []
     for line in lines:
-        if re.match(r"^    path:\s*", line):
-            result.append("    path: %s" % json.dumps(provider["path"]))
+        path_match = re.match(r"^(\s+)path:\s*", line)
+        interval_match = re.match(r"^(\s+)interval:\s*", line)
+        if path_match:
+            result.append("%spath: %s" % (path_match.group(1), json.dumps(provider["path"])))
             replaced = True
+        elif interval_match:
+            result.append("%sinterval: %d" % (interval_match.group(1), int(provider["interval"])))
         else:
             result.append(line)
     if not replaced:
         result.append("    path: %s" % json.dumps(provider["path"]))
     return "\n".join(result).rstrip() + "\n"
+
+
+# ---------------------------------------------------------------------------
+# Flow-style YAML
+#
+# mihomo accepts flow mappings and sequences for the routing blocks, and some
+# providers publish ``rules: ["...", "..."]`` or a one-line
+# ``proxy-groups: [{...}]``.  The line-oriented importer below only understood
+# block style, so a valid profile was rejected as malformed.  These helpers
+# parse the small YAML flow subset Omahomo accepts and normalise it back to
+# block style before the validated importer runs.
+# ---------------------------------------------------------------------------
+
+FLOW_KEYS = ("rules", "proxy-groups", "rule-providers")
+
+
+def _flow_skip(text, index):
+    while index < len(text) and text[index] in " \t\r\n":
+        index += 1
+    return index
+
+
+def _flow_scalar(text, index):
+    if index >= len(text):
+        raise RoutingError("routing flow value is incomplete")
+    quote = text[index]
+    if quote in ("'", '"'):
+        start = index
+        index += 1
+        while index < len(text):
+            char = text[index]
+            if quote == '"' and char == "\\":
+                index += 2
+                continue
+            if char == quote:
+                if quote == "'" and index + 1 < len(text) and text[index + 1] == "'":
+                    index += 2
+                    continue
+                index += 1
+                return _unquote(text[start:index]), index
+            index += 1
+        raise RoutingError("routing flow value has an unterminated string")
+    start = index
+    while index < len(text) and text[index] not in ",]}":
+        index += 1
+    raw = text[start:index].strip()
+    if not raw:
+        raise RoutingError("routing flow value is empty")
+    return _unquote(raw), index
+
+
+def _flow_key(text, index):
+    index = _flow_skip(text, index)
+    if index >= len(text):
+        raise RoutingError("routing flow mapping is incomplete")
+    if text[index] in ("'", '"'):
+        key, index = _flow_scalar(text, index)
+    else:
+        start = index
+        while index < len(text) and text[index] not in ":,{}[]":
+            index += 1
+        key = text[start:index].strip()
+        if not key:
+            raise RoutingError("routing flow mapping has an empty key")
+    index = _flow_skip(text, index)
+    if index >= len(text) or text[index] != ":":
+        raise RoutingError("routing flow mapping key has no value")
+    return key, index + 1
+
+
+def _flow_value(text, index, depth=0):
+    if depth > 32:
+        raise RoutingError("routing flow value is nested too deeply")
+    index = _flow_skip(text, index)
+    if index >= len(text):
+        raise RoutingError("routing flow value is incomplete")
+    char = text[index]
+    if char == "[":
+        values = []
+        index = _flow_skip(text, index + 1)
+        if index < len(text) and text[index] == "]":
+            return values, index + 1
+        while True:
+            value, index = _flow_value(text, index, depth + 1)
+            values.append(value)
+            index = _flow_skip(text, index)
+            if index >= len(text):
+                raise RoutingError("routing flow sequence is unterminated")
+            if text[index] == "]":
+                return values, index + 1
+            if text[index] != ",":
+                raise RoutingError("routing flow sequence is malformed")
+            index = _flow_skip(text, index + 1)
+            if index < len(text) and text[index] == "]":
+                return values, index + 1
+    if char == "{":
+        values = {}
+        index = _flow_skip(text, index + 1)
+        if index < len(text) and text[index] == "}":
+            return values, index + 1
+        while True:
+            key, index = _flow_key(text, index)
+            value, index = _flow_value(text, index, depth + 1)
+            values[key] = value
+            index = _flow_skip(text, index)
+            if index >= len(text):
+                raise RoutingError("routing flow mapping is unterminated")
+            if text[index] == "}":
+                return values, index + 1
+            if text[index] != ",":
+                raise RoutingError("routing flow mapping is malformed")
+            index = _flow_skip(text, index + 1)
+            if index < len(text) and text[index] == "}":
+                return values, index + 1
+    return _flow_scalar(text, index)
+
+
+def _flow_document(text):
+    value, index = _flow_value(text, 0)
+    if _flow_skip(text, index) != len(text):
+        raise RoutingError("routing flow document has trailing content")
+    return value
+
+
+def _flow_dump(value):
+    if isinstance(value, dict):
+        parts = []
+        for key, item in value.items():
+            name = str(key)
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+                name = json.dumps(name, ensure_ascii=False)
+            parts.append("%s: %s" % (name, _flow_dump(item)))
+        return "{" + ", ".join(parts) + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(_flow_dump(item) for item in value) + "]"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return "null"
+    if isinstance(value, (int, float)):
+        return str(value)
+    return json.dumps(str(value), ensure_ascii=False)
+
+
+def _flow_boolean(value):
+    return bool(value)
+
+
+def _emit_flow_rules(value):
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise RoutingError("routing rules must be a list of strings")
+    return "rules:\n" + "".join(
+        "  - %s\n" % json.dumps(item, ensure_ascii=False) for item in value
+    )
+
+
+def _emit_flow_groups(value):
+    if not isinstance(value, list):
+        raise RoutingError("routing proxy-groups must be a list")
+    lines = ["proxy-groups:\n"]
+    for group in value:
+        if not isinstance(group, dict):
+            raise RoutingError("routing proxy group must be a mapping")
+        if group.get("use"):
+            raise RoutingError(
+                "routing proxy group %s uses a proxy provider" % group.get("name", "")
+            )
+        lines.append("  - name: %s\n" % _flow_dump(group.get("name", "")))
+        field = group.get("type")
+        if field is not None:
+            lines.append("    type: %s\n" % _flow_dump(field))
+        for key in ("include-all", "include-all-proxies", "include-all-providers", "hidden"):
+            if key in group:
+                lines.append("    %s: %s\n" % (key, "true" if _flow_boolean(group[key]) else "false"))
+        for key in ("url", "default-selected"):
+            if key in group:
+                lines.append("    %s: %s\n" % (key, _flow_dump(group[key])))
+        if "interval" in group:
+            lines.append("    interval: %s\n" % _flow_dump(group["interval"]))
+        proxies = group.get("proxies")
+        if proxies is not None:
+            if not isinstance(proxies, list):
+                raise RoutingError("routing proxy group proxies must be a list")
+            lines.append("    proxies:\n")
+            for proxy in proxies:
+                lines.append("      - %s\n" % _flow_dump(proxy))
+    return "".join(lines)
+
+
+def _emit_flow_providers(value):
+    if not isinstance(value, dict):
+        raise RoutingError("routing rule-providers must be a mapping")
+    lines = ["rule-providers:\n"]
+    for name, provider in value.items():
+        if not isinstance(provider, dict):
+            raise RoutingError("routing rule provider must be a mapping")
+        lines.append("  %s:\n" % name)
+        for key in (
+            "type",
+            "behavior",
+            "format",
+            "url",
+            "path",
+            "interval",
+            "proxy",
+        ):
+            if key in provider:
+                lines.append("    %s: %s\n" % (key, _flow_dump(provider[key])))
+    return "".join(lines)
+
+
+def _emit_flow_section(key, value):
+    if key == "rules":
+        return _emit_flow_rules(value)
+    if key == "proxy-groups":
+        return _emit_flow_groups(value)
+    if key == "rule-providers":
+        return _emit_flow_providers(value)
+    raise RoutingError("routing flow section is unsupported: %s" % key)
+
+
+def _normalize_flow_section(key, block):
+    lines = block.split("\n")
+    if not lines or ":" not in lines[0]:
+        return block
+    payload = lines[0].split(":", 1)[1] + "\n" + "\n".join(lines[1:])
+    index = _flow_skip(payload, 0)
+    if index >= len(payload) or payload[index] not in "[{":
+        return block
+    try:
+        value, end = _flow_value(payload, index)
+        if _flow_skip(payload, end) != len(payload):
+            return block
+        return _emit_flow_section(key, value)
+    except RoutingError:
+        return block
+
+
+def _normalize_flow_group_entries(block):
+    lines = block.split("\n")
+    body = [
+        line
+        for line in lines[1:]
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    if not body or not all(re.match(r"^\s*-\s*[\{\[]", line) for line in body):
+        return block
+    groups = []
+    for line in body:
+        match = re.match(r"^\s*-\s*(.+?)\s*$", line)
+        if not match:
+            return block
+        try:
+            value, end = _flow_value(match.group(1), 0)
+        except RoutingError:
+            return block
+        if _flow_skip(match.group(1), end) != len(match.group(1)):
+            return block
+        groups.append(value)
+    return _emit_flow_groups(groups)
+
+
+def _normalize_flow_provider_entries(block):
+    lines = block.split("\n")
+    body = [
+        line
+        for line in lines[1:]
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    if not body:
+        return block
+    providers = {}
+    for line in body:
+        match = re.match(r"^\s*([A-Za-z0-9_-]+):\s*([\{\[].*)$", line)
+        if not match:
+            return block
+        try:
+            value, end = _flow_value(match.group(2), 0)
+        except RoutingError:
+            return block
+        if _flow_skip(match.group(2), end) != len(match.group(2)):
+            return block
+        providers[match.group(1)] = value
+    return _emit_flow_providers(providers)
+
+
+def _normalize_flow_entries(key, block):
+    if key == "proxy-groups":
+        return _normalize_flow_group_entries(block)
+    if key == "rule-providers":
+        return _normalize_flow_provider_entries(block)
+    return block
+
+
+def _emit_flow_document(value):
+    if not isinstance(value, dict):
+        raise RoutingError("routing flow document must be a mapping")
+    if not any(key in value for key in FLOW_KEYS):
+        return ""
+    parts = []
+    for key, item in value.items():
+        if key in FLOW_KEYS:
+            parts.append(_emit_flow_section(key, item))
+        else:
+            parts.append("%s: %s\n" % (key, _flow_dump(item)))
+    return "".join(parts)
+
+
+def _normalize_flow_routing(text):
+    """Rewrite valid flow-style routing sections into block style."""
+    stripped = text.lstrip()
+    if stripped.startswith("{"):
+        try:
+            value = _flow_document(stripped)
+            emitted = _emit_flow_document(value)
+        except RoutingError:
+            return text
+        return emitted or text
+    blocks, order, preamble = _split_top(text)
+    changed = False
+    for key in FLOW_KEYS:
+        if key in blocks:
+            current = "\n".join(blocks[key])
+            updated = _normalize_flow_section(key, current)
+            if updated == current:
+                updated = _normalize_flow_entries(key, current)
+            if updated != current:
+                blocks[key] = updated.rstrip("\n").split("\n")
+                changed = True
+    if not changed:
+        return text
+    parts = list(preamble)
+    for key in order:
+        parts.extend(blocks[key])
+    return "\n".join(parts)
 
 
 # ---------------------------------------------------------------------------
@@ -810,17 +1152,17 @@ def parse_yaml(value, name="Mihomo routing"):
     text = _text(value)
     if not text.strip():
         raise RoutingError("routing yaml is empty")
-    if text.lstrip().startswith(("{", "[")):
-        raise RoutingError("routing profile must be mihomo YAML, not JSON")
     if re.search(r"^\s*(?:happ|incy)://", text, re.MULTILINE):
         raise RoutingError("routing profile must be mihomo YAML, not a share link")
     _reject_unsafe_yaml(text)
+    text = _normalize_flow_routing(text)
+    if text.lstrip().startswith(("{", "[")):
+        raise RoutingError("routing profile must be mihomo YAML, not JSON")
 
     blocks, order, preamble = _split_top(text)
-    ignored = sorted(key for key in order if key not in TOP_LEVEL_KEYS)
     if not order:
         rules = _parse_plain_rules(preamble)
-        return _finish_plan(name, rules, [], [], ignored, blocks=blocks, order=order)
+        return _finish_plan(name, rules, [], [], blocks=blocks, order=order)
 
     if "rules" not in blocks:
         raise RoutingError("routing yaml has no rules")
@@ -840,7 +1182,6 @@ def parse_yaml(value, name="Mihomo routing"):
         rules,
         groups,
         providers,
-        ignored,
         group_names,
         blocks=blocks,
         order=order,
@@ -852,7 +1193,6 @@ def _finish_plan(
     rules,
     groups,
     providers,
-    ignored,
     group_names=None,
     blocks=None,
     order=None,
@@ -913,6 +1253,12 @@ def _finish_plan(
         for group in groups
     ]
     group_text = [group.pop("text") for group in groups]
+    config_blocks = _config_blocks(
+        blocks or {}, order or [], rules, groups, providers
+    )
+    ignored = sorted(
+        item["key"] for item in config_blocks if item["status"] == "ignored"
+    )
     return {
         "id": "",
         "name": str(name or "Mihomo routing")[:120],
@@ -922,9 +1268,7 @@ def _finish_plan(
         "group_meta": group_meta,
         "providers": provider_text,
         "provider_meta": provider_meta,
-        "config_blocks": _config_blocks(
-            blocks or {}, order or [], rules, groups, providers
-        ),
+        "config_blocks": config_blocks,
         "ignored": ignored,
         "lan_bypass": False,
     }
@@ -1139,7 +1483,22 @@ def status(st):
     active = None
     if selected_id not in BUILTIN_IDS:
         active = next((item for item in profiles if item["id"] == selected_id), None)
-    meta = st.get("meta") if isinstance(st.get("meta"), dict) else {}
+    error = ""
+    if selected_id not in BUILTIN_IDS:
+        try:
+            plan_for(st, selected_id)
+        except Exception as exc:
+            # A stored profile can become invalid after a manual edit or a bad
+            # download. Report it and keep the app usable with the built-in plan.
+            error = "routing profile is invalid: %s" % exc
+    if error:
+        meta = st.get("meta") if isinstance(st.get("meta"), dict) else {}
+        meta["routing_error"] = error[:400]
+        st["meta"] = meta
+    else:
+        meta = st.get("meta") if isinstance(st.get("meta"), dict) else {}
+        if meta.pop("routing_error", None) is not None:
+            st["meta"] = meta
     builtin_names = {}
     builtin_custom = {}
     for profile_id in BUILTIN_IDS:
@@ -1152,7 +1511,7 @@ def status(st):
         "builtin_customized": builtin_custom,
         "profiles": profiles,
         "active": active,
-        "error": str(meta.get("routing_error") or ""),
+        "error": error or str(meta.get("routing_error") or ""),
     }
 
 
@@ -1167,7 +1526,18 @@ def plan_for(st, profile_id):
 
 
 def plan(st):
-    return plan_for(st, selected(st))
+    """Return the selected plan, falling back to Global on a broken profile.
+
+    Connect, reconcile and every settings change render through this function;
+    one invalid stored profile must not make the whole app unusable.
+    """
+    try:
+        return plan_for(st, selected(st))
+    except Exception as exc:
+        meta = st.get("meta") if isinstance(st.get("meta"), dict) else {}
+        meta["routing_error"] = ("routing profile is invalid: %s" % exc)[:400]
+        st["meta"] = meta
+        return builtin_plan()
 
 
 def normalize_source(url):
@@ -1689,7 +2059,7 @@ def needs_normalize(st):
         version = int(st.get("version") or 1)
     except (TypeError, ValueError):
         version = 1
-    if version < 7:
+    if version < 8:
         return True
     settings = st.get("settings") if isinstance(st.get("settings"), dict) else {}
     if "routing_switch" in settings or "routing_suggestion" in settings:
@@ -1723,8 +2093,8 @@ def normalize_state(st):
         version = int(st.get("version") or 1)
     except (TypeError, ValueError):
         version = 1
-    if version < 7:
-        st["version"] = 7
+    if version < 8:
+        st["version"] = 8
         changed = True
     settings = st.get("settings")
     if not isinstance(settings, dict):

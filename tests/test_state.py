@@ -20,7 +20,7 @@ class StateRobustnessTests(IsolatedCase):
 
         st = state.load()
 
-        self.assertEqual(st["version"], 2)
+        self.assertEqual(st["version"], 8)
         self.assertIsInstance(st["settings"], dict)
         self.assertEqual(st["settings"]["port"], 7890)
         self.assertIsInstance(st["runtime"], dict)
@@ -92,7 +92,7 @@ class StateRobustnessTests(IsolatedCase):
             }
         }
         self.assertTrue(routing.normalize_state(data))
-        self.assertEqual(data["version"], 7)
+        self.assertEqual(data["version"], 8)
         self.assertEqual(data["routing_builtin"]["builtin:global"]["name"], "Work")
 
     def test_legacy_routing_settings_are_removed(self):

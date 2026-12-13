@@ -268,7 +268,7 @@ class MultiVlessTests(IsolatedCase):
         self.patch_fetch((SUB_A, headers, "sub"))
         commands.profile_add_subscription("https://example.test/sub")
         commands.routing_set("builtin:lan")
-        self.assertIn('    - "*"\n', self.read_config())
+        self.assertIn('    "*": system\n', self.read_config())
         custom = (
             "rules:\n"
             "  - DOMAIN-SUFFIX,example.test,DIRECT\n"

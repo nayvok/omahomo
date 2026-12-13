@@ -113,7 +113,8 @@ rule-providers:
     interval: 2592000
 """
         text = config.compose_native(with_private, "secret", "/tmp/ctrl.sock")
-        self.assertIn("rule-set:private-domains", text)
+        self.assertNotIn("rule-set:private-domains", text)
+        self.assertNotIn("fake-ip", text)
 
     def test_managed_default_dns_has_no_external_rule_sets(self):
         text = config.build_from_proxies(
@@ -122,7 +123,8 @@ rule-providers:
             "/tmp/sock",
         )
         self.assertNotIn("rule-set:private-domains", text)
-        self.assertIn("+.lan", text)
+        self.assertNotIn("fake-ip", text)
+        self.assertNotIn("nameserver-policy", text)
 
     def test_native_rule_provider_paths_are_kept_inside_the_runtime_dir(self):
         source = """\
@@ -159,6 +161,22 @@ rule-providers:
                 "s",
                 "/tmp/c.sock",
             )
+
+    def test_legacy_native_without_rules_renders_managed(self):
+        source = (
+            'proxies:\n  - name: "A"\n    type: vless\n    server: a.example\n    port: 443\n'
+            "    uuid: 11111111-1111-1111-1111-111111111111\n"
+            "dns:\n  enable: true\n  nameserver:\n    - https://dns.google/dns-query\n"
+        )
+        text, _check = config.render(
+            source,
+            "s",
+            "/tmp/c.sock",
+            profile={"config_mode": "native"},
+            settings={},
+        )
+        self.assertIn("name: PROXY", text)
+        self.assertNotIn('name: "→ Main"', text)
 
 
 class NativeProfileTests(IsolatedCase):
@@ -222,6 +240,43 @@ class NativeProfileTests(IsolatedCase):
         self.assertEqual(added["profile"]["config_mode"], "managed")
         self.assertIn("name: PROXY", self.read_config())
 
+    def test_dns_only_local_profile_is_managed(self):
+        added = commands.profile_add_yaml(
+            'proxies:\n  - name: "A"\n    type: vless\n    server: a.example\n    port: 443\n    uuid: 11111111-1111-1111-1111-111111111111\n'
+            "dns:\n  enable: true\n  nameserver:\n    - https://dns.google/dns-query\n",
+            name="DNS only",
+        )
+        self.assertEqual(added["profile"]["config_mode"], "managed")
+        shown = commands.dns_show()
+        self.assertFalse(shown["dns"]["profile_has_dns"])
+        self.assertTrue(shown["dns"]["profile_dns_present"])
+        self.assertEqual(shown["dns"]["effective"], "managed")
+        status = commands.status()
+        self.assertEqual(status["routing"]["source"], "managed")
+        self.assertFalse(status["routing"]["provider_available"])
+
+    def test_provider_availability_is_reported_for_yaml_with_rules(self):
+        commands.profile_add_yaml(NATIVE, name="Local")
+        status = commands.status()
+        self.assertTrue(status["routing"]["provider_available"])
+        self.assertEqual(status["routing"]["source"], "provider")
+        self.assertTrue(status["routing"]["provider_selected"])
+
+        commands.routing_use("builtin:global")
+        status = commands.status()
+        self.assertTrue(status["routing"]["provider_available"])
+        self.assertEqual(status["routing"]["source"], "managed")
+        self.assertFalse(status["routing"]["provider_selected"])
+
+    def test_routing_use_provider_rejects_dns_only_profile(self):
+        commands.profile_add_yaml(
+            'proxies:\n  - name: "A"\n    type: vless\n    server: a.example\n    port: 443\n    uuid: 11111111-1111-1111-1111-111111111111\n'
+            "dns:\n  enable: true\n  nameserver:\n    - https://dns.google/dns-query\n",
+            name="DNS only",
+        )
+        with self.assertRaises(commands.CommandFailure):
+            commands.routing_use("provider")
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -249,6 +304,23 @@ class NativeSubscriptionTests(IsolatedCase):
         self.assertIn('name: "→ Main"', self.read_config())
         self.assertIn("DOMAIN-SUFFIX,example.com,DIRECT", self.read_config())
 
+    def test_subscription_provider_rules_are_reversible(self):
+        from support import headers_for
+
+        self.patch_fetch((NATIVE, headers_for("Provider"), "u"))
+        commands.profile_add_subscription("https://example.test/native")
+        status = commands.status()
+        self.assertTrue(status["routing"]["provider_available"])
+        self.assertEqual(status["routing"]["source"], "managed")
+
+        provider = commands.routing_use("provider")
+        self.assertEqual(provider["routing"]["source"], "provider")
+        self.assertEqual(provider["profile"]["config_mode"], "native")
+
+        managed = commands.routing_use("builtin:global")
+        self.assertEqual(managed["routing"]["source"], "managed")
+        self.assertEqual(managed["profile"]["config_mode"], "managed")
+
     def test_refresh_due_updates_only_due_subscription(self):
         from support import headers_for
 
@@ -260,10 +332,14 @@ class NativeSubscriptionTests(IsolatedCase):
             profile["auto_update"] = True
             profile["interval_hours"] = 1
         state.save(state_data)
+        st = state.load()
+        st["meta"]["exit_ip"] = "203.0.113.9"
+        state.save(st)
         fetch.side_effect = [(NATIVE, headers_for("Provider"), "u2")]
         result = commands.profile_refresh_due()
         self.assertEqual(result["summary"]["updated"], [added["profile"]["id"]])
         self.assertEqual(result["summary"]["failed"], [])
+        self.assertEqual(state.load()["meta"]["exit_ip"], "")
 
     def test_not_modified_keeps_cache(self):
         from support import headers_for
@@ -299,3 +375,15 @@ class NativeSubscriptionTests(IsolatedCase):
         self.assertEqual(fetch.call_count, 2)
         self.assertEqual(second.get("summary", {}).get("updated", []), [])
         self.assertEqual(state.load()["meta"]["startup_refresh_boot"], "boot-one")
+
+
+class PrepareTests(IsolatedCase):
+    def test_prepare_creates_an_idle_config_for_tun_setup(self):
+        self.patch_environment(FakeEnvironment(controller=False, mixed_port=0))
+        result = commands.prepare()
+        self.assertTrue(result["ok"])
+        self.assertTrue(paths.config_file().exists())
+        text = paths.config_file().read_text()
+        self.assertIn("mixed-port: 0", text)
+        self.assertIn("external-controller-unix", text)
+        self.assertFalse(paths.socket_file().exists())

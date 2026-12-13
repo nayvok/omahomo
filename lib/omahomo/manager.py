@@ -174,6 +174,19 @@ def _wait_for(predicate, timeout=8.0, interval=0.15):
     return False
 
 
+LOG_LIMIT = 1024 * 1024
+
+
+def _rotate_log():
+    """Keep the user-level mihomo log bounded (one previous file)."""
+    path = paths.log_file()
+    try:
+        if path.exists() and path.stat().st_size > LOG_LIMIT:
+            os.replace(path, path.with_name(path.name + ".1"))
+    except OSError:
+        pass
+
+
 def start_process():
     binary = mihomo_bin()
     if not binary:
@@ -193,6 +206,7 @@ def start_process():
         state.clear_pid()
     elif old:
         state.clear_pid()
+    _rotate_log()
     log = open(paths.log_file(), "ab", buffering=0)
     try:
         os.chmod(paths.log_file(), 0o600)
@@ -244,7 +258,12 @@ def ensure_running():
             start_systemd()
             return "systemd"
         except Exception:
-            pass
+            # ``systemctl start`` can succeed while the controller needs more
+            # than the polling window. Starting a user-level mihomo then would
+            # race the service for ctrl.sock and the listener, leaving an
+            # orphan process that disconnect never stops.
+            if unit_active() or unit_pid():
+                raise
     start_process()
     return "process"
 
@@ -425,6 +444,10 @@ def exit_ip(port, use_proxy=True):
     argv = ["curl", "-fsS", "--max-time", "8"]
     if use_proxy:
         argv += ["--proxy", "socks5h://127.0.0.1:%d" % int(port)]
+    else:
+        # TUN captures traffic; an inherited http(s)_proxy would send the probe
+        # somewhere else and report the wrong address or a false failure.
+        argv += ["--noproxy", "*"]
     argv.append("https://ipinfo.io/ip")
     proc = run(argv, timeout=10)
     value = (proc.stdout or "").strip()
@@ -433,32 +456,13 @@ def exit_ip(port, use_proxy=True):
     return ""
 
 
-def log_tail(lines=10):
+def log_tail(lines=10, limit=64 * 1024):
     try:
-        return tail(paths.log_file().read_text(errors="replace"), lines=lines)
+        with open(paths.log_file(), "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - limit))
+            data = handle.read().decode("utf-8", "replace")
+        return tail(data, lines=lines)
     except OSError:
         return ""
-
-
-def doctor():
-    checks = []
-    binary = mihomo_bin()
-    checks.append({"id": "mihomo", "ok": bool(binary), "detail": binary or "not found"})
-    if binary:
-        ok, out, err = run_ok([binary, "-v"], timeout=5)
-        version_line = (out or err).splitlines()[0] if (out or err) else ""
-        match = re.search(r"v?(\d+\.\d+\.\d+)", version_line)
-        checks.append(
-            {
-                "id": "version",
-                "ok": ok,
-                "detail": ("v" + match.group(1)) if match else version_line,
-            }
-        )
-    checks.append({"id": "unit", "ok": unit_exists(), "detail": unit_name() if unit_exists() else "not configured"})
-    checks.append({"id": "unit_active", "ok": unit_active(), "detail": "active" if unit_active() else "inactive"})
-    checks.append({"id": "controller", "ok": controller_up(), "detail": str(paths.socket_file())})
-    checks.append({"id": "caps", "ok": cap_effective(), "detail": "CAP_NET_ADMIN/CAP_NET_RAW" if cap_effective() else "missing"})
-    checks.append({"id": "tun", "ok": tun_iface(), "detail": "Meta" if tun_iface() else "absent"})
-    checks.append({"id": "config", "ok": paths.config_file().exists(), "detail": str(paths.config_file())})
-    return {"ok": all(item["ok"] for item in checks if item["id"] in ("mihomo", "controller")), "checks": checks}
