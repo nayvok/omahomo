@@ -90,7 +90,8 @@ check in a real shell.
   keys that widen the local control surface.
 - QML components come from `qs.Ui`; use `Commons.Color`, `Style.space()` and
   `root.barForeground` so themes and transparent bars keep working.
-- Use four-space indentation in Python, JavaScript and QML. Shell scripts use
+- Use four-space indentation in Python and two-space indentation in
+  JavaScript and QML. Shell scripts use
   `set -euo pipefail` when they are bash; `bin/omarchy-vpnctl` stays POSIX
   `sh`.
 - Keep comments for invariants and security decisions, not for restating the

@@ -53,6 +53,16 @@ mode or a profile with inline `proxies`. Native `rule-providers` may not use
 `type: file`, `type: inline` or a path outside the runtime directory; unsafe
 cache paths are rewritten under `./ruleset/`.
 
+**DNS** is user-owned configuration. A resolver chosen there can observe and
+answer every query, so only use resolvers you trust. The app never exposes
+mihomo's DNS `listen` address and strips a profile's `listen` key before
+rendering; a native profile's DNS is used only when the source is **Auto**
+and a profile routing policy (which keeps **Profile rules**) is active.
+Omahomo's own fields are validated and rendered as data, not YAML. **System** mode deliberately delegates resolution to the OS resolver and
+removes TUN's `dns-hijack`. A routing profile's `dns:` block is still ignored:
+routing profiles may be swapped independently of the server profile and are
+not allowed to become a second hidden DNS owner.
+
 ## Supported versions
 
 Security fixes target the latest release tag, or `main` before the next tag.

@@ -13,6 +13,11 @@ user or declared by the profile. Those files are fetched by mihomo, are not
 bundled in this repository, and remain under the terms of their publishers.
 Omahomo has no built-in catalogue URL and does not redistribute rule data.
 
+## Quickshell
+
+The plugin runs inside the user's [Quickshell](https://quickshell.org/)
+installation and is not bundled with it. Quickshell's own license applies.
+
 ## Omarchy
 
 Panel components, theme tokens and interaction patterns follow the Omarchy

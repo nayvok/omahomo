@@ -15,7 +15,7 @@ It speaks **VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC and XHTTP**,
 including REALITY and the common Xray transports. No second VPN daemon, no
 telemetry, no bundled core.
 
-![The Omahomo routing panel with Global and Bypass LAN, native mihomo YAML import and rule sets](preview.png)
+![Omahomo — VPN control for the Omarchy bar](preview.png)
 
 Plugin id: `io.github.nayvok.omahomo`. Built for **Omarchy 4.5 / 4.6+** and
 [Quickshell](https://quickshell.org/).
@@ -27,8 +27,9 @@ Plugin id: `io.github.nayvok.omahomo`. Built for **Omarchy 4.5 / 4.6+** and
   transports such as XHTTP are not lost, and falls back to YAML when needed.
 - **Your core, your rules.** mihomo stays the engine. Omahomo owns the panel,
   the profile cache and the control surface; the upstream package is untouched.
-- **Routing is separate from the provider.** Built-in *Global* and *Bypass LAN*
-  policies, plus native mihomo routing YAML added by URL or pasted directly.
+- **Routing is an explicit choice.** Use the profile's own rules, a built-in
+  *Global* or *Bypass LAN* policy, or native mihomo routing YAML added by URL or
+  pasted directly. Switching is reversible from the Routing page.
 - **Three capture layers, independently.** SOCKS5, the desktop system proxy and
   TUN can be combined or turned off one by one.
 - **Honest state.** A partial response from a latency test or a layer change
@@ -70,8 +71,10 @@ Click the shield in the bar. If it is missing, see
 2. **Connect** with the switch in the panel header. The first connect starts
    the core; if `omarchy-vpn.service` exists it is used, otherwise a per-user
    mihomo process starts.
-3. **Set up TUN** if you want transparent capture. A **Set up TUN** button
-   stays visible until TUN access is configured.
+3. **Set up TUN** if you want transparent capture. Turn TUN on in the mode
+   row; if the system service is not configured yet, a **Set up TUN** button
+   appears. The setup asks for your administrator password once. SOCKS5 and
+   the system proxy work without it.
 4. **Point apps at the tunnel.** In SOCKS5 mode, apps that do not use the
    desktop proxy use `127.0.0.1:7890`, configurable in Settings. TUN needs no
    per-app configuration.
@@ -107,16 +110,26 @@ interval. Auto-updating routing YAML sources use the same startup cycle.
 **Refresh all** reports partial failures instead of hiding them.
 
 A subscription is **managed** by default: Omahomo uses its servers but builds
-its own `PROXY`/`AUTO` groups and routes. A full local YAML profile keeps its
-own groups, rules and DNS; the Routing page warns that those override routing
-profiles. Managed profiles always override ports, TUN, the controller and other
-security-sensitive keys.
+its own `PROXY`/`AUTO` groups and routes. A local YAML profile with its own
+groups or rules is **native** by default. Managed profiles always override
+ports, TUN, the controller and other security-sensitive keys.
+
+Routing has one explicit choice: **Profile rules** or an Omahomo policy.
+Profile rules keep the profile's own groups, rules and rule sets; they also make
+the profile's `dns:` block available to the DNS page. Choosing Global, Bypass LAN
+or an imported policy switches to managed and turns profile rules and profile
+DNS off. **Profile rules** in the same list brings them back. DNS has its own
+page; there is no hidden second switch.
 
 ## Routing
 
-A routing profile is a standalone policy, not a provider setting. Two built-in
-policies are always present and can be renamed, edited and reset to their
-defaults:
+The list starts with **Profile rules** when the active profile has its own
+`proxy-groups`, `rules` or `rule-providers`. That entry keeps the profile's own
+routing and makes its `dns:` block available to the DNS page. It is shown even
+after a policy was selected, so the choice is always reversible.
+
+Two built-in policies are always present and can be renamed, edited and reset to
+their defaults:
 
 - **Global** — everything goes through the selected server. LAN traffic is not
   excluded.
@@ -126,9 +139,14 @@ defaults:
   `.lan`, `.home.arpa`, `.internal`, `.home`, `.localdomain`, Tailscale
   MagicDNS (`.ts.net`), `localhost` and single-label hostnames.
 
-In managed mode Bypass LAN also asks the system resolver for local names and
-keeps them out of the fake-IP range; TUN excludes the same LAN ranges. A native
-full profile owns its own DNS and is not changed this way.
+Selecting a policy switches the profile to managed: its own rules and DNS stop
+being used. **Profile rules** brings them back. In managed mode Bypass LAN asks
+the system resolver for every name, so single-label LAN hosts such as `nas`
+resolve; DNS via VPN is not used in that policy. TUN excludes the same LAN
+ranges.
+
+Profile DNS is part of Profile rules. It is never used while an Omahomo policy
+is selected; the DNS page's **Auto** source follows the same rule.
 
 Imported policies live alongside them. Omahomo accepts **native mihomo routing
 YAML** only: `rules`, `proxy-groups` and `rule-providers`. This is the same
@@ -159,10 +177,14 @@ every top-level block:
 
 | Block | What happens |
 | --- | --- |
-| `rules`, `proxy-groups`, `rule-providers` | Applied by the profile |
-| `mixed-port`, `port`, `socks-port`, `redir-port`, `tproxy-port`, `allow-lan`, `bind-address`, `mode`, `log-level`, `ipv6`, `unified-delay`, `tcp-concurrent`, `find-process-mode`, `profile`, `tun`, `dns`, `sniffer`, `hosts`, controller/secret/tls/external-ui keys | Shown with the value from the YAML, but managed by Omahomo; change them in **Advanced** |
-| `proxies`, `proxy-providers` | Ignored; servers come from the active profile |
+| `rules`, `proxy-groups`, `rule-providers` | Applied by the profile. A `proxy-groups` block with only `PROXY`/`AUTO` is owned by Omahomo |
+| `mixed-port`, `port`, `socks-port`, `redir-port`, `tproxy-port`, `allow-lan`, `bind-address`, `mode`, `log-level`, `ipv6`, `unified-delay`, `tcp-concurrent`, `find-process-mode`, `profile`, `tun`, `sniffer`, controller/secret/tls/external-ui keys | Shown with the value from the YAML, but set by Omahomo; ports/TUN/IPv6 live in **Advanced** |
+| `dns`, `hosts`, `proxies`, `proxy-providers` | Not applied. DNS is configured on **Settings → DNS**; servers come from the active profile |
 | `listeners`, `tunnels`, `experimental`, `ntp`, `sub-rule`, `authentication` | Not part of routing and ignored |
+
+The details page shows three groups: **Applied**, **Set by Omahomo** and **Not
+applied**. The config section is collapsed by default, and a large rule list is
+rendered in pages of 200 with **Show more**.
 
 That keeps a full mihomo document usable as a routing source without letting it
 widen the local control surface. For example:
@@ -205,6 +227,66 @@ immediately; the profile must be selected, because the core only loads rule
 providers for the active config. Omahomo does not bundle rule data, does not
 keep a second GeoIP/GeoSite downloader and has no hard-coded catalogue URLs.
 
+## DNS
+
+DNS is a core setting, not a routing rule. **Settings → DNS** has three sources:
+
+| Source | Behaviour |
+| --- | --- |
+| **Auto** | Use the active profile's `dns:` block when **Profile rules** are active and that block is usable (enabled and has a `nameserver`); otherwise use Omahomo DNS. |
+| **Omahomo** | Always use the editable DNS block, even when the profile declares its own. |
+| **System** | Set `dns.enable: false` and use the operating system resolver. TUN stays enabled but its `dns-hijack` is removed. Change the resolver itself in Omarchy's Network panel. |
+
+A fresh state starts with **Omahomo**, so Cloudflare is used until you choose
+another source. A profile with a `dns:` block but no usable DNS falls back to
+Omahomo and the DNS page explains why. A profile whose own rules are off (a policy is selected)
+never contributes DNS; **Profile rules** is the switch that makes its DNS
+available.
+
+The Omahomo source separates the same stages as other mihomo clients:
+
+- **DNS via VPN** → `nameserver`; every entry is sent through the selected
+  `PROXY` group (or the native profile's main group). Default:
+  `https://1.1.1.1/dns-query` (Cloudflare).
+- **Direct DNS** → `direct-nameserver`; default `system`, so destinations that
+  stay outside the tunnel use the operating system resolver.
+- **Node DNS** → `proxy-server-nameserver`; resolves the proxy servers' own
+  hostnames before the tunnel exists. Default: Cloudflare `1.1.1.1`/`1.0.0.1`.
+- **Bootstrap DNS** → `default-nameserver`; must be IP addresses. Same
+  Cloudflare defaults.
+- **Resolve IPv6 (AAAA)** is the only exposed DNS toggle. The DNS IPv6 switch
+  is separate from the core `ipv6` switch.
+
+Omahomo answers with real addresses. mihomo's sniffer already recovers domains
+for rule matching, so SOCKS/HTTP and TUN work without a synthetic `198.18.x.x`
+range. Presets (Cloudflare, Google, Quad9, AdGuard, and System for direct) only
+fill the fields; **Apply** sends a JSON
+document to `omahomo dns set`, validates it, writes a candidate config through
+`mihomo -t` and reloads the core. A failed change restores both the previous
+state and config.
+
+**Test** calls mihomo's `/dns/query` and shows the answer and latency. **Flush**
+clears the core's DNS caches. Both require the core to be connected and are
+disabled while the form has unsaved changes; the system source has no core DNS
+to test and hides the check section. Switching a source or applying DNS clears
+the previous test result.
+
+A routing profile is still routing-only: its `dns:` block is shown in the
+details page's Config section under **Not applied** and is never imported. This
+is deliberate: routing profiles are untrusted YAML and may be swapped
+independently of the server profile. DNS belongs to the server profile (only
+with **Profile rules**) or to the explicit Omahomo/System choice.
+
+CLI equivalents:
+
+```bash
+OMAHOMO=~/.config/omarchy/plugins/io.github.nayvok.omahomo/bin/omahomo
+$OMAHOMO dns show
+printf '%s' '{"mode":"managed","remote":["https://1.1.1.1/dns-query"],"direct":["system"]}' | $OMAHOMO dns set --stdin
+$OMAHOMO dns test example.com --type A
+$OMAHOMO dns flush
+```
+
 ## Capture layers
 
 | Layer | What it does |
@@ -217,12 +299,16 @@ At least one layer stays on, the system proxy cannot be enabled without the
 local listener, and TUN is applied last so a failed TUN setup does not tear down
 the listener. A failed change rolls the stack back and shows the reason. System
 proxy and TUN overlap by design; the panel says so instead of forbidding it.
+Turning the listener off, and disconnecting, also closes its established
+connections. Without that, an app with its own saved SOCKS setting could keep
+using an already-open socket after the panel said **Disconnected**; a new
+connection is refused immediately.
 
 ## Settings and startup
 
-Settings is deliberately small: the profile list, **Add profile**, **Routing**
-and **Connect automatically**. **Advanced** holds the local port, TUN stack and
-MTU, provider DNS, strict TUN routing, IPv6 and diagnostics.
+Settings is deliberately small: the profile list, **Add profile**, **Routing**,
+**DNS** and **Connect automatically**. **Advanced** holds the local port, TUN
+stack and MTU, strict TUN routing, IPv6 and diagnostics.
 
 **Connect automatically** decides whether the saved connection is restored
 after a real reboot. The core service can start with the machine so TUN has its
@@ -235,7 +321,10 @@ restored even if the core came up on `AUTO`.
 Server latency is never carried over from an earlier session. When the panel
 opens, Omahomo measures the visible server once and updates that row, so a
 reboot briefly shows an em dash instead of a stale number and then the current
-latency. Testing all servers is still a manual action.
+latency. Refreshing the active subscription replaces every server and clears
+their delay history; the panel then tests the whole list once, so the numbers
+come back without pressing **Test** manually. The exit IP is re-read at the
+same time, and a failed read is called out instead of leaving a stale address.
 
 ## Keyboard and IPC
 
@@ -245,7 +334,7 @@ use the same cursor.
 | Key | Action |
 | --- | --- |
 | `j` / `k`, arrows | Move through rows on the main page and every settings page |
-| `h` / `l` | Move within the header, capture chips and TUN stack |
+| `h` / `l` | Move within the header, capture chips, TUN stack and DNS source/presets |
 | `Enter` | Toggle, open, select, or start editing the highlighted field |
 | `/` | Focus server search (main page) |
 | `r` / `t` | Refresh status / test every server (main page) |
@@ -254,9 +343,9 @@ use the same cursor.
 | `PageUp` / `PageDown` | Scroll the current page |
 | `Esc` | Leave a field first, then go back or close the panel |
 
-On Settings, profile details, Routing, Advanced and the routing editor, `Enter`
-on a text field starts editing it; `Esc` returns to the row without leaving the
-page.
+On Settings, profile details, Routing, DNS, Advanced and the routing editor,
+`Enter` on a text field starts editing it; `Esc` returns to the row without
+leaving the page.
 
 Right-click the bar icon connects or disconnects; middle-click tests latency.
 
@@ -267,8 +356,8 @@ qs ipc -p "$OMARCHY_PATH/shell" call io.github.nayvok.omahomo toggle
 ```
 
 IPC functions: `open`, `close`, `toggle`, `connect`, `disconnect`, `status`,
-`refresh`, `servers`, `settingsPage`, `advancedPage`, `routingPage`, `addPage`,
-`activeProfileDetails`, `routingDetailsPage(id)`, `doctor`.
+`refresh`, `servers`, `settingsPage`, `advancedPage`, `routingPage`, `dnsPage`,
+`addPage`, `activeProfileDetails`, `routingDetailsPage(id)`, `doctor`.
 
 ## Privacy and files
 
@@ -283,14 +372,18 @@ Omahomo has no telemetry. Network access happens only for features you use:
   open and connected.
 - **Latency** — `https://www.gstatic.com/generate_204` from mihomo.
 - **Rule sets and geo data** — URLs declared by the routing profile, downloaded and refreshed by mihomo.
-- **DNS** — 77.88.8.8 / 8.8.8.8 for bootstrap, `https://77.88.8.8/dns-query`
-  direct, `https://8.8.8.8/dns-query#PROXY` through the tunnel.
+- **DNS** — the resolvers you select on the DNS page. Defaults are Cloudflare
+  `1.1.1.1`/`1.0.0.1` for bootstrap and node DNS, the system resolver for
+  direct traffic, and `https://1.1.1.1/dns-query` through the tunnel. A
+  profile's own DNS is used only with **Profile rules** and the **Auto**
+  source. **Test** asks mihomo to resolve one name; **Flush** clears the core's
+  DNS caches.
 
 Local state:
 
 | Path | Contents |
 | --- | --- |
-| `~/.config/omarchy-vpn/state.json` | Profiles, settings, runtime state; schema 6, upgrades keep `.vN.bak` |
+| `~/.config/omarchy-vpn/state.json` | Profiles, settings, runtime state; schema 8, upgrades keep `.vN.bak` |
 | `~/.cache/omarchy-vpn/profiles/<profile>.yaml` | One YAML source per profile |
 | `~/.config/omarchy-vpn/mihomo/config.yaml` | Generated config, validated with `mihomo -t` |
 | `~/.config/omarchy-vpn/mihomo/ctrl.sock` | Controller socket; never on TCP |
@@ -311,11 +404,16 @@ omarchy-shell shell rescanPlugins
 omarchy restart shell
 ```
 
-**“mihomo not installed”.** Install the core from Requirements and reopen the
-panel.
+**“mihomo not installed”.** Use **Install mihomo** in the panel; it opens a
+terminal for the AUR package and the panel updates itself when the install
+finishes. If the terminal reports a failure, install `mihomo-bin` manually and
+reopen the panel.
 
-**“TUN access is not configured”.** Use **Set up TUN** in the panel; the button
-disappears when the service is ready.
+**“TUN access is not configured”.** Use **Set up TUN** in the panel; it asks
+for your administrator password, writes `omarchy-vpn.service` and starts it.
+The button disappears when the service is ready. If the service does not
+start, run `systemctl status omarchy-vpn` and
+`journalctl -u omarchy-vpn -n 50 --no-pager`.
 
 **A subscription is rejected.** It must return Clash/Mihomo YAML or a
 plain/base64 Xray link list. An unsupported line in a link list is skipped;
@@ -324,6 +422,12 @@ and may still get a YAML profile.
 
 **The local port is busy.** Change it under Settings → Advanced. Ports below
 1024 are rejected.
+
+**Exit IP stays empty.** The probe goes through the selected server. A dead
+node, a provider that blocks `ipinfo.io`, or a routing policy that sends that
+domain direct can leave it empty; pick another server or run **Diagnostics**.
+**DNS Test is unavailable** in **System** mode: switch the DNS source to
+**Auto** or **Omahomo** to query through mihomo.
 
 **Something else.** Run Settings → Advanced → **Diagnostics**, or from a
 terminal:

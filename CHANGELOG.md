@@ -6,6 +6,99 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+## 1.8.0 - 2026-12-13
+
+- Routing profiles now accept flow-style YAML for `rules`, `proxy-groups`,
+  `rule-providers`, one-line group/provider entries and a whole flow document.
+  A valid provider file is no longer rejected only because it uses `[...]` or
+  `{...}` instead of block lists.
+- A server whose name collides with a built-in mihomo outbound (`DIRECT`,
+  `PROXY`, `AUTO`, `REJECT`, ...) or with another server is renamed instead of
+  rejecting the entire profile. mihomo used to fail the whole configuration
+  with "duplicate name"; the renamed node stays selectable and the rest of the
+  subscription keeps working.
+- Every banner action on the main, Settings, profile details and Routing pages
+  is reachable with the arrow keys, and the focused action gets a visible
+  accent ring.
+- The marketplace preview is now an English main-panel image with the bar
+  widget and server list in context, instead of a routing-page card.
+- DNS is now a first-class setting instead of a single **Provider DNS**
+  toggle. **Settings → DNS** chooses **Auto**, **Omahomo** or **System**, shows
+  the effective source, and explains when a profile's `dns:` block cannot be
+  used. The separate **Profile** DNS mode was removed because **Auto** already
+  covers it; an old `mode: profile` migrates to **Auto**.
+- Profile DNS is available only together with **Profile rules**. Choosing a
+  routing policy switches to Omahomo routing and disables the profile's own
+  rules and DNS; the new **Profile rules** entry in the routing list makes the
+  switch reversible.
+- A profile's `dns:` block now counts only when it is enabled and has a
+  `nameserver`. A disabled or empty block no longer produces an empty
+  `dns: enable: true` section; Auto falls back to Omahomo with a warning.
+- Omahomo DNS separates the resolver used through the VPN (`nameserver`), the
+  resolver for direct traffic (`direct-nameserver`), node DNS
+  (`proxy-server-nameserver`) and bootstrap DNS (`default-nameserver`).
+  Defaults are Cloudflare `https://1.1.1.1/dns-query` through the tunnel,
+  `system` for direct traffic, and Cloudflare `1.1.1.1`/`1.0.0.1` for node and
+  bootstrap DNS. Yandex presets are gone, and the previous Yandex/Google
+  default lists migrate to these values.
+- The DNS answer mode and **Respect routing rules** options are gone. Omahomo
+  DNS answers with real addresses and relies on mihomo's sniffer for domain
+  rules; generated configs no longer set a fake-IP range, filter or
+  `store-fake-ip`. The page keeps only **DNS via VPN**, **Direct DNS** and the
+  AAAA toggle, with presets for common resolvers.
+- **System DNS** disables mihomo DNS and removes TUN's `dns-hijack`, so TUN
+  keeps capturing traffic while resolution goes through the OS resolver.
+- DNS settings persist in schema 8. A legacy `use_provider_dns: true` migrates
+  to **Auto**, `false` to **Omahomo**; `.v7.bak` is kept.
+- DNS **Test** and **Flush** are disabled while the form has unsaved changes;
+  changing the source or applying clears the previous test result. The check
+  section is hidden in System mode.
+- Routing details now classify `dns` and `hosts` as **Not applied** instead of
+  managed, show three status groups and use one summary line. Large rule lists
+  render 200 rows at a time with **Show more** instead of creating every row at
+  once. Config is consistent with the routing page: a routing YAML's `dns:`
+  block is never applied.
+- Error banners now offer the step that can change the outcome: **Set up
+  TUN**, **Install mihomo**, **Connect**, **Refresh profile**, **Add profile**
+  or **Diagnostics**, with a short explanation. The old banner only opened
+  Settings, which repeated the same message. Errors whose cause is already
+  gone (mihomo installed, TUN ready, a profile added) are no longer re-shown by
+  the next status poll.
+- Diagnostics only reports a failure for a feature that is enabled. TUN being
+  off, a stopped service, a closed listener or an unconfigured system proxy
+  while the VPN is off are reported as **off**, not **FAIL**. The report now
+  has a problem count, per-row hints and a **Copy report** that keeps the
+  disabled/diagnostic distinction.
+- A failed mode switch no longer disconnects a working session; a slow systemd
+  start no longer races a second mihomo process; a failed system-proxy enable
+  removes the proxy environment variables it may have written; a rolled-back
+  DNS/setting change now reloads the restored config in the running core.
+- A stored routing profile with invalid YAML no longer makes every config
+  render fail: the app falls back to the built-in Global policy and shows the
+  parse error on the routing page.
+- Native rule-provider paths are checked by relative indentation, not a fixed
+  two-space layout, so an oddly indented profile can no longer point `path:`
+  outside the runtime directory or use `type: file`.
+- Profile DNS blocks and proxy lists now accept four-space and indentless
+  block formatting instead of being misread as empty.
+- The user-level mihomo log rotates at 1 MiB and `logs` reads only its tail; a
+  direct exit-IP probe ignores inherited proxy environment variables.
+- The first panel status poll no longer runs twice per monitor, a status
+  snapshot started before an action cannot overwrite that action's result, and
+  latency/exit-IP/routing-detail requests have timeouts instead of leaving a
+  spinner forever.
+- CI now validates `manifest.json` and its entry points as part of the test
+  suite; `omarchy plugin validate` and `qmllint` remain the local pre-release
+  checks because they need an Omarchy/Qt installation.
+- Documentation: the README first-run flow, CLI examples, TUN setup text,
+  SECURITY DNS scope, editor indentation and troubleshooting were corrected;
+  the stale `private-domains`/fake-IP changelog bullet was removed. The
+  README/marketplace preview is now an English main-panel image.
+- Disconnect now closes established SOCKS/HTTP connections, not just the
+  listener. mihomo kept accepted sockets alive after the mixed port was set to
+  zero, so Telegram or a browser with its own `127.0.0.1:<port>` proxy setting
+  could keep working after the panel said **Disconnected**. The helper now
+  closes them on disconnect and whenever the listener is turned off.
 - Fixed auto-connect after a reboot: a connection saved from the previous
   session is no longer restored when **Connect automatically** is off. The
   system service may still start mihomo for TUN capabilities, but it stays
@@ -14,6 +107,10 @@ All notable changes to Omahomo are documented here. The format is based on
 - Server latency is measured for the visible server whenever the panel opens,
   and old values are not reused as if they were current. A reboot no longer
   leaves the selected server with an empty ping until a manual test.
+- Refreshing the active subscription replaces every server, so the panel now
+  tests the whole list once and re-reads the exit IP instead of leaving every
+  row with an em dash. A failed exit-IP read clears the previous address and
+  explains the failure under **Exit IP**.
 - Auto-updating subscriptions are fetched once after a reboot, even when their
   normal interval has not elapsed, and then continue on their configured
   interval.
@@ -26,7 +123,9 @@ All notable changes to Omahomo are documented here. The format is based on
 - Routing has two built-in policies: **Global** (everything through the VPN)
   and **Bypass LAN** (private and local destinations stay direct). The old
   **Direct** policy is gone. Existing `builtin:direct` selections migrate to
-  **Bypass LAN**.
+  **Bypass LAN**. The DNS page now states that Bypass LAN resolves every name
+  through the system resolver, so single-label LAN hosts work and DNS via VPN
+  is not used in that policy.
 - Routing imports only native mihomo YAML: `rules`, `proxy-groups` and
   `rule-providers`. App-specific JSON, base64, deeplinks, Xray routing and
   subscription routing headers are no longer converted or imported. Legacy
@@ -89,8 +188,6 @@ All notable changes to Omahomo are documented here. The format is based on
   `TypeError`; the fade works again.
 - The profile row in Settings uses a gear for its details page. Routing rows
   keep only that settings action; rename stays in the profile details.
-- Managed routing now keeps a `private-domains` rule set out of the fake-IP
-  range, matching the DNS behaviour the profile asks for.
 - Routing details for an unselected built-in policy now point to the routing
   list, matching the hint on imported profiles.
 - Every panel page now shares the main page's keyboard cursor: `j`/`k` and

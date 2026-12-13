@@ -4,8 +4,8 @@ Omahomo is maintained on a best-effort basis. Before opening an issue:
 
 1. Read the [README](README.md), especially **Requirements** and
    **Troubleshooting**.
-2. Run **Settings → Advanced → Diagnostics**, or `bin/omahomo doctor` from the
-   plugin directory.
+2. Run **Settings → Advanced → Diagnostics**, or
+   `~/.config/omarchy/plugins/io.github.nayvok.omahomo/bin/omahomo doctor`.
 3. Check that the same problem is not already reported.
 
 Where to go:

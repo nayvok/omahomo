@@ -8,3 +8,8 @@ node_modules/
 *.swp
 *.log
 .DS_Store
+.idea/
+.vscode/
+.ruff_cache/
+*.orig
+*.rej
