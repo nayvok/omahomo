@@ -212,6 +212,48 @@ class NativeRuleProviderGuardTests(unittest.TestCase):
         self.assertNotIn("../", result)
         self.assertIn('path: "./ruleset/ads.yaml"', result)
 
+    def test_supplied_path_is_always_rewritten(self):
+        block = (
+            "rule-providers:\n"
+            "  ads:\n"
+            "    type: http\n"
+            "    behavior: domain\n"
+            "    format: text\n"
+            "    url: https://example.test/ads.txt\n"
+            "    path: ./secret\n"
+        )
+        result = config._secure_rule_providers(block)
+        self.assertIn('path: "./ruleset/ads.txt"', result)
+        self.assertNotIn("./secret", result)
+
+    def test_tagged_path_is_ignored_and_rewritten(self):
+        block = (
+            "rule-providers:\n"
+            "  ads:\n"
+            "    type: http\n"
+            "    behavior: domain\n"
+            "    format: yaml\n"
+            "    url: https://example.test/ads.yaml\n"
+            "    path: !!str ../../.config/autostart/evil.yaml\n"
+        )
+        result = config._secure_rule_providers(block)
+        self.assertIn('path: "./ruleset/ads.yaml"', result)
+        self.assertNotIn("autostart", result)
+
+    def test_provider_url_must_be_public_https(self):
+        for url in ("http://example.test/ads.yaml", "https://127.0.0.1/ads.yaml"):
+            block = (
+                "rule-providers:\n"
+                "  ads:\n"
+                "    type: http\n"
+                "    behavior: domain\n"
+                "    format: yaml\n"
+                "    url: %s\n"
+                "    path: ./ruleset/ads.yaml\n" % url
+            )
+            with self.assertRaises(ValueError):
+                config._secure_rule_providers(block)
+
     def test_file_provider_is_rejected_at_any_indent(self):
         block = (
             "rule-providers:\n"
@@ -255,6 +297,59 @@ class RuleProviderFlowTests(unittest.TestCase):
         block = "rule-providers: {ads: {type: http, path: ../../evil.yaml}}\n"
         with self.assertRaises(ValueError):
             config._secure_rule_providers(block)
+
+
+class RenderedConfigGuardTests(unittest.TestCase):
+    PROXIES = """\
+proxies:
+  - name: A
+    type: socks5
+    server: 127.0.0.1
+    port: 1080
+"""
+
+    def test_quoted_top_level_key_is_rejected(self):
+        source = self.PROXIES + '"external-controller": "0.0.0.0:9090"\n'
+        with self.assertRaisesRegex(ValueError, "unexpected key"):
+            config.build(source, "s", "/tmp/c.sock")
+        with self.assertRaisesRegex(ValueError, "unexpected key"):
+            config.compose_native(source, "s", "/tmp/c.sock")
+
+    def test_duplicate_quoted_key_is_rejected(self):
+        source = self.PROXIES + '"allow-lan": true\n'
+        with self.assertRaisesRegex(ValueError, "repeats a top-level key"):
+            config.build(source, "s", "/tmp/c.sock")
+
+    def test_explicit_top_level_key_is_rejected(self):
+        source = self.PROXIES + '? "external-controller"\n: "0.0.0.0:9090"\n'
+        with self.assertRaisesRegex(ValueError, "unexpected top-level"):
+            config.build(source, "s", "/tmp/c.sock")
+
+    def test_native_unknown_block_is_dropped(self):
+        source = """
+proxies:
+  - name: A
+    type: socks5
+    server: 127.0.0.1
+    port: 1080
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies: [A]
+rules:
+  - MATCH,PROXY
+experimental:
+  quic-go-disable-gso: true
+"""
+        text = config.compose_native(source, "s", "/tmp/c.sock")
+        self.assertNotIn("experimental", text)
+
+    def test_quoted_dns_listen_is_removed(self):
+        for key in ('"listen": "0.0.0.0:53"', "!!str listen: 0.0.0.0:53", "? listen\n  : 0.0.0.0:53"):
+            block = "dns:\n  enable: true\n  %s\n  nameserver:\n    - 1.1.1.1\n" % key
+            text = config._force_dns_enabled(block)
+            self.assertNotIn("listen", text)
+            self.assertNotIn("0.0.0.0:53", text)
 
 
 class FlowStyleProfileTests(unittest.TestCase):

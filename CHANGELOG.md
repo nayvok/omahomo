@@ -6,6 +6,27 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+## 1.8.2 - 2026-12-13
+
+- Native rule-provider entries are rebuilt into a canonical block: the cache
+  path is always `./ruleset/<name>.<format>`, so values such as `./secret`,
+  tagged paths or `..` cannot escape the runtime directory. Provider URLs must
+  be public HTTPS URLs; `http://` and loopback hosts are rejected.
+- Rendered configs are checked for top-level keys after composition. Quoted,
+  explicit and tagged keys smuggled through a `proxies` block, and duplicate
+  keys such as a second `allow-lan`, are rejected before mihomo starts.
+- Native DNS blocks can no longer smuggle a public `listen` through a quoted,
+  tagged or explicit YAML key; the listener is stripped before the profile DNS
+  block is used.
+- TUN setup copies mihomo to a root-owned
+  `/usr/local/lib/omahomo/mihomo` and runs only that copy, with
+  `NoNewPrivileges=true` and without the unused `CAP_NET_BIND_SERVICE` or the
+  user-writable `ExecStartPost`. The setup also verifies that `HOME` belongs to
+  the selected account.
+- Legacy IPv4 spellings (`2130706433`, `127.1`, `0x7f000001`) are treated as
+  local addresses when validating provider URLs.
+- The marketplace preview uses the current main-panel screenshot.
+
 ## 1.8.1 - 2026-12-13
 
 - Native mihomo profiles can no longer use a rule-provider name with `..` or

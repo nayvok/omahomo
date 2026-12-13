@@ -48,9 +48,11 @@ Plugin id: `io.github.nayvok.omahomo`. Built for **Omarchy 4.5 / 4.6+** and
   XHTTP needs a current mihomo 1.19.x; `mihomo -v` shows the version.
 - `python3`, `curl`, `gsettings` and `systemctl` — all part of a normal Omarchy
   install.
-- For TUN: a one-time system service setup with `CAP_NET_ADMIN`,
-  `CAP_NET_RAW` and `CAP_NET_BIND_SERVICE`. SOCKS5 and the desktop proxy work
-  without it.
+- For TUN: a one-time system service setup with `CAP_NET_ADMIN` and
+  `CAP_NET_RAW`. The setup copies the selected mihomo binary to a root-owned
+  `/usr/local/lib/omahomo/mihomo`, so the service never executes a
+  user-writable file. Rerun **Set up TUN** after updating mihomo. SOCKS5 and
+  the desktop proxy work without it.
 
 ## Install
 
@@ -389,6 +391,7 @@ Local state:
 | `~/.config/omarchy-vpn/mihomo/ctrl.sock` | Controller socket; never on TCP |
 | `~/.config/omarchy-vpn/mihomo/ruleset/` | Rule-provider cache owned by mihomo |
 | `~/.local/state/omarchy-vpn/` | PID and mihomo log |
+| `/usr/local/lib/omahomo/mihomo` | Root-owned copy used by the TUN service; `0755` |
 | `/etc/systemd/system/omarchy-vpn.service` | Only when TUN is set up; `0644` |
 | `/etc/polkit-1/rules.d/50-omarchy-vpn.rules` | Lets your user manage that one unit; `0644` |
 
@@ -452,6 +455,7 @@ omarchy plugin remove io.github.nayvok.omahomo --yes
 sudo systemctl disable --now omarchy-vpn.service 2>/dev/null || true
 sudo rm -f /etc/systemd/system/omarchy-vpn.service
 sudo rm -f /etc/polkit-1/rules.d/50-omarchy-vpn.rules
+sudo rm -rf /usr/local/lib/omahomo
 sudo systemctl daemon-reload
 
 rm -rf ~/.config/omarchy-vpn ~/.cache/omarchy-vpn ~/.local/state/omarchy-vpn

@@ -268,6 +268,15 @@ rules:
         with self.assertRaisesRegex(routing.RoutingError, "too large"):
             routing.parse_yaml("x" * (routing.MAX_YAML_BYTES + 1))
 
+    def test_legacy_ipv4_forms_are_treated_as_local(self):
+        for host in ("2130706433", "127.1", "0x7f000001", "0177.0.0.1"):
+            with self.assertRaisesRegex(routing.RoutingError, "local address"):
+                routing._https_url("https://%s/rules.mrs" % host)
+        self.assertEqual(
+            routing._https_url("https://1.2.3.4/rules.mrs"),
+            "https://1.2.3.4/rules.mrs",
+        )
+
     def test_rule_provider_urls_must_be_public_https(self):
         template = """\
 rule-providers:

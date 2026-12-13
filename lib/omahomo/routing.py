@@ -297,6 +297,12 @@ def _local_host(host):
     try:
         address = ipaddress.ip_address(value)
     except ValueError:
+        # Browsers and getaddrinfo accept legacy IPv4 spellings such as
+        # 127.1, 2130706433 and 0x7f000001. Reject numeric-only forms that
+        # the ipaddress module cannot parse instead of letting a provider URL
+        # point at loopback under another spelling.
+        if re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)(?:\.[0-9]+)*", value, re.IGNORECASE):
+            return True
         return False
     return any(
         (
