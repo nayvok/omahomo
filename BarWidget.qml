@@ -314,7 +314,9 @@ Panel {
 
   function openHomepage() {
     if (!detailProfile || !detailProfile.homepage) return
-    Qt.openUrlExternally(String(detailProfile.homepage))
+    var homepage = String(detailProfile.homepage)
+    if (!/^https?:\/\//i.test(homepage)) return
+    Qt.openUrlExternally(homepage)
   }
 
   function detailSizeText(bytes) {
@@ -3390,6 +3392,7 @@ Panel {
 
                 TextField {
                   id: searchField
+                  maximumLength: 128
                   width: parent.width
                   text: root.search
                   placeholderText: root.t("vpn.search", "Search servers…")
@@ -4340,6 +4343,7 @@ Panel {
 
               TextField {
                 id: routingField
+                maximumLength: 4096
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 text: root.routingDraft
@@ -4560,6 +4564,7 @@ Panel {
 
                 TextField {
                   id: routingAutoIntervalField
+                  maximumLength: 3
                   Layout.preferredWidth: Style.space(76)
                   Layout.fillHeight: true
                   text: root.routingAutoIntervalDraft
@@ -5110,6 +5115,7 @@ Panel {
 
               TextField {
                 id: routingRenameField
+                maximumLength: 120
                 width: parent.width
                 text: root.routingRenameDraft
                 placeholderText: root.t("vpn.routingNamePlaceholder", "Profile name")
@@ -5403,6 +5409,7 @@ Panel {
 
             TextField {
               id: routingEditNameField
+              maximumLength: 120
               width: parent.width
               text: root.routingEditName
               placeholderText: root.t("vpn.routingNamePlaceholder", "Profile name")
@@ -5637,6 +5644,7 @@ Panel {
 
               TextField {
                 id: routingProviderNameField
+                maximumLength: 64
                 width: parent.width
                 text: root.routingProviderName
                 placeholderText: root.t("vpn.routingProviderName", "Rule-set name, e.g. ads")
@@ -5658,6 +5666,7 @@ Panel {
 
               TextField {
                 id: routingProviderUrlField
+                maximumLength: 2048
                 width: parent.width
                 text: root.routingProviderUrl
                 placeholderText: root.t("vpn.routingProviderUrl", "https://…/rules.mrs")
@@ -5752,6 +5761,7 @@ Panel {
 
                 TextField {
                   id: routingProviderIntervalField
+                  maximumLength: 6
                   Layout.preferredWidth: Style.space(64)
                   Layout.fillHeight: true
                   text: root.routingProviderInterval
@@ -5784,6 +5794,7 @@ Panel {
 
                 TextField {
                   id: routingProviderTargetField
+                  maximumLength: 120
                   Layout.fillWidth: true
                   Layout.fillHeight: true
                   text: root.routingProviderTarget
@@ -5870,6 +5881,7 @@ Panel {
 
               TextField {
                 id: routingQuickField
+                maximumLength: 256
                 width: parent.width
                 text: root.routingQuickDraft
                 placeholderText: root.t("vpn.routingQuickPlaceholder", "example.com or 192.168.1.0/24")
@@ -6010,6 +6022,10 @@ Panel {
                     event.accepted = true
                   }
                   onTextChanged: {
+                    if (text.length > 524288) {
+                      text = text.slice(0, 524288)
+                      return
+                    }
                     root.routingEditYaml = text
                     root.routingEditError = ""
                     root.routingCheckNotice = ""
@@ -6119,6 +6135,7 @@ Panel {
 
                 TextField {
                   id: portField
+                  maximumLength: 5
                   Layout.preferredWidth: Style.space(76)
                   Layout.fillHeight: true
                   text: root.portDraft
@@ -6229,6 +6246,7 @@ Panel {
 
                 TextField {
                   id: tunMtuField
+                  maximumLength: 5
                   Layout.preferredWidth: Style.space(76)
                   Layout.fillHeight: true
                   text: root.tunMtuDraft
@@ -6785,6 +6803,7 @@ Panel {
 
               TextField {
                 id: dnsRemoteField
+                maximumLength: 2048
                 width: parent.width
                 text: root.dnsRemoteDraft
                 placeholderText: "https://cloudflare-dns.com/dns-query"
@@ -6851,6 +6870,7 @@ Panel {
 
               TextField {
                 id: dnsDirectField
+                maximumLength: 2048
                 width: parent.width
                 text: root.dnsDirectDraft
                 placeholderText: "system"
@@ -6961,6 +6981,7 @@ Panel {
 
                 TextField {
                   id: dnsTestField
+                  maximumLength: 253
                   Layout.fillWidth: true
                   text: root.dnsTestDomain
                   placeholderText: "example.com"
@@ -7217,7 +7238,13 @@ Panel {
                 wrapMode: TextArea.Wrap
                 selectByMouse: true
                 background: null
-                onTextChanged: root.addDraft = text
+                onTextChanged: {
+                  if (text.length > 1048576) {
+                    text = text.slice(0, 1048576)
+                    return
+                  }
+                  root.addDraft = text
+                }
                 Keys.onEscapePressed: function(event) {
                   root.page = root.addFromMain ? 0 : 1
                   root.addFromMain = false
@@ -7451,6 +7478,7 @@ Panel {
 
                 TextField {
                   id: detailsNameField
+                  maximumLength: 120
                   Layout.fillWidth: true
                   Layout.fillHeight: true
                   text: root.detailsName
@@ -7637,6 +7665,7 @@ Panel {
 
                 TextField {
                   id: detailsIntervalField
+                  maximumLength: 3
                   Layout.preferredWidth: Style.space(76)
                   Layout.fillHeight: true
                   text: root.detailsIntervalDraft
@@ -7855,6 +7884,10 @@ Panel {
                         event.accepted = true
                       }
                       onTextChanged: {
+                        if (text.length > 4194304) {
+                          text = text.slice(0, 4194304)
+                          return
+                        }
                         if (root.detailsYaml !== text) {
                           root.detailsYaml = text
                           root.detailsDirty = true

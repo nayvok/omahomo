@@ -396,7 +396,10 @@ def _merge(base, incoming):
 @contextmanager
 def locked(blocking=True):
     paths.ensure_dirs()
-    handle = open(paths.lock_file(), "a+", encoding="utf-8")
+    lock_flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0)
+    lock_flags |= getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(paths.lock_file()), lock_flags, 0o600)
+    handle = os.fdopen(fd, "r+", encoding="utf-8")
     try:
         flags = fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB)
         try:

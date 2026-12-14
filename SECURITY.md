@@ -74,7 +74,8 @@ write remote files; use managed mode or a profile with inline `proxies`. Native
 `rule-providers` may not use `type: file`, `type: inline` or a path outside the
 runtime directory; unsafe cache paths are rewritten under `./ruleset/`.
 
-Shell IPC exposes only panel opening and read-only display state; connecting
+Every text field and multiline editor has an explicit input bound, and the
+state lock is opened with `O_NOFOLLOW`. Shell IPC exposes only panel opening and read-only display state; connecting
 and disconnecting require the panel. Subscription redirects are checked
 before each hop and must stay on HTTPS and a non-local host.
 

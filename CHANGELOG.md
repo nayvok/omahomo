@@ -6,6 +6,13 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+## 1.8.7 - 2026-12-14
+
+- Every text field has an explicit maximum length, and the three multiline
+  editors truncate past a fixed limit, so a pasted document cannot grow the
+  shell state without bound. The homepage button opens only http(s) URLs.
+- The state lock is opened with `O_NOFOLLOW`; a symlink planted at
+  `~/.config/omarchy-vpn/.lock` is refused instead of redirecting the lock.
 ## 1.8.6 - 2026-12-14
 
 - Files left by older releases are tightened to `0600` when the helper next

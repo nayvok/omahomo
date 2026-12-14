@@ -152,6 +152,24 @@ class StateModeRepairTests(IsolatedCase):
         self.assertTrue(link.is_symlink())
 
 
+class QmlInputBoundTests(unittest.TestCase):
+    def test_every_text_field_has_a_length_limit(self):
+        source = (ROOT / "BarWidget.qml").read_text()
+        inputs = source.count("TextField {") + source.count("TextInput {")
+        self.assertGreater(inputs, 0)
+        self.assertGreaterEqual(source.count("maximumLength:"), inputs)
+
+    def test_every_text_area_truncates_at_a_limit(self):
+        source = (ROOT / "BarWidget.qml").read_text()
+        self.assertGreaterEqual(source.count("TextArea {"), 1)
+        self.assertGreaterEqual(source.count("if (text.length > "), source.count("TextArea {"))
+
+    def test_homepage_button_opens_only_http_urls(self):
+        source = (ROOT / "BarWidget.qml").read_text()
+        self.assertIn(r"^https?:\/\//i.test(homepage)", source)
+        self.assertIn("Qt.openUrlExternally(homepage)", source)
+
+
 class RoutingDecodeTests(IsolatedCase):
     def test_base64_and_share_links_are_rejected(self):
         for value in ("eyJOYW1lIjogIlVSTCBzYWZlIn0=", "incy://routing/add/abc", "happ://routing/add/abc"):

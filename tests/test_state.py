@@ -29,6 +29,19 @@ class StateRobustnessTests(IsolatedCase):
         self.assertIsInstance(st["meta"], dict)
         self.assertIsNone(st["sysproxy"])
 
+
+    def test_lock_file_symlink_is_refused(self):
+        paths.ensure_dirs()
+        victim = paths.config_root() / "victim.lock"
+        victim.write_text("keep")
+        paths.lock_file().symlink_to(victim)
+
+        with self.assertRaises(OSError):
+            with state.locked():
+                pass
+        self.assertEqual(victim.read_text(), "keep")
+
+
     def test_state_file_symlink_is_ignored(self):
         paths.ensure_dirs()
         victim = paths.config_root() / "victim.json"
