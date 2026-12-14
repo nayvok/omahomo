@@ -42,6 +42,10 @@ providers you trust.
 Every helper response is capped at 4 MiB. A larger document is replaced by a
 short error instead of being streamed into the long-lived shell process.
 
+The shell never uses `StdioCollector`. Each helper process is read through a
+bounded `SplitParser` buffer that is reset per run and kills the process on
+overflow.
+
 Plugin-owned state, cached profiles and the generated config are read through a
 descriptor opened with `O_NOFOLLOW` and checked for a regular file owned by the
 current user; a symlink or FIFO planted by another process of the same user is

@@ -17,6 +17,22 @@ Panel {
   // Bar widgets are instantiated once per monitor, so each one owns a small
   // state bridge. The Python helper behind it is shared through the filesystem
   // and the mihomo controller; polling is cheap and actions are idempotent.
+  component BoundedOutput: SplitParser {
+    id: parser
+    property string text: ""
+    property int limit: 4 * 1024 * 1024 + 65536
+    property var process: null
+    splitMarker: ""
+    onRead: function(chunk) {
+      if (parser.text.length + chunk.length > parser.limit) {
+        parser.text = ""
+        if (parser.process) parser.process.signal(9)
+        return
+      }
+      parser.text += chunk
+    }
+  }
+
   Service { id: vpnService; settings: root.settings }
   readonly property var vpn: vpnService
 
@@ -2835,9 +2851,11 @@ Panel {
         id: routingValidateProcess
         property string inputText: ""
         stdinEnabled: true
-        stdout: StdioCollector { id: routingValidateOut; waitForEnd: true }
-        stderr: StdioCollector { id: routingValidateErr; waitForEnd: true }
+        stdout: BoundedOutput { id: routingValidateOut; process: routingValidateProcess }
+        stderr: BoundedOutput { id: routingValidateErr; process: routingValidateProcess; limit: 262144 }
         onStarted: {
+          routingValidateOut.text = ""
+          routingValidateErr.text = ""
           if (inputText !== "") {
             write(inputText)
             inputText = ""
@@ -2864,8 +2882,12 @@ Panel {
       Process {
         id: sourceProcess
         command: []
-        stdout: StdioCollector { id: sourceOut; waitForEnd: true }
-        stderr: StdioCollector { id: sourceErr; waitForEnd: true }
+        stdout: BoundedOutput { id: sourceOut; process: sourceProcess }
+        onStarted: {
+          sourceOut.text = ""
+          sourceErr.text = ""
+        }
+        stderr: BoundedOutput { id: sourceErr; process: sourceProcess; limit: 262144 }
         onExited: function(exitCode) {
           var data = null
           try { data = JSON.parse(String(sourceOut.text || "")) } catch (error) { data = null }

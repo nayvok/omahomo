@@ -6,6 +6,12 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+## 1.8.8 - 2026-12-14
+
+- Quickshell no longer collects helper output with an unbounded
+  `StdioCollector`. Every process uses a `SplitParser` buffer that is reset on
+  each run and capped; on overflow the process is killed. This closes the last
+  whole-output sink between the helper and the long-lived shell.
 ## 1.8.7 - 2026-12-14
 
 - Every text field has an explicit maximum length, and the three multiline

@@ -170,6 +170,20 @@ class QmlInputBoundTests(unittest.TestCase):
         self.assertIn("Qt.openUrlExternally(homepage)", source)
 
 
+class QmlOutputBoundTests(unittest.TestCase):
+    def test_no_unbounded_stdio_collector_remains(self):
+        for name in ("Service.qml", "BarWidget.qml"):
+            source = (ROOT / name).read_text()
+            self.assertNotIn("StdioCollector", source, name)
+            self.assertIn("component BoundedOutput: SplitParser", source, name)
+
+    def test_bounded_output_resets_and_caps(self):
+        for name in ("Service.qml", "BarWidget.qml"):
+            source = (ROOT / name).read_text()
+            self.assertIn("parser.text = \"\"", source, name)
+            self.assertIn("parser.process.signal(9)", source, name)
+
+
 class RoutingDecodeTests(IsolatedCase):
     def test_base64_and_share_links_are_rejected(self):
         for value in ("eyJOYW1lIjogIlVSTCBzYWZlIn0=", "incy://routing/add/abc", "happ://routing/add/abc"):

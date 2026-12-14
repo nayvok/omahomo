@@ -141,6 +141,22 @@ Item {
     return Model.plainText(value, limit)
   }
 
+  component BoundedOutput: SplitParser {
+    id: parser
+    property string text: ""
+    property int limit: 4 * 1024 * 1024 + 65536
+    property var process: null
+    splitMarker: ""
+    onRead: function(chunk) {
+      if (parser.text.length + chunk.length > parser.limit) {
+        parser.text = ""
+        if (parser.process) parser.process.signal(9)
+        return
+      }
+      parser.text += chunk
+    }
+  }
+
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   // Translate through the local catalog, with English fallbacks so the
@@ -548,8 +564,12 @@ Item {
   Process {
     id: exitIpProcess
     command: [root.helper, "exit-ip"]
-    stdout: StdioCollector { id: exitIpOut; waitForEnd: true }
-    stderr: StdioCollector { id: exitIpErr; waitForEnd: true }
+    stdout: BoundedOutput { id: exitIpOut; process: exitIpProcess }
+    onStarted: {
+      exitIpOut.text = ""
+      exitIpErr.text = ""
+    }
+    stderr: BoundedOutput { id: exitIpErr; process: exitIpProcess; limit: 262144 }
     onExited: function(exitCode) {
       var data = null
       try { data = JSON.parse(String(exitIpOut.text || "")) } catch (error) { data = null }
@@ -591,8 +611,12 @@ Item {
   Process {
     id: routingDetailProcess
     command: [root.helper, "routing", "show"]
-    stdout: StdioCollector { id: routingDetailOut; waitForEnd: true }
-    stderr: StdioCollector { id: routingDetailErr; waitForEnd: true }
+    stdout: BoundedOutput { id: routingDetailOut; process: routingDetailProcess }
+    onStarted: {
+      routingDetailOut.text = ""
+      routingDetailErr.text = ""
+    }
+    stderr: BoundedOutput { id: routingDetailErr; process: routingDetailProcess; limit: 262144 }
     onExited: function(exitCode) {
       var data = null
       try { data = JSON.parse(String(routingDetailOut.text || "")) } catch (error) { data = null }
@@ -641,8 +665,12 @@ Item {
   Process {
     id: probeProcess
     command: [root.helper, "probe"]
-    stdout: StdioCollector { id: probeOut; waitForEnd: true }
-    stderr: StdioCollector { id: probeErr; waitForEnd: true }
+    stdout: BoundedOutput { id: probeOut; process: probeProcess }
+    onStarted: {
+      probeOut.text = ""
+      probeErr.text = ""
+    }
+    stderr: BoundedOutput { id: probeErr; process: probeProcess; limit: 262144 }
     onExited: function(exitCode) {
       root.latencyProbeRunning = false
       var payload = null
@@ -662,8 +690,12 @@ Item {
   Process {
     id: statusProcess
     command: [root.helper, "status"]
-    stdout: StdioCollector { id: statusOut; waitForEnd: true }
-    stderr: StdioCollector { id: statusErr; waitForEnd: true }
+    stdout: BoundedOutput { id: statusOut; process: statusProcess }
+    stderr: BoundedOutput { id: statusErr; process: statusProcess; limit: 262144 }
+    onStarted: {
+      statusOut.text = ""
+      statusErr.text = ""
+    }
     onExited: function(exitCode) {
       // A status snapshotted before an action started must not overwrite the
       // action's result (for example, resurrect a just-dismissed error). The
@@ -716,8 +748,12 @@ Item {
   Process {
     id: autoconnectProcess
     command: [root.helper, "autoconnect", "--wait", "45"]
-    stdout: StdioCollector { id: autoconnectOut; waitForEnd: true }
-    stderr: StdioCollector { id: autoconnectErr; waitForEnd: true }
+    stdout: BoundedOutput { id: autoconnectOut; process: autoconnectProcess }
+    onStarted: {
+      autoconnectOut.text = ""
+      autoconnectErr.text = ""
+    }
+    stderr: BoundedOutput { id: autoconnectErr; process: autoconnectProcess; limit: 262144 }
     onExited: function(exitCode) {
       root.autoconnectRunning = false
       var payload = null
@@ -807,9 +843,11 @@ Item {
     id: actionProcess
     property string inputText: ""
     stdinEnabled: true
-    stdout: StdioCollector { id: actionOut; waitForEnd: true }
-    stderr: StdioCollector { id: actionErr; waitForEnd: true }
+    stdout: BoundedOutput { id: actionOut; process: actionProcess }
+    stderr: BoundedOutput { id: actionErr; process: actionProcess; limit: 262144 }
     onStarted: {
+      actionOut.text = ""
+      actionErr.text = ""
       if (inputText !== "") {
         write(inputText)
         inputText = ""
