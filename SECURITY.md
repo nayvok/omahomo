@@ -43,17 +43,21 @@ the profile or one of the app-owned targets (`PROXY`, `AUTO`, `DIRECT`,
 `REJECT`, `REJECT-DROP`, `REJECT-TINYGIF`, `PASS`, `GLOBAL`). Rules are limited
 to 5000, groups and providers to 64 each. A proxy group may not use `use:`, and
 a rule provider may not use `type: file` or `type: inline`. Remote routing
-sources and rule-provider URLs must be public HTTPS URLs without credentials;
-provider cache paths are confined to `./ruleset/`.
+sources and rule-provider URLs must be public HTTPS URLs without credentials,
+and may not name a local host: `localhost`, `*.localhost`, `*.local`,
+`*.internal` and `home.arpa` are rejected along with loopback, private and
+link-local addresses. Provider cache paths are confined to `./ruleset/`.
 
 **Provider YAML mode** keeps the provider's proxy groups, rules and DNS but
 still forces Omahomo's control surface: localhost binding, `allow-lan: false`,
 zero public ports, a Unix-socket controller, no external UI, no listeners or
-tunnels, and TUN disabled in the base config. `proxy-providers` are rejected in
-native mode in this release because they can write remote files; use managed
-mode or a profile with inline `proxies`. Native `rule-providers` may not use
-`type: file`, `type: inline` or a path outside the runtime directory; unsafe
-cache paths are rewritten under `./ruleset/`.
+tunnels, and TUN disabled in the base config. A provider-supplied `hosts:` map
+is dropped and its `sniffer:` block is replaced by Omahomo's, so an untrusted
+profile cannot silently redirect names or override destinations.
+`proxy-providers` are rejected in native mode in this release because they can
+write remote files; use managed mode or a profile with inline `proxies`. Native
+`rule-providers` may not use `type: file`, `type: inline` or a path outside the
+runtime directory; unsafe cache paths are rewritten under `./ruleset/`.
 
 **DNS** is user-owned configuration. A resolver chosen there can observe and
 answer every query, so only use resolvers you trust. The app never exposes

@@ -292,7 +292,13 @@ def _local_host(host):
     value = str(host or "").strip().rstrip(".").lower()
     if not value:
         return True
-    if value == "localhost" or value.endswith(".local"):
+    # RFC 6761 reserves *.localhost for the loopback interface, RFC 8375
+    # reserves home.arpa for the local network, and `.internal` is reserved
+    # for private use. Resolvers treat all of them as local, while the
+    # ipaddress module does not.
+    if value.endswith((".localhost", ".local", ".internal", ".home.arpa")):
+        return True
+    if value == "localhost" or value == "home.arpa":
         return True
     try:
         address = ipaddress.ip_address(value)

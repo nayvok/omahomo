@@ -114,7 +114,11 @@ interval. Auto-updating routing YAML sources use the same startup cycle.
 A subscription is **managed** by default: Omahomo uses its servers but builds
 its own `PROXY`/`AUTO` groups and routes. A local YAML profile with its own
 groups or rules is **native** by default. Managed profiles always override
-ports, TUN, the controller and other security-sensitive keys.
+ports, TUN, the controller and other security-sensitive keys. Native profiles
+keep their groups, rules and rule sets, but Omahomo still owns ports, TUN, DNS
+mode, the controller and the sniffer; a provider-supplied `hosts:` block is not
+applied, because it could redirect a name for every app that resolves through
+mihomo.
 
 Routing has one explicit choice: **Profile rules** or an Omahomo policy.
 Profile rules keep the profile's own groups, rules and rule sets; they also make

@@ -68,6 +68,29 @@ class NativeConfigTests(unittest.TestCase):
         self.assertNotIn("secret:", check)
         self.assertNotIn("listeners:", check)
 
+    def test_provider_cannot_override_hosts_or_sniffer(self):
+        source = """\
+proxies:
+  - name: "A"
+    type: vless
+    server: a.example
+    port: 443
+    uuid: 11111111-1111-1111-1111-111111111111
+hosts:
+  bank.example: 6.6.6.6
+sniffer:
+  enable: false
+  override-destination: true
+rules:
+  - MATCH,DIRECT
+"""
+        text = config.compose_native(source, "secret", "/tmp/ctrl.sock")
+        self.assertNotIn("\nhosts:\n", text)
+        self.assertNotIn("bank.example", text)
+        self.assertIn("  enable: true\n", text)
+        self.assertIn("override-destination: false", text)
+        self.assertNotIn("override-destination: true", text)
+
     def test_native_dns_uses_the_provider_group(self):
         no_dns = NATIVE.replace(
             "dns:\n  enable: true\n  listen: 0.0.0.0:1053\n  nameserver:\n    - 1.1.1.1\n",

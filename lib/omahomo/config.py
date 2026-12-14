@@ -774,6 +774,12 @@ def compose_native(source, secret, socket_path, settings=None, profile=None):
     for key in NATIVE_DROP:
         blocks.pop(key, None)
 
+    # A provider YAML is untrusted. It may not own name resolution or packet
+    # sniffing: a `hosts` map would silently redirect a domain for every app
+    # that resolves through mihomo, and a custom sniffer block could override
+    # destinations. Both belong to Omahomo's fixed control surface.
+    blocks.pop("hosts", None)
+
     blocks["mixed-port"] = "mixed-port: 0\n"
     blocks["port"] = "port: 0\n"
     blocks["socks-port"] = "socks-port: 0\n"
@@ -862,8 +868,10 @@ def compose_native(source, secret, socket_path, settings=None, profile=None):
             lan_suffixes=tun_enabled,
         )
 
-    if not blocks.get("sniffer"):
-        blocks["sniffer"] = SNIFFER_BLOCK
+    # Always replace the provider's sniffer block: `enable: false` or
+    # `override-destination: true` would otherwise change how traffic is
+    # matched without any user setting.
+    blocks["sniffer"] = SNIFFER_BLOCK
 
     ordered = []
     for key in NATIVE_ORDER:

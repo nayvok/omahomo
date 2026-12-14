@@ -289,7 +289,14 @@ rule-providers:
 rules:
   - RULE-SET,ads,REJECT
 """
-        for url in ("http://example.test/a.mrs", "https://127.0.0.1/a.mrs", "https://localhost/a.mrs"):
+        for url in (
+            "http://example.test/a.mrs",
+            "https://127.0.0.1/a.mrs",
+            "https://localhost/a.mrs",
+            "https://anything.localhost/a.mrs",
+            "https://router.home.arpa/a.mrs",
+            "https://printer.internal/a.mrs",
+        ):
             with self.assertRaisesRegex(routing.RoutingError, "routing rule provider url"):
                 routing.parse_yaml(template % url)
 
