@@ -181,3 +181,12 @@ assert.strictEqual(Model.routingRule("1:2:3", "DIRECT").ok, false)
 assert.strictEqual(Model.routingRule("2001:db8::1", "DIRECT").ok, true)
 assert.strictEqual(Model.routingRule("2001:db8:1:2:3:4:5:6:7", "DIRECT").ok, false)
 console.log("audit model tests passed")
+
+// Host-owned sinks must not receive rich-text markup from untrusted names.
+assert.strictEqual(Model.plainText("<b>NL</b> & co"), "b NL /b co")
+assert.strictEqual(Model.plainText("a\u0007b\u009fc"), "a b c")
+assert.strictEqual(Model.plainText("abcdef", 3), "abc")
+assert.strictEqual(Model.plainText("Нидерланды"), "Нидерланды")
+assert.strictEqual(Model.plainText(null), "")
+assert.strictEqual(Model.plainText(undefined), "")
+console.log("plain text model tests passed")

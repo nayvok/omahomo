@@ -6,6 +6,10 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+- Provider titles and server names are stripped of `<`, `>`, `&` and control
+  characters before they reach the bar tooltip or the panel hero card. Those
+  host components may render rich text, so an untrusted name could otherwise
+  load a resource or inject markup.
 - The repository no longer ships `AGENTS.md`. `omarchy plugin add` copies the
   whole repository into the user's plugin directory, where coding agents
   auto-load such instruction files, so the marketplace treats them as a

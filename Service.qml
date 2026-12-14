@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons as Commons
+import "Model.js" as Model
 
 // Shared state for every bar instance. The Python helper owns the mihomo
 // lifecycle, the subscription and the OS proxy; this service only polls it and
@@ -124,12 +125,19 @@ Item {
   readonly property string tooltip: {
     if (!statusReady) return root.t("vpn.checking")
     if (!installed) return root.t("vpn.coreMissing")
-    if (lastError !== "") return root.t("vpn.errorTooltip") + ": " + errorText
+    if (lastError !== "") return root.t("vpn.errorTooltip") + ": " + root.plain(errorText, 160)
     if (busy) return root.t("vpn.working")
     if (!profile) return root.t("vpn.noProfiles", "No profiles")
-    if (!connected) return root.t("vpn.disconnected") + " · " + providerLabel
+    if (!connected) return root.t("vpn.disconnected") + " · " + root.plain(providerLabel, 48)
     var node = selectedKind === "auto" && autoNow !== "" ? String(autoNow) : (selected === "AUTO" ? root.t("vpn.auto") : selected)
-    return root.compact(node, 64) + " · " + root.compact(providerLabel, 48)
+    return root.plain(node, 64) + " · " + root.plain(providerLabel, 48)
+  }
+
+  // The bar tooltip and panel headers are rendered by Omarchy components
+  // whose Text format this plugin cannot set. Provider titles and server
+  // names are untrusted, so strip markup before handing them over.
+  function plain(value, limit) {
+    return Model.plainText(value, limit)
   }
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }

@@ -376,7 +376,9 @@ Panel {
 
   readonly property string heroTitle: {
     if (!vpn) return t("vpn.title", "VPN")
-    if (vpn.profile) return root.profileDisplayName(vpn.profile)
+    // PanelHero is a host-owned component; its internal Text may use
+    // AutoText, so a provider-supplied profile name must not carry markup.
+    if (vpn.profile) return Model.plainText(root.profileDisplayName(vpn.profile), 120)
     return "Omahomo"
   }
   readonly property string heroMeta: {

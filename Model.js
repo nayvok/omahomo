@@ -5,6 +5,20 @@ function intValue(value, fallback) {
   return Math.trunc(number)
 }
 
+// Host-owned text sinks (tooltips, panel headers, hero cards) may render
+// AutoText, where `<`, `>` and `&` start markup that can load a resource.
+// Provider and server names are untrusted, so strip those characters and
+// control codes before such a value leaves the plugin.
+function plainText(value, limit) {
+  var text = String(value === undefined || value === null ? "" : value)
+  text = text.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
+  text = text.replace(/[<>&]/g, " ")
+  text = text.replace(/\s+/g, " ").trim()
+  var max = intValue(limit, 0)
+  if (max > 0 && text.length > max) text = text.slice(0, max)
+  return text
+}
+
 function filterNodes(nodes, query) {
   var list = Array.isArray(nodes) ? nodes : []
   var needle = String(query || "").trim().toLowerCase()
@@ -620,6 +634,7 @@ function dnsWarningText(code, t) {
 if (typeof module !== "undefined") {
   module.exports = {
     intValue: intValue,
+    plainText: plainText,
     filterNodes: filterNodes,
     nodeIndex: nodeIndex,
     formatDelay: formatDelay,
