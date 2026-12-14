@@ -21,8 +21,8 @@ class SubscriptionError(RuntimeError):
 
 def _validate_url(url):
     parsed = urllib.parse.urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise SubscriptionError("subscription url must be http(s)")
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise SubscriptionError("subscription url must be https")
     if parsed.username or parsed.password:
         raise SubscriptionError("subscription url must not embed credentials")
     return url
@@ -117,7 +117,7 @@ def _fetch_once(url, timeout=30, etag="", last_modified="", via_proxy=None, user
     if len(raw) > MAX_BODY:
         raise SubscriptionError("subscription is larger than 8 MiB")
     parsed_final = urllib.parse.urlparse(final_url)
-    if parsed_final.scheme not in ("http", "https") or not parsed_final.netloc:
+    if parsed_final.scheme != "https" or not parsed_final.netloc:
         raise SubscriptionError("subscription redirected to an unsupported url")
     try:
         body = raw.decode("utf-8")

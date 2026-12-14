@@ -60,6 +60,18 @@ class InputLimitTests(IsolatedCase):
             subscription.metadata({}, body)
 
 
+class SubscriptionUrlTests(IsolatedCase):
+    def test_subscription_url_must_use_https(self):
+        with self.assertRaisesRegex(subscription.SubscriptionError, "must be https"):
+            subscription.fetch("http://example.test/sub")
+        with self.assertRaisesRegex(subscription.SubscriptionError, "must be https"):
+            subscription.fetch("ftp://example.test/sub")
+
+    def test_subscription_url_must_not_embed_credentials(self):
+        with self.assertRaisesRegex(subscription.SubscriptionError, "credentials"):
+            subscription.fetch("https://user:pass@example.test/sub")
+
+
 class RoutingDecodeTests(IsolatedCase):
     def test_base64_and_share_links_are_rejected(self):
         for value in ("eyJOYW1lIjogIlVSTCBzYWZlIn0=", "incy://routing/add/abc", "happ://routing/add/abc"):

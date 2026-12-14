@@ -6,6 +6,8 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+- Subscription URLs must use HTTPS; an `http://` URL and an HTTPS redirect
+  to a non-HTTPS URL are rejected before any request is made.
 - The controller secret is read with `O_NOFOLLOW` and an owner/type check.
   A symlink planted at `~/.config/omarchy-vpn/mihomo/secret` is replaced
   instead of being used as the API secret.
