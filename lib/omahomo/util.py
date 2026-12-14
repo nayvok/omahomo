@@ -3,9 +3,11 @@ import ipaddress
 import json
 import os
 import re
+import signal
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -20,21 +22,118 @@ class CommandError(RuntimeError):
         super().__init__("command failed (%s): %s" % (code, " ".join(map(str, argv))))
 
 
-def run(argv, timeout=15, input_text=None, env=None, check=False):
+MAX_STDOUT_BYTES = 1024 * 1024
+MAX_STDERR_BYTES = 256 * 1024
+READ_CHUNK = 65536
+
+
+class _Completed:
+    __slots__ = ("returncode", "stdout", "stderr")
+
+    def __init__(self, returncode, stdout, stderr):
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+
+
+def _read_bounded(stream, limit, sink, overflow):
+    """Drain a pipe into ``sink`` and stop at ``limit`` bytes."""
     try:
-        proc = subprocess.run(
-            [str(a) for a in argv],
-            input=input_text,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
+        while True:
+            chunk = stream.read(READ_CHUNK)
+            if not chunk:
+                break
+            if len(sink) + len(chunk) > limit:
+                overflow.set()
+                break
+            sink.extend(chunk)
+    except (OSError, ValueError):
+        pass
+    finally:
+        try:
+            stream.close()
+        except (OSError, ValueError):
+            pass
+
+
+def _write_input(stream, data):
+    try:
+        stream.write(data)
+        stream.flush()
+        stream.close()
+    except (OSError, ValueError):
+        pass
+
+
+def run(argv, timeout=15, input_text=None, env=None, check=False):
+    """Run a child process with a byte cap on both output streams.
+
+    A producer (mihomo -t, journalctl, a systemctl unit dump) is read
+    incrementally, so an unexpectedly large document is never buffered whole.
+    On overflow or timeout the whole process group is killed and the call
+    fails closed instead of returning a partial result.
+    """
+    argv = [str(a) for a in argv]
+    stdin_data = None
+    if input_text is not None:
+        stdin_data = (input_text if isinstance(input_text, bytes) else str(input_text).encode("utf-8"))
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             env=env,
+            start_new_session=True,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except OSError as exc:
         raise CommandError(argv, -1, "", str(exc)) from exc
+
+    out = bytearray()
+    err = bytearray()
+    overflow = threading.Event()
+    threads = [
+        threading.Thread(target=_read_bounded, args=(proc.stdout, MAX_STDOUT_BYTES, out, overflow), daemon=True),
+        threading.Thread(target=_read_bounded, args=(proc.stderr, MAX_STDERR_BYTES, err, overflow), daemon=True),
+    ]
+    if stdin_data is not None:
+        threads.append(threading.Thread(target=_write_input, args=(proc.stdin, stdin_data), daemon=True))
+    for thread in threads:
+        thread.start()
+
+    deadline = time.monotonic() + max(0.1, float(timeout))
+    timed_out = False
+    while proc.poll() is None:
+        if overflow.is_set():
+            break
+        if time.monotonic() >= deadline:
+            timed_out = True
+            break
+        time.sleep(0.02)
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+    for thread in threads:
+        thread.join(timeout=2)
+
+    if timed_out:
+        raise CommandError(argv, -1, "", "timed out")
+    if overflow.is_set():
+        raise CommandError(argv, -1, "", "output exceeded limit")
+    stdout = out.decode("utf-8", "replace")
+    stderr = err.decode("utf-8", "replace")
     if check and proc.returncode != 0:
-        raise CommandError(argv, proc.returncode, proc.stdout, proc.stderr)
-    return proc
+        raise CommandError(argv, proc.returncode, stdout, stderr)
+    return _Completed(proc.returncode, stdout, stderr)
 
 
 def run_ok(argv, timeout=15, input_text=None, env=None):

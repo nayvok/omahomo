@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.nayvok.omahomo",
   "name": "Omahomo",
-  "version": "1.8.8",
+  "version": "1.8.9",
   "author": "nayvok",
   "license": "MIT",
   "description": "VPN control for the Omarchy bar, powered by mihomo: Clash subscriptions, VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC and XHTTP links, routing rules, SOCKS5, system proxy and TUN.",

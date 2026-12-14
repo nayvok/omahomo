@@ -184,6 +184,26 @@ class QmlOutputBoundTests(unittest.TestCase):
             self.assertIn("parser.process.signal(9)", source, name)
 
 
+class BoundedRunTests(unittest.TestCase):
+    def test_normal_output_is_returned(self):
+        result = util.run([sys.executable, "-c", "print('hello')"], timeout=10)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.strip(), "hello")
+
+    def test_oversized_stdout_fails_closed(self):
+        with self.assertRaises(util.CommandError) as caught:
+            util.run(
+                [sys.executable, "-c", "import sys; sys.stdout.write('x' * 2000000)"],
+                timeout=15,
+            )
+        self.assertIn("output exceeded limit", caught.exception.stderr)
+
+    def test_timeout_is_reported(self):
+        with self.assertRaises(util.CommandError) as caught:
+            util.run([sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.3)
+        self.assertIn("timed out", caught.exception.stderr)
+
+
 class RoutingDecodeTests(IsolatedCase):
     def test_base64_and_share_links_are_rejected(self):
         for value in ("eyJOYW1lIjogIlVSTCBzYWZlIn0=", "incy://routing/add/abc", "happ://routing/add/abc"):

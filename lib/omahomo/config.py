@@ -6,7 +6,7 @@ from pathlib import Path
 
 from . import dns as dns_config
 from . import paths, routing
-from .util import atomic_write, run, tail
+from .util import CommandError, atomic_write, run, tail
 
 TOP_KEY = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*):(.*)$")
 MAX_PROXIES = 2000
@@ -1365,6 +1365,9 @@ def validate(mihomo_bin, target=None):
     if not mihomo_bin:
         return False, "mihomo binary not found"
     paths.ensure_dirs()
-    proc = run([mihomo_bin, "-t", "-f", str(target), "-d", str(paths.runtime_dir())], timeout=40)
+    try:
+        proc = run([mihomo_bin, "-t", "-f", str(target), "-d", str(paths.runtime_dir())], timeout=40)
+    except CommandError as exc:
+        return False, str(exc)
     output = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
     return proc.returncode == 0, output

@@ -46,6 +46,10 @@ The shell never uses `StdioCollector`. Each helper process is read through a
 bounded `SplitParser` buffer that is reset per run and kills the process on
 overflow.
 
+Every child process the helper starts is read incrementally with a byte cap on
+stdout and stderr; overflow or timeout kills the whole process group and fails
+the command instead of returning partial output.
+
 Plugin-owned state, cached profiles and the generated config are read through a
 descriptor opened with `O_NOFOLLOW` and checked for a regular file owned by the
 current user; a symlink or FIFO planted by another process of the same user is

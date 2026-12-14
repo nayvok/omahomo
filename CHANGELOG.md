@@ -6,6 +6,12 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+## 1.8.9 - 2026-12-14
+
+- Child-process output is now read incrementally with a 1 MiB stdout and
+  256 KiB stderr cap. On overflow or timeout the whole process group is
+  killed and the command fails closed; the previous
+  `subprocess.run(capture_output=True)` path is gone.
 ## 1.8.8 - 2026-12-14
 
 - Quickshell no longer collects helper output with an unbounded

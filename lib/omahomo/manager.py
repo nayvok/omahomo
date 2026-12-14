@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import paths, state
 from .api import Api, ApiError
-from .util import run, run_ok, tail, which
+from .util import CommandError, run, run_ok, tail, which
 
 CAP_NET_ADMIN = 12
 CAP_NET_RAW = 13
@@ -497,7 +497,10 @@ def exit_ip(port, use_proxy=True):
         # somewhere else and report the wrong address or a false failure.
         argv += ["--noproxy", "*"]
     argv.append("https://ipinfo.io/ip")
-    proc = run(argv, timeout=10)
+    try:
+        proc = run(argv, timeout=10)
+    except CommandError:
+        return ""
     value = (proc.stdout or "").strip()
     if proc.returncode == 0 and re.match(r"^[0-9a-fA-F:.]+$", value):
         return value[:64]
