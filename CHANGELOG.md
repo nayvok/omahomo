@@ -25,7 +25,8 @@ All notable changes to Omahomo are documented here. The format is based on
 - Untrusted provider YAML can no longer supply a `hosts:` map or its own
   `sniffer:` block. A subscription could otherwise redirect a domain for every
   app that resolves through mihomo, or disable sniffing and override
-  destinations without a user setting. Both now come from Omahomo only.
+  destinations without a user setting. Both now come from Omahomo only, and
+  the rendered config rejects any `hosts:` block outright.
 - Provider and routing URLs that name `*.localhost`, `home.arpa` or `.internal`
   hosts are rejected as local addresses, like loopback, private and link-local
   forms.

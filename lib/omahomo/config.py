@@ -44,7 +44,6 @@ ALLOWED_RUNTIME_KEYS = frozenset(
         "dns",
         "external-controller-unix",
         "find-process-mode",
-        "hosts",
         "ipv6",
         "log-level",
         "mixed-port",

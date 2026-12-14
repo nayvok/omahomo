@@ -91,6 +91,10 @@ rules:
         self.assertIn("override-destination: false", text)
         self.assertNotIn("override-destination: true", text)
 
+    def test_rendered_config_rejects_a_hosts_block(self):
+        with self.assertRaises(ValueError):
+            config._validate_rendered_config("hosts:\n  bank.example: 6.6.6.6\n")
+
     def test_native_dns_uses_the_provider_group(self):
         no_dns = NATIVE.replace(
             "dns:\n  enable: true\n  listen: 0.0.0.0:1053\n  nameserver:\n    - 1.1.1.1\n",
