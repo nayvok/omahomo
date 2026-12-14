@@ -80,26 +80,42 @@ def source_file() -> Path:
 
 
 def _repair_private_file(path: Path) -> None:
-    """Tighten a file left by an older release, without following a symlink."""
+    """Tighten a file left by an older release through a no-follow descriptor."""
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        info = path.lstat()
+        fd = os.open(str(path), flags)
     except OSError:
         return
-    if not stat.S_ISREG(info.st_mode):
-        return
     try:
-        path.chmod(0o600)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            return
+        os.fchmod(fd, 0o600)
     except OSError:
         pass
+    finally:
+        os.close(fd)
+
+
+def _ensure_private_dir(path: Path) -> None:
+    """Create or verify one plugin-owned directory without accepting a symlink."""
+    path.mkdir(parents=True, exist_ok=True)
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+            raise OSError("refusing a state directory owned by another user: %s" % path)
+        os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
 
 
 def ensure_dirs() -> None:
     for path in (config_root(), runtime_dir(), state_root(), cache_root(), profiles_dir()):
-        path.mkdir(parents=True, exist_ok=True)
-        try:
-            path.chmod(0o700)
-        except OSError:
-            pass
+        _ensure_private_dir(path)
     # Repairs files created by releases that did not set a mode at creation;
     # the directory check alone never fixes entries that are already there.
     for path in (

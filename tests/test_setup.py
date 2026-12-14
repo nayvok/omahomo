@@ -41,6 +41,28 @@ class TunSetupTests(unittest.TestCase):
         self.assertIn("writable by group", proc.stderr)
         self.assertIn("mihomo-bin", proc.stderr)
 
+    def test_refuses_a_user_owned_core(self):
+        if os.geteuid() == 0:
+            self.skipTest("the source is root-owned in this environment")
+        home = pwd.getpwuid(os.geteuid()).pw_dir
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Path(tmp) / "mihomo"
+            shutil.copy("/bin/true", core)
+            core.chmod(0o755)
+            env = dict(os.environ)
+            env["OMAHOMO_SETUP_HOME"] = home
+            env["OMAHOMO_SETUP_MIHOMO"] = str(core)
+            proc = subprocess.run(
+                [str(ROOT / "bin" / "setup-system")],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("not owned by root", proc.stderr)
+        self.assertIn("mihomo-bin", proc.stderr)
+
     def test_uninstall_removes_the_unit_rule_and_core(self):
         text = (ROOT / "bin" / "setup-system").read_text()
         self.assertIn('if [[ "${1:-}" == "--uninstall" ]]', text)

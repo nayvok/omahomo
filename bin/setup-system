@@ -52,6 +52,12 @@ for value in "$HOME_DIR" "$CONFIG_DIR" "$RUNTIME_DIR" "$MIHOMO_BIN" "$CORE_DIR" 
     echo "Unsupported control character in setup path: $value" >&2
     exit 1
   fi
+  # These values are interpolated into a systemd unit inside double quotes.
+  # Reject the characters that could end or expand that value.
+  if [[ "$value" == *'"'* || "$value" == *'\\'* || "$value" == *'%'* || "$value" == *'$'* ]]; then
+    echo "Unsupported character in setup path: $value" >&2
+    exit 1
+  fi
 done
 
 if [[ -z "$MIHOMO_BIN" ]]; then
@@ -82,7 +88,11 @@ if (( (8#$CORE_MODE & 022) != 0 )); then
   exit 1
 fi
 if [[ "$CORE_OWNER" != "0" ]]; then
-  echo "Warning: $MIHOMO_BIN is user-owned. Install mihomo-bin for a root-owned core." >&2
+  echo "Refusing setup: $MIHOMO_BIN is not owned by root." >&2
+  echo "The TUN service copies the core to a root-owned path; install it with" >&2
+  echo "  omarchy pkg aur add mihomo-bin" >&2
+  echo "and run setup again. SOCKS5 and the system proxy work without TUN." >&2
+  exit 1
 fi
 
 if [[ ! -f "$RUNTIME_DIR/config.yaml" ]]; then

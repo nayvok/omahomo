@@ -1,13 +1,14 @@
 import os
 import re
 import signal
+import stat
 import subprocess
 import time
 from pathlib import Path
 
 from . import paths, state
 from .api import Api, ApiError
-from .util import CommandError, run, run_ok, tail, which
+from .util import CommandError, run, tail, which
 
 CAP_NET_ADMIN = 12
 CAP_NET_RAW = 13
@@ -219,11 +220,28 @@ def _wait_for(predicate, timeout=8.0, interval=0.15):
 LOG_LIMIT = 1024 * 1024
 
 
+def _private_fd(path, flags):
+    """Open a plugin-owned file without following a symlink or blocking on a FIFO."""
+    flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(str(path), flags, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            raise OSError("refusing a non-regular or foreign file")
+        os.set_blocking(fd, True)
+        return fd
+    except Exception:
+        os.close(fd)
+        raise
+
+
 def _rotate_log():
     """Keep the user-level mihomo log bounded (one previous file)."""
     path = paths.log_file()
     try:
-        if path.exists() and path.stat().st_size > LOG_LIMIT:
+        info = path.lstat()
+        if stat.S_ISREG(info.st_mode) and info.st_size > LOG_LIMIT:
             os.replace(path, path.with_name(path.name + ".1"))
     except OSError:
         pass
@@ -249,11 +267,14 @@ def start_process():
     elif old:
         state.clear_pid()
     _rotate_log()
-    log = open(paths.log_file(), "ab", buffering=0)
+    log_fd = _private_fd(
+        paths.log_file(), os.O_WRONLY | os.O_CREAT | os.O_APPEND
+    )
     try:
-        os.chmod(paths.log_file(), 0o600)
+        os.fchmod(log_fd, 0o600)
     except OSError:
         pass
+    log = os.fdopen(log_fd, "ab", buffering=0)
     try:
         proc = subprocess.Popen(
             [binary, "-d", str(paths.runtime_dir())],
@@ -509,11 +530,15 @@ def exit_ip(port, use_proxy=True):
 
 def log_tail(lines=10, limit=64 * 1024):
     try:
-        with open(paths.log_file(), "rb") as handle:
-            handle.seek(0, os.SEEK_END)
-            size = handle.tell()
-            handle.seek(max(0, size - limit))
-            data = handle.read().decode("utf-8", "replace")
-        return tail(data, lines=lines)
+        fd = _private_fd(paths.log_file(), os.O_RDONLY)
     except OSError:
         return ""
+    try:
+        size = os.fstat(fd).st_size
+        os.lseek(fd, max(0, size - limit), os.SEEK_SET)
+        data = os.read(fd, limit + 1).decode("utf-8", "replace")
+    except OSError:
+        return ""
+    finally:
+        os.close(fd)
+    return tail(data, lines=lines)

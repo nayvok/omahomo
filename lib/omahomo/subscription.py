@@ -1,4 +1,3 @@
-import base64
 import hashlib
 import ssl
 import time
@@ -46,6 +45,13 @@ def _validate_url(url):
     return url
 
 
+def _validate_remote(url):
+    _validate_url(url)
+    if is_local_host(urllib.parse.urlparse(url).hostname):
+        raise SubscriptionError("subscription url must not be local")
+    return url
+
+
 def fetch(
     url,
     timeout=30,
@@ -55,6 +61,7 @@ def fetch(
     via_proxy=None,
     user_agent=None,
 ):
+    _validate_remote(url)
     last = None
     for attempt in range(attempts):
         try:
@@ -86,7 +93,7 @@ def _proxy_port(value):
 
 
 def _fetch_once(url, timeout=30, etag="", last_modified="", via_proxy=None, user_agent=None):
-    _validate_url(url)
+    _validate_remote(url)
     deadline = time.monotonic() + max(1.0, float(timeout))
     headers = {
         "User-Agent": str(user_agent or USER_AGENT)[:128],

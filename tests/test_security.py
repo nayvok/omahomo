@@ -3,6 +3,7 @@ import io
 import json
 import os
 import runpy
+import shutil
 import subprocess
 import sys
 import time
@@ -72,6 +73,16 @@ class SubscriptionUrlTests(IsolatedCase):
         with self.assertRaisesRegex(subscription.SubscriptionError, "credentials"):
             subscription.fetch("https://user:pass@example.test/sub")
 
+    def test_subscription_url_must_not_be_local(self):
+        for url in (
+            "https://127.0.0.1/sub",
+            "https://localhost/sub",
+            "https://router.home.arpa/sub",
+            "https://x.local/sub",
+        ):
+            with self.assertRaisesRegex(subscription.SubscriptionError, "local"):
+                subscription.fetch(url)
+
 
 class PrivateReadTests(IsolatedCase):
     def test_private_read_refuses_a_symlink(self):
@@ -92,6 +103,30 @@ class PrivateReadTests(IsolatedCase):
 
         with self.assertRaises(OSError):
             util.read_private_text(fifo, 1024)
+
+    def test_pid_file_refuses_a_symlink_and_a_fifo(self):
+        paths.ensure_dirs()
+        victim = paths.state_root() / "victim.pid"
+        victim.write_text("4242")
+        paths.pid_file().symlink_to(victim)
+        self.assertEqual(state.pid(), 0)
+        self.assertEqual(victim.read_text(), "4242")
+
+        paths.pid_file().unlink()
+        os.mkfifo(paths.pid_file())
+        self.assertEqual(state.pid(), 0)
+
+    def test_log_tail_refuses_a_symlink_and_a_fifo(self):
+        paths.ensure_dirs()
+        victim = paths.state_root() / "victim.log"
+        victim.write_text("secret\n")
+        paths.log_file().symlink_to(victim)
+        self.assertEqual(manager.log_tail(), "")
+        self.assertEqual(victim.read_text(), "secret\n")
+
+        paths.log_file().unlink()
+        os.mkfifo(paths.log_file())
+        self.assertEqual(manager.log_tail(), "")
 
 
 class SubscriptionRedirectTests(IsolatedCase):
@@ -150,6 +185,20 @@ class StateModeRepairTests(IsolatedCase):
 
         self.assertEqual(victim.stat().st_mode & 0o777, 0o644)
         self.assertTrue(link.is_symlink())
+
+    def test_a_symlinked_state_directory_is_refused(self):
+        paths.ensure_dirs()
+        victim = paths.config_root() / "victim-dir"
+        victim.mkdir()
+        victim.chmod(0o755)
+        runtime = paths.runtime_dir()
+        shutil.rmtree(runtime)
+        runtime.symlink_to(victim, target_is_directory=True)
+
+        with self.assertRaises(OSError):
+            paths.ensure_dirs()
+
+        self.assertEqual(victim.stat().st_mode & 0o777, 0o755)
 
 
 class QmlInputBoundTests(unittest.TestCase):

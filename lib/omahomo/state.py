@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import dns, paths
-from .util import load_json, save_json, atomic_write, read_text
+from .util import load_json, save_json, atomic_write, read_private_text, read_text
 
 CAPTURE_KEYS = ("socks", "system", "tun")
 
@@ -455,7 +455,7 @@ def _backup_before_upgrade(new_version):
     try:
         if backup.exists():
             return
-        atomic_write(backup, read_text(path), 0o600)
+        atomic_write(backup, read_private_text(path, 1024 * 1024), 0o600)
     except OSError:
         pass
 
@@ -581,7 +581,7 @@ def secret():
 
 def pid():
     try:
-        value = int(read_text(paths.pid_file(), 32).strip())
+        value = int(read_private_text(paths.pid_file(), 32).strip())
     except (OSError, ValueError, OverflowError):
         return 0
     return value if 1 <= value <= 2**31 - 1 else 0
