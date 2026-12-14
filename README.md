@@ -49,10 +49,10 @@ Plugin id: `io.github.nayvok.omahomo`. Built for **Omarchy 4.5 / 4.6+** and
 - `python3`, `curl`, `gsettings` and `systemctl` — all part of a normal Omarchy
   install.
 - For TUN: a one-time system service setup with `CAP_NET_ADMIN` and
-  `CAP_NET_RAW`. The setup copies the selected mihomo binary to a root-owned
-  `/usr/local/lib/omahomo/mihomo`, so the service never executes a
-  user-writable file. Rerun **Set up TUN** after updating mihomo. SOCKS5 and
-  the desktop proxy work without it.
+  `CAP_NET_RAW`. The setup requires a root-owned `mihomo` from the package
+  manager and copies it to `/usr/local/lib/omahomo/mihomo`, so the service
+  never executes a user-writable file. Rerun **Set up TUN** after updating
+  mihomo. SOCKS5 and the desktop proxy work without it.
 
 ## Install
 
@@ -361,9 +361,10 @@ qs ipc -p "$OMARCHY_PATH/shell" call io.github.nayvok.omahomo status
 qs ipc -p "$OMARCHY_PATH/shell" call io.github.nayvok.omahomo toggle
 ```
 
-IPC functions: `open`, `close`, `toggle`, `connect`, `disconnect`, `status`,
-`refresh`, `servers`, `settingsPage`, `advancedPage`, `routingPage`, `dnsPage`,
-`addPage`, `activeProfileDetails`, `routingDetailsPage(id)`, `doctor`.
+IPC functions stay read-only or open a panel: `open`, `close`, `toggle`,
+`status`, `refresh`, `servers`, `settingsPage`, `advancedPage`, `routingPage`,
+`dnsPage`, `addPage`, `activeProfileDetails`, `routingDetailsPage(id)` and
+`doctor`.
 
 ## Privacy and files
 
@@ -371,9 +372,9 @@ Omahomo has no telemetry. Network access happens only for features you use:
 
 - **Subscriptions and routing sources** — the URL you paste, with TLS
   verification, a 30-second deadline per attempt (two attempts), an 8 MiB body
-  cap and a 512 KiB routing-YAML cap. Subscription URLs may use plain HTTP for
-  compatibility; routing sources must use HTTPS. Bodies are parsed, never
-  executed.
+  cap and a 512 KiB routing-YAML cap. Subscription and routing URLs must use
+  HTTPS, and every redirect is checked before it is followed. Bodies are
+  parsed, never executed.
 - **Exit IP** — `https://ipinfo.io/ip` through the tunnel while the panel is
   open and connected.
 - **Latency** — `https://www.gstatic.com/generate_204` from mihomo.
@@ -419,8 +420,9 @@ reopen the panel.
 **“TUN access is not configured”.** Use **Set up TUN** in the panel; it asks
 for your administrator password, writes `omarchy-vpn.service` and starts it.
 If it refuses the core, install `mihomo-bin` with
-`omarchy pkg aur add mihomo-bin`: setup refuses a mihomo that is writable by
-group or others and warns when the copy is user-owned.
+`omarchy pkg aur add mihomo-bin`: setup refuses a mihomo that is not owned by
+root or is writable by group or others. A user-local mihomo in
+`~/.local/bin` is fine for SOCKS5 and the desktop proxy, but not for TUN.
 The button disappears when the service is ready. If the service does not
 start, run `systemctl status omarchy-vpn` and
 `journalctl -u omarchy-vpn -n 50 --no-pager`.

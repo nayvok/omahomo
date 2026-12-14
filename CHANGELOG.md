@@ -6,18 +6,39 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+## 1.9.0 - 2026-12-14
+
+- TUN setup now requires a root-owned mihomo from the package manager. A
+  user-local or otherwise user-owned core is refused before it can be copied
+  into `/usr/local/lib/omahomo` and run with `CAP_NET_ADMIN`/`CAP_NET_RAW`.
+  SOCKS5 and the system proxy still work with a user-local core.
+- Setup refuses `"`, `\`, `%` and `$` in paths interpolated into the systemd
+  unit, in addition to control characters.
+- Plugin-owned directories are opened with `O_NOFOLLOW` and checked as real
+  directories; the permission repair uses a no-follow descriptor. A symlinked
+  state, cache or runtime directory is refused instead of followed.
+- PID and log reads use the same no-follow, non-blocking descriptor path, so a
+  planted symlink or FIFO cannot hang the helper or expose another file.
+- A subscription URL must not point at a loopback, private, link-local or
+  local-looking host; routing sources and redirects already had this rule.
+- README: subscription URLs are HTTPS-only (the old text still described the
+  pre-1.8.5 HTTP compatibility path) and the IPC list matches the read-only
+  surface (no `connect`/`disconnect`).
+
 ## 1.8.9 - 2026-12-14
 
 - Child-process output is now read incrementally with a 1 MiB stdout and
   256 KiB stderr cap. On overflow or timeout the whole process group is
   killed and the command fails closed; the previous
   `subprocess.run(capture_output=True)` path is gone.
+
 ## 1.8.8 - 2026-12-14
 
 - Quickshell no longer collects helper output with an unbounded
   `StdioCollector`. Every process uses a `SplitParser` buffer that is reset on
   each run and capped; on overflow the process is killed. This closes the last
   whole-output sink between the helper and the long-lived shell.
+
 ## 1.8.7 - 2026-12-14
 
 - Every text field has an explicit maximum length, and the three multiline
@@ -25,12 +46,14 @@ All notable changes to Omahomo are documented here. The format is based on
   shell state without bound. The homepage button opens only http(s) URLs.
 - The state lock is opened with `O_NOFOLLOW`; a symlink planted at
   `~/.config/omarchy-vpn/.lock` is refused instead of redirecting the lock.
+
 ## 1.8.6 - 2026-12-14
 
 - Files left by older releases are tightened to `0600` when the helper next
   takes the state lock: state, generated config, controller secret, profile
   cache and logs. A symlink is skipped, never followed. Setting the
   directory mode alone never repaired entries that already existed.
+
 ## 1.8.5 - 2026-12-14
 
 - Shell IPC no longer exposes `connect` and `disconnect`: another process
@@ -46,6 +69,7 @@ All notable changes to Omahomo are documented here. The format is based on
   before 1.8.3 (user-writable core, post-start script, extra capability).
   It is treated as not ready and reported until setup is run again, so an
   upgrade cannot leave the old, wider unit silently active.
+
 ## 1.8.3 - 2026-12-14
 
 - State, profile cache and generated config are read through a descriptor

@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "io.github.nayvok.omahomo",
   "name": "Omahomo",
-  "version": "1.8.9",
+  "version": "1.9.0",
   "author": "nayvok",
   "license": "MIT",
-  "description": "VPN control for the Omarchy bar, powered by mihomo: Clash subscriptions, VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC and XHTTP links, routing rules, SOCKS5, system proxy and TUN.",
+  "description": "VPN client for the Omarchy bar: mihomo/Clash subscriptions, Xray share links, routing profiles and SOCKS5, system proxy or TUN capture.",
   "kinds": [
     "bar-widget"
   ],
@@ -14,7 +14,7 @@
   },
   "barWidget": {
     "displayName": "VPN",
-    "description": "Connect subscriptions or VLESS/VMess/Trojan/Shadowsocks/Hysteria2/TUIC/XHTTP links, apply routing profiles, switch servers, and combine SOCKS5, system proxy and TUN.",
+    "description": "Connect subscriptions or share links, apply routing profiles, switch servers, and combine SOCKS5, system proxy and TUN.",
     "category": "System",
     "allowMultiple": false,
     "defaultSection": "right",

@@ -16,14 +16,14 @@ version, and a minimal reproduction.
   Unix socket in `~/.config/omarchy-vpn/mihomo/`.
 - SOCKS5 and the desktop system proxy need no elevated privileges.
 - TUN uses `omarchy-vpn.service`, which runs as the invoking user with
-  `CAP_NET_ADMIN` and `CAP_NET_RAW`. `bin/setup-system` copies the selected
-  mihomo binary to a root-owned `/usr/local/lib/omahomo/mihomo`, so replacing
-  a user-writable file cannot change what the service executes. It refuses a
-  core writable by group or others and warns when the core is user-owned, and
-  writes a polkit rule scoped to one unit and one user. A unit from a release
-  before 1.8.3 is detected as outdated, reported by Diagnostics and treated as
-  not ready; re-running setup replaces it. It does not grant passwordless root
-  or a wildcard `sudoers` entry.
+  `CAP_NET_ADMIN` and `CAP_NET_RAW`. `bin/setup-system` requires a root-owned
+  mihomo from the package manager and copies it to
+  `/usr/local/lib/omahomo/mihomo`, so replacing a user-writable file cannot
+  change what the service executes. It refuses a core not owned by root or
+  writable by group or others, and writes a polkit rule scoped to one unit and
+  one user. A unit from a release before 1.8.3 is detected as outdated,
+  reported by Diagnostics and treated as not ready; re-running setup replaces
+  it. It does not grant passwordless root or a wildcard `sudoers` entry.
 
 ## Trust boundaries
 

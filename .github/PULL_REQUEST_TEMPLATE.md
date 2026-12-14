@@ -14,7 +14,7 @@ For code changes:
 
 - [ ] `omarchy plugin validate .`
 - [ ] `qmllint -I /usr/share/omarchy/shell BarWidget.qml Service.qml`
-- [ ] `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v`
+- [ ] `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -t tests -v`
 - [ ] `node tests/model.test.js`
 
 ## Screenshots
