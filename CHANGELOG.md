@@ -6,6 +6,11 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+- The repository no longer ships `AGENTS.md`. `omarchy plugin add` copies the
+  whole repository into the user's plugin directory, where coding agents
+  auto-load such instruction files, so the marketplace treats them as a
+  prompt-injection surface. The same contributor and agent rules remain in
+  `CONTRIBUTING.md`.
 - Untrusted provider YAML can no longer supply a `hosts:` map or its own
   `sniffer:` block. A subscription could otherwise redirect a domain for every
   app that resolves through mihomo, or disable sniffing and override

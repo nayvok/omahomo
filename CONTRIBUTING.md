@@ -8,6 +8,12 @@ state.
 By participating you agree to the [Code of Conduct](CODE_OF_CONDUCT.md). For
 usage help and the right issue tracker, see [SUPPORT.md](SUPPORT.md).
 
+This file is also the guide for coding agents. The repository intentionally
+does not ship an `AGENTS.md`: `omarchy plugin add` copies the repository into
+the user's plugin directory, where coding agents auto-load such instruction
+files, so the marketplace treats them as a prompt-injection surface. Point
+agents at this file and at [SECURITY.md](SECURITY.md) instead.
+
 ## Ways to help
 
 - **Bug reports** — use the bug template and include the version, Omarchy and
