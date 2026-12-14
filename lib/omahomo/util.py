@@ -1,6 +1,8 @@
 import base64
+import ipaddress
 import json
 import os
+import re
 import stat
 import subprocess
 import tempfile
@@ -75,6 +77,34 @@ def atomic_write(path: Path, text: str, mode: int = 0o600) -> None:
         except OSError:
             pass
         raise
+
+
+
+def is_local_host(host):
+    """Whether a URL hostname resolves to a local or otherwise reserved name."""
+    value = str(host or "").strip().rstrip(".").lower()
+    if not value:
+        return True
+    if value.endswith((".localhost", ".local", ".internal", ".home.arpa")):
+        return True
+    if value == "localhost" or value == "home.arpa":
+        return True
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        if re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)(?:\.[0-9]+)*", value, re.IGNORECASE):
+            return True
+        return False
+    return any(
+        (
+            address.is_private,
+            address.is_loopback,
+            address.is_link_local,
+            address.is_reserved,
+            address.is_multicast,
+            address.is_unspecified,
+        )
+    )
 
 
 def read_text(path: Path, limit: int | None = None) -> str:

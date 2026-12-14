@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 import unittest
+import urllib.request
 
 from support import FakeEnvironment, IsolatedCase, ROOT, modern_state
 
@@ -91,6 +92,31 @@ class PrivateReadTests(IsolatedCase):
 
         with self.assertRaises(OSError):
             util.read_private_text(fifo, 1024)
+
+
+class SubscriptionRedirectTests(IsolatedCase):
+    def _redirect(self, newurl):
+        handler = subscription._SafeRedirects()
+        request = urllib.request.Request("https://example.test/sub")
+        return handler.redirect_request(request, None, 302, "Found", {}, newurl)
+
+    def test_redirect_to_https_is_allowed(self):
+        request = self._redirect("https://cdn.example.test/profile")
+        self.assertEqual(request.full_url, "https://cdn.example.test/profile")
+
+    def test_redirect_to_http_is_rejected_before_the_request(self):
+        with self.assertRaisesRegex(subscription.SubscriptionError, "must be https"):
+            self._redirect("http://cdn.example.test/profile")
+
+    def test_redirect_to_a_local_address_is_rejected(self):
+        for url in ("https://127.0.0.1/x", "https://router.home.arpa/x", "https://x.localhost/x"):
+            with self.assertRaisesRegex(subscription.SubscriptionError, "local address"):
+                self._redirect(url)
+
+    def test_shell_ipc_does_not_start_or_stop_the_capture(self):
+        source = (ROOT / "BarWidget.qml").read_text()
+        self.assertNotIn("function connect() { if (root.vpn)", source)
+        self.assertNotIn("function disconnect() { if (root.vpn)", source)
 
 
 class RoutingDecodeTests(IsolatedCase):

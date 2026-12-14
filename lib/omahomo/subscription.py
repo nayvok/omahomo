@@ -7,7 +7,7 @@ import urllib.parse
 import urllib.request
 
 from .config import detect_format, proxy_names, sanitize_proxy_names, validate_proxy_names
-from .util import decode_b64_text, now_ts, parse_userinfo
+from .util import decode_b64_text, is_local_host, now_ts, parse_userinfo
 
 MAX_BODY = 8 * 1024 * 1024
 MIHOMO_USER_AGENT = "mihomo/1.19.34"
@@ -17,6 +17,24 @@ USER_AGENT = MIHOMO_USER_AGENT
 
 class SubscriptionError(RuntimeError):
     pass
+
+
+class _SafeRedirects(urllib.request.HTTPRedirectHandler):
+    """Refuse a redirect before the request is sent to its target.
+
+    A subscription URL usually carries a token, so the first request is
+    HTTPS-only. Checking only the final URL would still send the follow-up
+    request to an HTTP or local address.
+    """
+
+    max_redirections = 5
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        checked = _validate_url(newurl)
+        host = urllib.parse.urlsplit(checked).hostname
+        if is_local_host(host):
+            raise SubscriptionError("subscription redirected to a local address")
+        return super().redirect_request(req, fp, code, msg, headers, checked)
 
 
 def _validate_url(url):
@@ -81,7 +99,7 @@ def _fetch_once(url, timeout=30, etag="", last_modified="", via_proxy=None, user
         headers["If-Modified-Since"] = str(last_modified)[:128]
     request = urllib.request.Request(url, headers=headers)
     context = ssl.create_default_context()
-    handlers = [urllib.request.HTTPSHandler(context=context)]
+    handlers = [urllib.request.HTTPSHandler(context=context), _SafeRedirects()]
     port = _proxy_port(via_proxy)
     if port:
         proxy = "http://127.0.0.1:%d" % port

@@ -289,46 +289,9 @@ def _https_url(value, label="url"):
 
 
 def _local_host(host):
-    value = str(host or "").strip().rstrip(".").lower()
-    if not value:
-        return True
-    # RFC 6761 reserves *.localhost for the loopback interface, RFC 8375
-    # reserves home.arpa for the local network, and `.internal` is reserved
-    # for private use. Resolvers treat all of them as local, while the
-    # ipaddress module does not.
-    if value.endswith((".localhost", ".local", ".internal", ".home.arpa")):
-        return True
-    if value == "localhost" or value == "home.arpa":
-        return True
-    try:
-        address = ipaddress.ip_address(value)
-    except ValueError:
-        # Browsers and getaddrinfo accept legacy IPv4 spellings such as
-        # 127.1, 2130706433 and 0x7f000001. Reject numeric-only forms that
-        # the ipaddress module cannot parse instead of letting a provider URL
-        # point at loopback under another spelling.
-        if re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)(?:\.[0-9]+)*", value, re.IGNORECASE):
-            return True
-        return False
-    return any(
-        (
-            address.is_private,
-            address.is_loopback,
-            address.is_link_local,
-            address.is_reserved,
-            address.is_multicast,
-            address.is_unspecified,
-        )
-    )
+    from .util import is_local_host
 
-
-# ---------------------------------------------------------------------------
-# Top-level configuration report
-#
-# The detailed view answers "why is this key not applied?" without handing the
-# whole document to QML.  Only the values needed for a one-line summary leave
-# this module.
-# ---------------------------------------------------------------------------
+    return is_local_host(host)
 
 
 def _block_values(block):

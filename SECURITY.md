@@ -71,6 +71,10 @@ write remote files; use managed mode or a profile with inline `proxies`. Native
 `rule-providers` may not use `type: file`, `type: inline` or a path outside the
 runtime directory; unsafe cache paths are rewritten under `./ruleset/`.
 
+Shell IPC exposes only panel opening and read-only display state; connecting
+and disconnecting require the panel. Subscription redirects are checked
+before each hop and must stay on HTTPS and a non-local host.
+
 **DNS** is user-owned configuration. A resolver chosen there can observe and
 answer every query, so only use resolvers you trust. The app never exposes
 mihomo's DNS `listen` address and strips a profile's `listen` key before

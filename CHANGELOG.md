@@ -6,6 +6,15 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+## 1.8.5 - 2026-12-14
+
+- Shell IPC no longer exposes `connect` and `disconnect`: another process
+  of the same user could start or stop the capture without a user action.
+  It keeps panel opening and read-only display methods.
+- Subscription redirects are validated before each hop: HTTPS only and no
+  loopback/private/local host, so a redirect cannot downgrade the request
+  or point the helper at a local service.
+
 ## 1.8.4 - 2026-12-14
 
 - The status poll and Diagnostics detect a TUN unit installed by a release

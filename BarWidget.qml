@@ -2697,13 +2697,14 @@ Panel {
     }
   }
 
+  // Shell IPC stays read-only or panel-opening. Connecting and disconnecting
+  // change the capture and stay behind the panel, so another process of the
+  // same user cannot start or stop the VPN without a user action.
   ShellIpc {
     target: root.ipcTarget
     function open() { root.open() }
     function close() { root.close() }
     function toggle() { root.toggle() }
-    function connect() { if (root.vpn) root.vpn.connect(); return "ok" }
-    function disconnect() { if (root.vpn) root.vpn.disconnect(); return "ok" }
     function status() { return root.vpn ? root.vpn.tooltip : "" }
     function refresh() { if (root.vpn) root.vpn.refresh(); return "ok" }
     function doctor() { if (root.vpn) root.vpn.runDoctor(); return "ok" }
