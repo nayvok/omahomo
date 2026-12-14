@@ -71,6 +71,17 @@ if [[ -z "$MIHOMO_BIN" || ! -f "$MIHOMO_BIN" || ! -x "$MIHOMO_BIN" ]]; then
   exit 1
 fi
 
+# The unit grants network capabilities to the installed copy. Only trust a
+# core installed by the package manager: a same-UID process could otherwise
+# swap a user-writable binary before the copy runs with CAP_NET_ADMIN.
+CORE_OWNER="$(stat -c '%u' "$MIHOMO_BIN" 2>/dev/null || echo -1)"
+CORE_MODE="$(stat -c '%a' "$MIHOMO_BIN" 2>/dev/null || echo 777)"
+if [[ "$CORE_OWNER" != "0" ]] || (( (8#$CORE_MODE & 022) != 0 )); then
+  echo "Refusing setup: $MIHOMO_BIN must be root-owned and not writable by group or others." >&2
+  echo "Install mihomo from the package manager (omarchy pkg aur add mihomo-bin)." >&2
+  exit 1
+fi
+
 if [[ ! -f "$RUNTIME_DIR/config.yaml" ]]; then
   echo "VPN config is missing. Open the VPN widget and add a subscription first." >&2
   exit 1

@@ -418,6 +418,9 @@ reopen the panel.
 
 **“TUN access is not configured”.** Use **Set up TUN** in the panel; it asks
 for your administrator password, writes `omarchy-vpn.service` and starts it.
+If it refuses the core, install `mihomo-bin` with
+`omarchy pkg aur add mihomo-bin`: setup only copies a root-owned mihomo, never
+a user-writable download.
 The button disappears when the service is ready. If the service does not
 start, run `systemctl status omarchy-vpn` and
 `journalctl -u omarchy-vpn -n 50 --no-pager`.

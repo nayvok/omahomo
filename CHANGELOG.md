@@ -6,6 +6,10 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+- TUN setup refuses a mihomo binary that is not root-owned or is writable
+  by group or others. The unit grants `CAP_NET_ADMIN`/`CAP_NET_RAW` to the
+  installed copy, so a user-writable download cannot inherit them through
+  the service.
 - Subscription URLs must use HTTPS; an `http://` URL and an HTTPS redirect
   to a non-HTTPS URL are rejected before any request is made.
 - The controller secret is read with `O_NOFOLLOW` and an owner/type check.

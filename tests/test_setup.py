@@ -1,3 +1,8 @@
+import os
+import pwd
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -13,6 +18,28 @@ class TunSetupTests(unittest.TestCase):
         self.assertNotIn("CAP_NET_BIND_SERVICE", text)
         self.assertIn("NoNewPrivileges=true", text)
         self.assertIn('sudo install -o root -g root -m 0755 "$MIHOMO_BIN" "$CORE_BIN"', text)
+
+    def test_refuses_a_user_owned_core(self):
+        if os.geteuid() == 0:
+            self.skipTest("the source is root-owned in this environment")
+        home = pwd.getpwuid(os.geteuid()).pw_dir
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Path(tmp) / "mihomo"
+            shutil.copy("/bin/true", core)
+            core.chmod(0o755)
+            env = dict(os.environ)
+            env["OMAHOMO_SETUP_HOME"] = home
+            env["OMAHOMO_SETUP_MIHOMO"] = str(core)
+            proc = subprocess.run(
+                [str(ROOT / "bin" / "setup-system")],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("root-owned", proc.stderr)
+        self.assertIn("mihomo-bin", proc.stderr)
 
     def test_uninstall_removes_the_unit_rule_and_core(self):
         text = (ROOT / "bin" / "setup-system").read_text()
