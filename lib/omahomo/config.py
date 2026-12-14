@@ -1,7 +1,5 @@
 import json
-import os
 import re
-import tempfile
 from pathlib import Path
 
 from . import dns as dns_config
@@ -1187,7 +1185,6 @@ def build(source, secret, socket_path, mixed_port=0, routing_plan=None, settings
 def build_check(source, secret, socket_path, routing_plan=None, settings=None):
     """A variant safe to run through ``mihomo -t`` while the daemon owns ports."""
     blocks = split_blocks(source)
-    proxies = blocks.get("proxies", "")
     text = build(
         source,
         secret,

@@ -13,7 +13,7 @@ import time
 import urllib.parse
 
 from . import config, nodes, paths
-from .util import atomic_write, read_private_text, read_text
+from .util import atomic_write, read_private_text
 
 MANUAL_ID = "manual"
 MANUAL_NAME = "Мои серверы"

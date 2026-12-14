@@ -2,11 +2,9 @@ import base64
 import json
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 import urllib.parse
-from pathlib import Path
 from support import FakeEnvironment, IsolatedCase, modern_state
 
 from omahomo import commands, nodes, profiles

@@ -12,7 +12,6 @@ selected server) and Bypass LAN (private and local destinations stay direct).
 """
 
 import hashlib
-import ipaddress
 import json
 import re
 import time

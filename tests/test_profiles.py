@@ -107,7 +107,7 @@ class ProfileSubscriptionTests(IsolatedCase):
         env = FakeEnvironment()
         self.patch_environment(env)
         self.write_state(modern_state())
-        fetch = self.patch_fetch(
+        self.patch_fetch(
             (SAMPLE_SUB, headers_for("FirstVPN"), "u1"),
             (SECOND_SUB, headers_for("SecondVPN"), "u2"),
         )
@@ -232,7 +232,7 @@ class ProfileSubscriptionTests(IsolatedCase):
         env = FakeEnvironment()
         self.patch_environment(env)
         self.write_state(modern_state())
-        fetch = self.patch_fetch(
+        self.patch_fetch(
             (SAMPLE_SUB, headers_for("One"), "u1"),
             (SECOND_SUB, headers_for("One"), "u2"),
         )

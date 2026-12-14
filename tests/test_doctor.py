@@ -3,7 +3,7 @@ from unittest import mock
 
 from support import FakeEnvironment, IsolatedCase, modern_state
 
-from omahomo import commands, config, paths, state
+from omahomo import commands, paths
 
 PROFILE = {
     "id": "p1",
@@ -33,7 +33,7 @@ class DoctorTests(IsolatedCase):
         return next(item for item in result["checks"] if item["id"] == check_id)
 
     def test_disabled_tun_is_not_a_failure(self):
-        env = self.prepare(enabled=True)
+        self.prepare(enabled=True)
         result = commands.doctor()
         self.assertTrue(result["ok"])
         self.assertEqual(result["failures"], 0)
@@ -122,7 +122,7 @@ class DoctorTests(IsolatedCase):
         self.assertEqual(item["hint"], "clear-system-proxy")
 
     def test_system_proxy_missing_while_connected_fails(self):
-        env = self.prepare(capture={"socks": True, "system": True, "tun": False}, enabled=True)
+        self.prepare(capture={"socks": True, "system": True, "tun": False}, enabled=True)
         result = commands.doctor()
         item = self.check(result, "system_proxy")
         self.assertEqual(item["state"], "fail")

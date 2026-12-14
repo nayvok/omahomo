@@ -10,10 +10,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parent.parent / "lib"))
 
-from omahomo import commands, manager, paths, state  # noqa: E402
+from omahomo import commands, manager, state  # noqa: E402
 
 
 MAX_OUTPUT_BYTES = 4 * 1024 * 1024
+
 
 def emit(value):
     """Write one response, refusing to hand the shell a huge document.

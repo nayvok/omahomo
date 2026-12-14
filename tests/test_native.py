@@ -366,7 +366,7 @@ class NativeSubscriptionTests(IsolatedCase):
     def test_subscription_can_opt_into_native(self):
         from support import headers_for
 
-        fetch = self.patch_fetch((NATIVE, headers_for("Provider"), "u"))
+        self.patch_fetch((NATIVE, headers_for("Provider"), "u"))
         added = commands.profile_add_subscription("https://example.test/native")
         self.assertEqual(added["profile"]["config_mode"], "managed")
         self.assertNotIn('name: "→ Main"', self.read_config())

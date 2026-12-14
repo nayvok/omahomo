@@ -1,5 +1,4 @@
 import copy
-import json
 import os
 import re
 import time
@@ -7,7 +6,7 @@ from contextlib import contextmanager
 from functools import wraps
 
 from . import config, dns as dns_config, manager, nodes, paths, profiles, routing, state, subscription, sysproxy
-from .util import atomic_write, read_private_text, read_text, run, run_ok, tail
+from .util import atomic_write, read_private_text, run_ok, tail
 
 VALID_MODES = ("socks", "system", "tun")
 CAPTURE_KEYS = state.CAPTURE_KEYS

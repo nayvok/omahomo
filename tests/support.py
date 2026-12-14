@@ -10,7 +10,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 
-from omahomo import commands, config, paths, profiles, state  # noqa: E402
+from omahomo import commands, paths, state  # noqa: E402
 from omahomo import util  # noqa: E402
 
 STATE_KEYS = ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "HOME")

@@ -2,7 +2,7 @@ import unittest
 
 from support import FakeEnvironment, IsolatedCase, headers_for, modern_state
 
-from omahomo import commands, config, paths, profiles, routing, state
+from omahomo import commands, profiles, routing, state
 
 SUB_A = """\
 proxies:
@@ -310,7 +310,7 @@ class MultiVlessTests(IsolatedCase):
         self.assertIn("DOMAIN-SUFFIX,telegram.org,DIRECT", self.read_config())
         self.assertIn("Reality", self.read_config())
         # Switching back to the subscription does not lose the route.
-        switched = commands.profile_use(next(p["id"] for p in profiles.listings(state.load()) if p["kind"] == "subscription"))
+        commands.profile_use(next(p["id"] for p in profiles.listings(state.load()) if p["kind"] == "subscription"))
         self.assertIn("DOMAIN-SUFFIX,telegram.org,DIRECT", self.read_config())
         self.assertIn("A-one", self.read_config())
 

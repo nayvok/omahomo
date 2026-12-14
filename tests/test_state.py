@@ -1,4 +1,3 @@
-import unittest
 
 from support import FakeEnvironment, IsolatedCase, modern_state
 
