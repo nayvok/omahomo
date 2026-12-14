@@ -94,7 +94,8 @@ Item {
   readonly property int port: intValue(connection.port, intValue(settingsState.port, 7890))
   // TUN works when the current process carries the capabilities OR the
   // service is installed and enabled: connecting then starts it with caps.
-  readonly property bool tunReady: !!core.tun_caps || !!core.unit_enabled
+  readonly property bool tunOutdated: core.unit_outdated === true
+  readonly property bool tunReady: !!core.tun_caps || (!!core.unit_enabled && !root.tunOutdated)
   readonly property bool tunIface: !!core.tun_iface
   readonly property string selected: String(connection.selected || settingsState.last_node || "AUTO")
   readonly property string selectedKind: String(connection.selected_kind || "auto")

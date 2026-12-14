@@ -42,6 +42,43 @@ class EnsureRunningTests(IsolatedCase):
         start.assert_called_once()
 
 
+NEW_UNIT = """[Service]
+User=nayvok
+UMask=0077
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=true
+ExecStart="/usr/local/lib/omahomo/mihomo" -d /home/nayvok/.config/omarchy-vpn/mihomo
+"""
+
+OLD_UNIT = """[Service]
+User=nayvok
+ExecStart=/home/nayvok/.local/bin/mihomo -d /home/nayvok/.config/omarchy-vpn/mihomo
+ExecStartPost=-/home/nayvok/.config/omarchy/plugins/x/bin/wait-and-reconcile
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+"""
+
+
+class UnitOutdatedTests(unittest.TestCase):
+    def test_new_unit_is_current(self):
+        self.assertFalse(manager.unit_outdated(NEW_UNIT))
+
+    def test_old_unit_is_flagged(self):
+        self.assertTrue(manager.unit_outdated(OLD_UNIT))
+
+    def test_missing_hardening_is_flagged(self):
+        for line in ("UMask=0077", "NoNewPrivileges=true"):
+            broken = NEW_UNIT.replace(line + "\n", "")
+            self.assertTrue(manager.unit_outdated(broken), line)
+        self.assertTrue(manager.unit_outdated(NEW_UNIT.replace(
+            "CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW",
+            "CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE",
+        )))
+
+    def test_no_unit_is_not_outdated(self):
+        self.assertFalse(manager.unit_outdated(""))
+
+
 class ExitIpTests(IsolatedCase):
     def test_direct_probe_ignores_proxy_environment(self):
         proc = mock.Mock(returncode=0, stdout="203.0.113.7\n")

@@ -454,6 +454,12 @@ journalctl --user -t omarchy-shell -n 100 --no-pager
 omarchy plugin update io.github.nayvok.omahomo
 ```
 
+Releases before 1.8.3 installed a TUN unit that ran a user-writable core and a
+post-start script. After updating from one of them, the panel reports **Set up
+TUN** and Diagnostics reports the unit as outdated until you run it again (or
+run `~/.config/omarchy/plugins/io.github.nayvok.omahomo/bin/omahomo setup`)
+once. Setup replaces the unit with the root-owned-core version.
+
 To remove the plugin and everything it created:
 
 1. Remove the TUN service, its passwordless polkit rule and the root-owned

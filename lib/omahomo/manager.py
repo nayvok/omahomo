@@ -34,6 +34,48 @@ def unit_name():
     return "omarchy-vpn.service"
 
 
+UNIT_CORE = "/usr/local/lib/omahomo/mihomo"
+_unit_cache = (0.0, False)
+
+
+def unit_text():
+    proc = run(["systemctl", "cat", unit_name()], timeout=5)
+    return (proc.stdout or "") if proc.returncode == 0 else ""
+
+
+def unit_outdated(text=None):
+    """Whether the installed unit still has the old, wider setup.
+
+    Releases before 1.8.2 ran a user-writable core with an extra capability
+    and a post-start script. An upgrade that only replaces the plugin leaves
+    that unit in place until the user runs setup again, so surface it.
+    """
+    global _unit_cache
+    if text is None:
+        now = time.monotonic()
+        if now - _unit_cache[0] < 30:
+            return _unit_cache[1]
+    body = unit_text() if text is None else str(text)
+    lines = [line.strip() for line in body.splitlines()]
+    outdated = False
+    if lines:
+        exec_lines = [line for line in lines if line.startswith("ExecStart=")]
+        if not exec_lines or UNIT_CORE not in exec_lines[0]:
+            outdated = True
+        if any(line.startswith("ExecStartPost=") for line in lines):
+            outdated = True
+        if not any(line == "NoNewPrivileges=true" for line in lines):
+            outdated = True
+        if not any(line == "UMask=0077" for line in lines):
+            outdated = True
+        caps = [line for line in lines if line.startswith("CapabilityBoundingSet=")]
+        if not caps or "CAP_NET_BIND_SERVICE" in caps[0]:
+            outdated = True
+    if text is None:
+        _unit_cache = (time.monotonic(), outdated)
+    return outdated
+
+
 def unit_exists():
     proc = run(["systemctl", "cat", unit_name()], timeout=5)
     return proc.returncode == 0

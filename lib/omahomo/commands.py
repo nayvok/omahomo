@@ -846,6 +846,7 @@ def _status(st=None):
             "unit": manager.unit_name(),
             "unit_active": unit_active,
             "unit_enabled": unit_enabled,
+            "unit_outdated": bool(manager.unit_outdated()),
             "tun_caps": bool(caps),
             "tun_iface": manager.tun_iface(),
         },
@@ -2646,8 +2647,18 @@ def doctor():
 
     if not desired.get("tun"):
         _doctor_check(checks, "tun", "off", "not enabled")
+        if manager.unit_exists() and manager.unit_outdated():
+            _doctor_check(checks, "tun_setup", "warn", "service unit is outdated", "tun-setup")
     elif not manager.unit_exists():
         _doctor_check(checks, "tun", "fail", "service not configured", "tun-setup")
+    elif manager.unit_outdated():
+        _doctor_check(
+            checks,
+            "tun_setup",
+            "fail" if desired.get("tun") else "warn",
+            "service unit is outdated",
+            "tun-setup",
+        )
     elif not runtime_enabled:
         _doctor_check(checks, "tun", "ok", "configured (VPN is off)")
     elif not manager.cap_effective():

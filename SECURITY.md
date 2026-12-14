@@ -20,8 +20,10 @@ version, and a minimal reproduction.
   mihomo binary to a root-owned `/usr/local/lib/omahomo/mihomo`, so replacing
   a user-writable file cannot change what the service executes. It refuses a
   core writable by group or others and warns when the core is user-owned, and
-  writes a polkit rule scoped to one unit and one user. It does not grant passwordless
-  root or a wildcard `sudoers` entry.
+  writes a polkit rule scoped to one unit and one user. A unit from a release
+  before 1.8.3 is detected as outdated, reported by Diagnostics and treated as
+  not ready; re-running setup replaces it. It does not grant passwordless root
+  or a wildcard `sudoers` entry.
 
 ## Trust boundaries
 

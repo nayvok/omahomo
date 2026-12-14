@@ -6,6 +6,12 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+## 1.8.4 - 2026-12-14
+
+- The status poll and Diagnostics detect a TUN unit installed by a release
+  before 1.8.3 (user-writable core, post-start script, extra capability).
+  It is treated as not ready and reported until setup is run again, so an
+  upgrade cannot leave the old, wider unit silently active.
 ## 1.8.3 - 2026-12-14
 
 - State, profile cache and generated config are read through a descriptor
