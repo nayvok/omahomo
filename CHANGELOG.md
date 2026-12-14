@@ -6,6 +6,10 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+- `bin/omahomo setup --uninstall` now disables and deletes the TUN unit, its
+  passwordless polkit rule and the root-owned mihomo copy before the plugin
+  directory is removed. The README removal steps use it and list what is
+  deleted and what the user keeps.
 - Provider titles and server names are stripped of `<`, `>`, `&` and control
   characters before they reach the bar tooltip or the panel hero card. Those
   host components may render rich text, so an untrusted name could otherwise

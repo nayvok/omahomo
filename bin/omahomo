@@ -185,7 +185,8 @@ def main(argv=None):
     setting_set.add_argument("key")
     setting_set.add_argument("value")
 
-    sub.add_parser("setup")
+    setup_parser = sub.add_parser("setup")
+    setup_parser.add_argument("--uninstall", action="store_true")
 
     args = parser.parse_args(argv)
     if not args.command:
@@ -388,9 +389,15 @@ def main(argv=None):
                 parser.error("setting subcommand required")
                 return 2
         elif args.command == "setup":
-            commands.prepare()
             script = HERE.parent / "setup-system"
-            os.execv(str(script), [str(script)])
+            argv = [str(script)]
+            if args.uninstall:
+                # Removing the unit and its polkit rule must work before the
+                # plugin directory disappears; prepare() would rewrite config.
+                argv.append("--uninstall")
+            else:
+                commands.prepare()
+            os.execv(str(script), argv)
         else:
             parser.error("unknown command")
             return 2

@@ -453,20 +453,39 @@ omarchy plugin update io.github.nayvok.omahomo
 
 To remove the plugin and everything it created:
 
+1. Remove the TUN service, its passwordless polkit rule and the root-owned
+   core while the plugin directory still exists. The command asks for your
+   administrator password:
+
+   ```bash
+   ~/.config/omarchy/plugins/io.github.nayvok.omahomo/bin/omahomo setup --uninstall
+   ```
+
+2. Remove the plugin:
+
+   ```bash
+   omarchy plugin remove io.github.nayvok.omahomo --yes
+   ```
+
+3. Remove the profiles, settings and caches it kept:
+
+   ```bash
+   rm -r -- ~/.config/omarchy-vpn ~/.cache/omarchy-vpn ~/.local/state/omarchy-vpn
+   ```
+
+Step 1 removes `/etc/systemd/system/omarchy-vpn.service`,
+`/etc/polkit-1/rules.d/50-omarchy-vpn.rules` and `/usr/local/lib/omahomo`.
+The directories in step 3 contain subscriptions, links and profiles; nothing
+deletes them automatically. The mihomo package itself is not removed.
+
+If the plugin directory is already gone, run these commands instead of step 1:
+
 ```bash
-omarchy plugin remove io.github.nayvok.omahomo --yes
-
 sudo systemctl disable --now omarchy-vpn.service 2>/dev/null || true
-sudo rm -f /etc/systemd/system/omarchy-vpn.service
-sudo rm -f /etc/polkit-1/rules.d/50-omarchy-vpn.rules
-sudo rm -rf /usr/local/lib/omahomo
+sudo rm -f -- /etc/systemd/system/omarchy-vpn.service /etc/polkit-1/rules.d/50-omarchy-vpn.rules
+sudo rm -rf -- /usr/local/lib/omahomo
 sudo systemctl daemon-reload
-
-rm -rf ~/.config/omarchy-vpn ~/.cache/omarchy-vpn ~/.local/state/omarchy-vpn
 ```
-
-The user files contain subscriptions, links and profiles. mihomo itself is not
-removed.
 
 ## Contributing
 

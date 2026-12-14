@@ -10,6 +10,27 @@ CORE_DIR="/usr/local/lib/omahomo"
 CORE_BIN="$CORE_DIR/mihomo"
 MIHOMO_BIN="${OMAHOMO_SETUP_MIHOMO:-${OMARCHY_VPN_SETUP_MIHOMO:-$(command -v mihomo || true)}}"
 
+if [[ "${1:-}" == "--uninstall" ]]; then
+  if [[ $# -ne 1 ]]; then
+    echo "usage: setup-system [--uninstall]" >&2
+    exit 2
+  fi
+  echo "Omahomo TUN removal"
+  sudo systemctl disable --now "$UNIT" 2>/dev/null || true
+  sudo rm -f -- "/etc/systemd/system/$UNIT" \
+    /etc/polkit-1/rules.d/50-omarchy-vpn.rules
+  sudo rm -rf -- "$CORE_DIR"
+  sudo systemctl daemon-reload
+  echo "Removed $UNIT, its polkit rule and $CORE_DIR."
+  echo "Profiles and settings in $CONFIG_DIR were kept."
+  exit 0
+fi
+
+if [[ $# -gt 0 ]]; then
+  echo "usage: setup-system [--uninstall]" >&2
+  exit 2
+fi
+
 if ! [[ "$USER_NAME" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
   echo "Unsupported user name: $USER_NAME" >&2
   exit 1

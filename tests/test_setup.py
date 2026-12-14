@@ -14,6 +14,15 @@ class TunSetupTests(unittest.TestCase):
         self.assertIn("NoNewPrivileges=true", text)
         self.assertIn('sudo install -o root -g root -m 0755 "$MIHOMO_BIN" "$CORE_BIN"', text)
 
+    def test_uninstall_removes_the_unit_rule_and_core(self):
+        text = (ROOT / "bin" / "setup-system").read_text()
+        self.assertIn('if [[ "${1:-}" == "--uninstall" ]]', text)
+        self.assertIn('sudo systemctl disable --now "$UNIT"', text)
+        self.assertIn("/etc/polkit-1/rules.d/50-omarchy-vpn.rules", text)
+        self.assertIn('sudo rm -rf -- "$CORE_DIR"', text)
+        cli = (ROOT / "bin" / "omahomo").read_text()
+        self.assertIn('setup_parser.add_argument("--uninstall"', cli)
+
 
 if __name__ == "__main__":
     unittest.main()
