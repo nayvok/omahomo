@@ -6,6 +6,8 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+## 1.8.3 - 2026-12-14
+
 - State, profile cache and generated config are read through a descriptor
   that refuses symlinks, FIFOs and files owned by another user. A planted
   entry is treated as missing instead of being read.
