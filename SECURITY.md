@@ -35,6 +35,9 @@ The helper accepts a subscription URL from the user. A malicious provider can
 still serve a proxy configuration that routes traffic differently; only add
 providers you trust.
 
+Every helper response is capped at 4 MiB. A larger document is replaced by a
+short error instead of being streamed into the long-lived shell process.
+
 A routing profile is native mihomo YAML. Only `rules`, `proxy-groups` and
 `rule-providers` are used; other keys are ignored. The parser rejects YAML
 anchors, aliases, tags, merge keys, block scalars, control characters and

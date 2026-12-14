@@ -6,6 +6,9 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+- Helper responses larger than 4 MiB are replaced by a short error instead
+  of being streamed into the shell process. The exit-IP probe now ignores
+  `~/.curlrc`, accepts only HTTPS and caps the response at 64 KiB.
 - `bin/omahomo setup --uninstall` now disables and deletes the TUN unit, its
   passwordless polkit rule and the root-owned mihomo copy before the plugin
   directory is removed. The README removal steps use it and list what is

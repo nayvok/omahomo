@@ -441,7 +441,13 @@ def test_all(group_name="PROXY"):
 
 
 def exit_ip(port, use_proxy=True):
-    argv = ["curl", "-fsS", "--max-time", "8"]
+    # -q keeps ~/.curlrc out of the request; the fixed HTTPS origin and
+    # response cap keep a hostile proxy from turning the probe into a
+    # download.
+    argv = [
+        "curl", "-q", "-fsS", "--max-time", "8", "--max-filesize", "65536",
+        "--proto", "=https", "--proto-redir", "=https",
+    ]
     if use_proxy:
         argv += ["--proxy", "socks5h://127.0.0.1:%d" % int(port)]
     else:

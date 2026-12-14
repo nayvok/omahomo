@@ -13,8 +13,23 @@ sys.path.insert(0, str(HERE.parent.parent / "lib"))
 from omahomo import commands, manager, paths, state  # noqa: E402
 
 
+MAX_OUTPUT_BYTES = 4 * 1024 * 1024
+
 def emit(value):
-    sys.stdout.write(json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n")
+    """Write one response, refusing to hand the shell a huge document.
+
+    Quickshell collects stdout before the panel sees it, so a multi-megabyte
+    profile or rule list would be allocated in the long-lived shell process.
+    Commands keep their own smaller limits; this is the last-resort cap.
+    """
+    text = json.dumps(value, ensure_ascii=False, sort_keys=True)
+    if len(text.encode("utf-8")) > MAX_OUTPUT_BYTES:
+        text = json.dumps(
+            {"ok": False, "error": "response is too large for the panel"},
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+    sys.stdout.write(text + "\n")
 
 
 def read_stdin_text(quiet=0.25):

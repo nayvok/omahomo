@@ -50,6 +50,10 @@ class ExitIpTests(IsolatedCase):
         argv = run.call_args.args[0]
         self.assertIn("--noproxy", argv)
         self.assertNotIn("--proxy", argv)
+        self.assertEqual(argv[1], "-q")
+        self.assertIn("--max-filesize", argv)
+        self.assertEqual(argv[argv.index("--proto") + 1], "=https")
+        self.assertEqual(argv[-1], "https://ipinfo.io/ip")
 
     def test_proxy_probe_uses_the_local_listener(self):
         proc = mock.Mock(returncode=0, stdout="203.0.113.8\n")

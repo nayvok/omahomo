@@ -1,4 +1,8 @@
+import contextlib
+import io
+import json
 import os
+import runpy
 import subprocess
 import sys
 import time
@@ -151,3 +155,21 @@ class FailureHandlingTests(IsolatedCase):
         body = "\ufeff" + "proxies:\n  - name: One\n    type: vless\nrules:\n  - MATCH,DIRECT\n"
         self.assertEqual(config.detect_format(body), "clash")
         self.assertEqual(config.proxy_names(body), ["One"])
+
+class OutputBoundTests(unittest.TestCase):
+    def _emit(self, value):
+        module = runpy.run_path(str(ROOT / "bin" / "omahomo"), run_name="omahomo_cli")
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            module["emit"](value)
+        return json.loads(buffer.getvalue())
+
+    def test_oversized_helper_response_is_replaced_by_an_error(self):
+        payload = self._emit({"ok": True, "yaml": "x" * (5 * 1024 * 1024)})
+        self.assertFalse(payload["ok"])
+        self.assertIn("too large", payload["error"])
+
+    def test_normal_helper_response_is_unchanged(self):
+        payload = self._emit({"ok": True, "port": 7890})
+        self.assertEqual(payload, {"ok": True, "port": 7890})
+
