@@ -2,7 +2,7 @@ import unittest
 
 from support import FakeEnvironment, IsolatedCase, modern_state
 
-from omahomo import commands, profiles, routing, state
+from omahomo import commands, paths, profiles, routing, state
 
 
 class StateRobustnessTests(IsolatedCase):
@@ -115,6 +115,24 @@ class StateRobustnessTests(IsolatedCase):
         self.assertTrue(profiles.migrate(data))
         self.assertEqual(data["profiles"], [])
         self.assertEqual(data["version"], 4)
+
+
+class SecretFileTests(IsolatedCase):
+    def test_secret_does_not_follow_a_planted_symlink(self):
+        paths.ensure_dirs()
+        victim = paths.config_root() / "victim"
+        victim.write_text("do-not-use")
+        target = paths.secret_file()
+        target.symlink_to(victim)
+
+        value = state.secret()
+
+        self.assertEqual(len(value), 48)
+        self.assertNotEqual(value, "do-not-use")
+        self.assertEqual(victim.read_text(), "do-not-use")
+        self.assertFalse(target.is_symlink())
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(state.secret(), value)
 
 
 class NodeNamePersistenceTests(IsolatedCase):

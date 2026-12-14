@@ -2,6 +2,7 @@ import copy
 import fcntl
 import os
 import secrets
+import stat
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -511,15 +512,41 @@ def clear_error():
         pass
 
 
+def _read_secret(path):
+    """Read the controller secret without following a planted symlink.
+
+    Another process running as the same user can replace the file between
+    calls. O_NOFOLLOW and an owner/type check keep a symlink from turning a
+    user file into the API secret; an invalid entry is replaced later by the
+    atomic create path.
+    """
+    flags = os.O_RDONLY
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError:
+        return ""
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            return ""
+        data = os.read(fd, 129)
+        if len(data) > 128:
+            return ""
+        return data.decode("utf-8", "replace").strip()
+    except OSError:
+        return ""
+    finally:
+        os.close(fd)
+
+
 def secret():
     paths.ensure_dirs()
     path = paths.secret_file()
-    try:
-        value = read_text(path, 128).strip()
-        if value:
-            return value
-    except OSError:
-        pass
+    value = _read_secret(path)
+    if value:
+        return value
     value = secrets.token_hex(24)
     # Two bar instances may create the secret at the same time. Create it
     # atomically and let the loser read the winner's value, so the config and
@@ -527,10 +554,7 @@ def secret():
     try:
         fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
-        try:
-            existing = read_text(path, 128).strip()
-        except OSError:
-            existing = ""
+        existing = _read_secret(path)
         if existing:
             return existing
         atomic_write(path, value + "\n", 0o600)

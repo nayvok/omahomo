@@ -6,6 +6,9 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+- The controller secret is read with `O_NOFOLLOW` and an owner/type check.
+  A symlink planted at `~/.config/omarchy-vpn/mihomo/secret` is replaced
+  instead of being used as the API secret.
 - Helper responses larger than 4 MiB are replaced by a short error instead
   of being streamed into the shell process. The exit-IP probe now ignores
   `~/.curlrc`, accepts only HTTPS and caps the response at 64 KiB.
