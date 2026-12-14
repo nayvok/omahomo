@@ -19,14 +19,14 @@ class TunSetupTests(unittest.TestCase):
         self.assertIn("NoNewPrivileges=true", text)
         self.assertIn('sudo install -o root -g root -m 0755 "$MIHOMO_BIN" "$CORE_BIN"', text)
 
-    def test_refuses_a_user_owned_core(self):
+    def test_refuses_a_group_writable_core(self):
         if os.geteuid() == 0:
             self.skipTest("the source is root-owned in this environment")
         home = pwd.getpwuid(os.geteuid()).pw_dir
         with tempfile.TemporaryDirectory() as tmp:
             core = Path(tmp) / "mihomo"
             shutil.copy("/bin/true", core)
-            core.chmod(0o755)
+            core.chmod(0o775)
             env = dict(os.environ)
             env["OMAHOMO_SETUP_HOME"] = home
             env["OMAHOMO_SETUP_MIHOMO"] = str(core)
@@ -38,7 +38,7 @@ class TunSetupTests(unittest.TestCase):
                 timeout=20,
             )
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("root-owned", proc.stderr)
+        self.assertIn("writable by group", proc.stderr)
         self.assertIn("mihomo-bin", proc.stderr)
 
     def test_uninstall_removes_the_unit_rule_and_core(self):

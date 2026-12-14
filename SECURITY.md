@@ -19,8 +19,8 @@ version, and a minimal reproduction.
   `CAP_NET_ADMIN` and `CAP_NET_RAW`. `bin/setup-system` copies the selected
   mihomo binary to a root-owned `/usr/local/lib/omahomo/mihomo`, so replacing
   a user-writable file cannot change what the service executes. It refuses a
-  core that is not root-owned or is writable by group or others, and writes a
-  polkit rule scoped to one unit and one user. It does not grant passwordless
+  core writable by group or others and warns when the core is user-owned, and
+  writes a polkit rule scoped to one unit and one user. It does not grant passwordless
   root or a wildcard `sudoers` entry.
 
 ## Trust boundaries

@@ -76,10 +76,13 @@ fi
 # swap a user-writable binary before the copy runs with CAP_NET_ADMIN.
 CORE_OWNER="$(stat -c '%u' "$MIHOMO_BIN" 2>/dev/null || echo -1)"
 CORE_MODE="$(stat -c '%a' "$MIHOMO_BIN" 2>/dev/null || echo 777)"
-if [[ "$CORE_OWNER" != "0" ]] || (( (8#$CORE_MODE & 022) != 0 )); then
-  echo "Refusing setup: $MIHOMO_BIN must be root-owned and not writable by group or others." >&2
+if (( (8#$CORE_MODE & 022) != 0 )); then
+  echo "Refusing setup: $MIHOMO_BIN is writable by group or others." >&2
   echo "Install mihomo from the package manager (omarchy pkg aur add mihomo-bin)." >&2
   exit 1
+fi
+if [[ "$CORE_OWNER" != "0" ]]; then
+  echo "Warning: $MIHOMO_BIN is user-owned. Install mihomo-bin for a root-owned core." >&2
 fi
 
 if [[ ! -f "$RUNTIME_DIR/config.yaml" ]]; then
