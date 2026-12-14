@@ -28,6 +28,18 @@ class StateRobustnessTests(IsolatedCase):
         self.assertEqual(st["routing_profiles"], [])
         self.assertIsInstance(st["meta"], dict)
         self.assertIsNone(st["sysproxy"])
+
+    def test_state_file_symlink_is_ignored(self):
+        paths.ensure_dirs()
+        victim = paths.config_root() / "victim.json"
+        victim.write_text('{"version": 8, "settings": {"port": 1234}}')
+        paths.state_file().symlink_to(victim)
+
+        st = state.load()
+
+        self.assertEqual(st["settings"]["port"], 7890)
+        self.assertEqual(victim.read_text(), '{"version": 8, "settings": {"port": 1234}}')
+
         self.assertIsNone(st["subscription"])
 
     def test_broken_state_does_not_break_status(self):

@@ -40,6 +40,11 @@ providers you trust.
 Every helper response is capped at 4 MiB. A larger document is replaced by a
 short error instead of being streamed into the long-lived shell process.
 
+Plugin-owned state, cached profiles and the generated config are read through a
+descriptor opened with `O_NOFOLLOW` and checked for a regular file owned by the
+current user; a symlink or FIFO planted by another process of the same user is
+treated as missing rather than followed.
+
 A routing profile is native mihomo YAML. Only `rules`, `proxy-groups` and
 `rule-providers` are used; other keys are ignored. The parser rejects YAML
 anchors, aliases, tags, merge keys, block scalars, control characters and

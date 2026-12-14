@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import stat
 import subprocess
 import tempfile
 import time
@@ -83,8 +84,37 @@ def read_text(path: Path, limit: int | None = None) -> str:
         return handle.read(limit)
 
 
-def load_json(path: Path, fallback=None):
+def read_private_text(path: Path, limit: int) -> str:
+    """Read a plugin-owned file without following a planted symlink.
+
+    The plugin's state and profile cache live in a 0700 directory, but another
+    process running as the same user can still replace an entry. Open once with
+    O_NOFOLLOW, reject anything that is not a regular file owned by this user,
+    and read at most ``limit + 1`` bytes from that descriptor.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(str(path), flags)
     try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            raise OSError("refusing to read a non-regular or foreign file")
+        if info.st_size > limit:
+            raise OSError("file is larger than the limit")
+        os.set_blocking(fd, True)
+        data = os.read(fd, limit + 1)
+        if len(data) > limit:
+            raise OSError("file is larger than the limit")
+        return data.decode("utf-8", "replace")
+    finally:
+        os.close(fd)
+
+
+def load_json(path: Path, fallback=None, private=False, limit=1024 * 1024):
+    try:
+        if private:
+            raw = read_private_text(path, limit)
+            return json.loads(raw)
         with open(path, "r", encoding="utf-8") as handle:
             value = json.load(handle)
         return value

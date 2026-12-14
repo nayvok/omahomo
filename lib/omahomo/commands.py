@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from functools import wraps
 
 from . import config, dns as dns_config, manager, nodes, paths, profiles, routing, state, subscription, sysproxy
-from .util import atomic_write, read_text, run, run_ok, tail
+from .util import atomic_write, read_private_text, read_text, run, run_ok, tail
 
 VALID_MODES = ("socks", "system", "tun")
 CAPTURE_KEYS = state.CAPTURE_KEYS
@@ -578,7 +578,7 @@ def _ensure_config(source, st=None):
     binary = manager.mihomo_bin()
     expected, check_text = _render_pair(source, st)
     try:
-        current = read_text(paths.config_file())
+        current = read_private_text(paths.config_file(), 16 * 1024 * 1024)
     except OSError:
         current = ""
     if current == expected:
@@ -623,14 +623,14 @@ def _clear(st):
 
 def _snapshot_config():
     try:
-        return read_text(paths.config_file())
+        return read_private_text(paths.config_file(), 16 * 1024 * 1024)
     except OSError:
         return None
 
 
 def _cache_snapshot(profile_id):
     try:
-        return read_text(paths.profile_file(profile_id))
+        return read_private_text(paths.profile_file(profile_id), 16 * 1024 * 1024)
     except (OSError, ValueError):
         return None
 

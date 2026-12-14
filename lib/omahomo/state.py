@@ -416,7 +416,7 @@ _locked = locked
 
 
 def load():
-    raw = load_json(paths.state_file(), {})
+    raw = load_json(paths.state_file(), {}, private=True)
     state = _merge(DEFAULT_STATE, raw if isinstance(raw, dict) else {})
     # Normalise before migrate: the migration code and every reader expect
     # mappings and lists, and the file may have been edited by hand.
@@ -427,7 +427,7 @@ def load():
 
 
 def disk_version():
-    raw = load_json(paths.state_file(), {})
+    raw = load_json(paths.state_file(), {}, private=True)
     try:
         return int((raw or {}).get("version") or 0)
     except (TypeError, ValueError, AttributeError):
@@ -437,7 +437,7 @@ def disk_version():
 def _backup_before_upgrade(new_version):
     path = paths.state_file()
     try:
-        disk = load_json(path, {})
+        disk = load_json(path, {}, private=True)
     except OSError:
         return
     if not isinstance(disk, dict):

@@ -6,6 +6,9 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+- State, profile cache and generated config are read through a descriptor
+  that refuses symlinks, FIFOs and files owned by another user. A planted
+  entry is treated as missing instead of being read.
 - TUN setup refuses a mihomo binary that is not root-owned or is writable
   by group or others. The unit grants `CAP_NET_ADMIN`/`CAP_NET_RAW` to the
   installed copy, so a user-writable download cannot inherit them through

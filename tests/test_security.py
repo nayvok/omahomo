@@ -10,7 +10,7 @@ import unittest
 
 from support import FakeEnvironment, IsolatedCase, ROOT, modern_state
 
-from omahomo import commands, config, manager, nodes, paths, routing, state, subscription
+from omahomo import commands, config, manager, nodes, paths, routing, state, subscription, util
 
 
 class InputLimitTests(IsolatedCase):
@@ -70,6 +70,27 @@ class SubscriptionUrlTests(IsolatedCase):
     def test_subscription_url_must_not_embed_credentials(self):
         with self.assertRaisesRegex(subscription.SubscriptionError, "credentials"):
             subscription.fetch("https://user:pass@example.test/sub")
+
+
+class PrivateReadTests(IsolatedCase):
+    def test_private_read_refuses_a_symlink(self):
+        paths.ensure_dirs()
+        victim = paths.config_root() / "victim.txt"
+        victim.write_text("not for the plugin")
+        link = paths.config_root() / "state.json"
+        link.symlink_to(victim)
+
+        with self.assertRaises(OSError):
+            util.read_private_text(link, 1024)
+        self.assertEqual(victim.read_text(), "not for the plugin")
+
+    def test_private_read_refuses_a_fifo(self):
+        paths.ensure_dirs()
+        fifo = paths.config_root() / "fifo.json"
+        os.mkfifo(fifo)
+
+        with self.assertRaises(OSError):
+            util.read_private_text(fifo, 1024)
 
 
 class RoutingDecodeTests(IsolatedCase):

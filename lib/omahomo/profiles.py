@@ -13,11 +13,12 @@ import time
 import urllib.parse
 
 from . import config, nodes, paths
-from .util import atomic_write, read_text
+from .util import atomic_write, read_private_text, read_text
 
 MANUAL_ID = "manual"
 MANUAL_NAME = "Мои серверы"
 MAX_PROFILES = 500
+MAX_CACHE_BYTES = 16 * 1024 * 1024
 MAX_MANUAL_NODES = 1000
 
 PROFILE_ID = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -249,7 +250,7 @@ def _normalize_profile(profile):
 
 def _copy_legacy_cache(profile_id):
     try:
-        body = read_text(paths.source_file())
+        body = read_private_text(paths.source_file(), MAX_CACHE_BYTES)
     except OSError:
         return
     if not body:
@@ -382,7 +383,7 @@ def source(st, profile=None, materialize=False):
             _write_cache(profile["id"], text)
         return text
     try:
-        text = read_text(paths.profile_file(profile["id"]))
+        text = read_private_text(paths.profile_file(profile["id"]), MAX_CACHE_BYTES)
     except (OSError, ValueError):
         text = ""
     if not text:
@@ -395,7 +396,7 @@ def source(st, profile=None, materialize=False):
             and str(legacy.get("url")) == str(profile.get("url") or "")
         ):
             try:
-                text = read_text(paths.source_file())
+                text = read_private_text(paths.source_file(), MAX_CACHE_BYTES)
             except OSError:
                 text = ""
     if text and materialize:
@@ -416,7 +417,7 @@ def ensure_cache(st, profile=None):
     if not text:
         return False
     try:
-        current = read_text(paths.profile_file(profile["id"]))
+        current = read_private_text(paths.profile_file(profile["id"]), MAX_CACHE_BYTES)
     except (OSError, ValueError):
         current = ""
     if current != text:
