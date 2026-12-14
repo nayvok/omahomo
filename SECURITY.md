@@ -17,27 +17,40 @@ version, and a minimal reproduction.
 - SOCKS5 and the desktop system proxy need no elevated privileges.
 - TUN uses `omarchy-vpn.service`, which runs as the invoking user with
   `CAP_NET_ADMIN` and `CAP_NET_RAW`. `bin/setup-system` requires a root-owned
-  mihomo from the package manager and copies it to
-  `/usr/local/lib/omahomo/mihomo`, so replacing a user-writable file cannot
-  change what the service executes. It refuses a core not owned by root or
-  writable by group or others, and writes a polkit rule scoped to one unit and
-  one user. A unit from a release before 1.8.3 is detected as outdated,
-  reported by Diagnostics and treated as not ready; re-running setup replaces
-  it. It does not grant passwordless root or a wildcard `sudoers` entry.
+  mihomo, preferring `/usr/bin/mihomo` and `/usr/local/bin/mihomo` over `PATH`,
+  and copies it to `/usr/local/lib/omahomo/mihomo`, so replacing a user-writable
+  file cannot change what the service executes. It refuses a core not owned by
+  root, writable by group or others, or located below a directory that is not
+  owned and locked down by root, and writes a polkit rule scoped to one unit,
+  one user and the `start` verb. A unit from a release before 1.8.3 is detected
+  as outdated, reported by Diagnostics and treated as not ready; the helper
+  refuses to start it, and re-running setup replaces it. It does not grant
+  passwordless root or a wildcard `sudoers` entry.
 
 ## Trust boundaries
 
 Subscription bodies, share links, provider titles, routing YAML and routing
 URLs are untrusted input. They are parsed with bounded sizes and never
 executed. The generated mihomo config is validated before it replaces a
-working config; a failed change restores the previous state, config and
-profile cache. URLs and share links are passed to the helper over stdin, not
-argv, and are not written to logs.
+working config; a failed config or profile change restores the previous state,
+generated config and profile cache. Live capture layers are rolled back
+best-effort, and a failed teardown is reported. URLs and share links are passed
+to the helper over stdin, not argv, and are not written to logs.
 
-The helper accepts a subscription URL from the user over HTTPS only. A
-malicious provider can
-still serve a proxy configuration that routes traffic differently; only add
-providers you trust.
+The helper accepts a subscription URL from the user over HTTPS only. It resolves
+the host, refuses local, private, shared, link-local and other non-global
+addresses, and connects direct downloads to the validated address rather than
+resolving the name a second time. Redirect targets are checked and resolved
+before each hop. Inherited `http_proxy`/`https_proxy` settings are ignored;
+when a profile opts into the local mihomo proxy, that proxy performs the final
+CONNECT DNS lookup. A malicious provider can still serve a proxy configuration
+that routes traffic differently; only add providers you trust.
+
+Rule-provider downloads and their redirects, and native provider proxy-group
+health-check URLs, are fetched by mihomo itself and are not checked by the
+helper. Native mode keeps the provider's own health-check URLs, so treat that
+mode as provider-trusted routing configuration. The helper checks the declared
+rule-provider URL's scheme and host text before rendering it.
 
 Every helper response is capped at 4 MiB. A larger document is replaced by a
 short error instead of being streamed into the long-lived shell process.
@@ -56,7 +69,10 @@ current user; a symlink or FIFO planted by another process of the same user is
 treated as missing rather than followed.
 
 Existing state, config, secret, profile and log files are re-tightened to
-`0600` on the next state lock; a symlink is skipped rather than followed.
+`0600` on the next state lock; a symlink is skipped rather than followed. The
+state read limit covers the documented routing-profile limits (256 MiB), so a
+normal state is not mistaken for a missing file; a damaged or unreadable state
+still falls back to defaults.
 
 A routing profile is native mihomo YAML. Only `rules`, `proxy-groups` and
 `rule-providers` are used; other keys are ignored. The parser rejects YAML
@@ -90,8 +106,11 @@ before each hop and must stay on HTTPS and a non-local host.
 **DNS** is user-owned configuration. A resolver chosen there can observe and
 answer every query, so only use resolvers you trust. The app never exposes
 mihomo's DNS `listen` address and strips a profile's `listen` key before
-rendering; a native profile's DNS is used only when the source is **Auto**
-and a profile routing policy (which keeps **Profile rules**) is active.
+rendering. A profile DNS block that uses YAML merge keys or backslash escapes
+is rejected and replaced by the managed block, because line scanning cannot
+prove which keys it contributes. A native profile's DNS is used only when the
+source is **Auto** and a profile routing policy (which keeps **Profile rules**)
+is active.
 Omahomo's own fields are validated and rendered as data, not YAML. **System** mode deliberately delegates resolution to the OS resolver and
 removes TUN's `dns-hijack`. A routing profile's `dns:` block is still ignored:
 routing profiles may be swapped independently of the server profile and are

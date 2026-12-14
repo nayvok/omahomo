@@ -417,6 +417,54 @@ def _block_values(block):
     return values
 
 
+_MERGE_KEY = re.compile(
+    r"""^(?:-\s+)?(?:[&!]\S+\s+)*(?:"<<"|'<<'|<<)\s*:"""
+)
+_EXPLICIT_MERGE_KEY = re.compile(
+    r"""^(?:-\s+)?\?\s*(?:"<<"|'<<'|<<)\s*(?:#.*)?$"""
+)
+
+
+def has_merge_key(block):
+    """Whether a block hides mapping keys behind a YAML ``<<`` merge key.
+
+    The renderer keeps a native profile's ``dns:`` block as text and strips
+    ``listen`` by scanning mapping keys.  YAML merge keys inject keys the
+    scanner never sees (for example ``fallback-filter: &f`` on one line and
+    ``<<: *f`` with a nested ``listen``), so a merged block cannot be trusted
+    as flat DNS configuration.  Anchored merges and quoted/explicit spellings
+    are handled as well.
+    """
+    for raw in str(block or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        rounded = re.sub(r"^-\s+", "", line)
+        if _MERGE_KEY.match(rounded) or _EXPLICIT_MERGE_KEY.match(rounded):
+            return True
+    return False
+
+
+def unsafe_block(block):
+    """Reject YAML that can hide or rewrite a mapping key from the scanner.
+
+    ``listen`` is stripped by reading mapping keys line by line.  Merge keys
+    inject a ``listen`` mapping from an anchor, and a double-quoted key such as
+    ``"\\x6cisten"`` is decoded by YAML to ``listen`` while the scanner still
+    sees a different token.  Both forms are rejected instead of being rendered
+    verbatim.
+    """
+    if has_merge_key(block):
+        return True
+    for raw in str(block or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "\\" in raw:
+            return True
+    return False
+
+
 def usable_block(block):
     """Whether a profile's ``dns:`` block can actually resolve names.
 
@@ -425,6 +473,8 @@ def usable_block(block):
     """
     text = str(block or "")
     if not text.strip() or text.strip() == "dns:":
+        return False
+    if unsafe_block(text):
         return False
     values = _block_values(text)
     if not values:

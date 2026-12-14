@@ -184,6 +184,9 @@ def is_local_host(host):
     value = str(host or "").strip().rstrip(".").lower()
     if not value:
         return True
+    if "%" in value:
+        # IPv6 zone IDs (fe80::1%eth0) are not part of the address itself.
+        value = value.split("%", 1)[0]
     if value.endswith((".localhost", ".local", ".internal", ".home.arpa")):
         return True
     if value == "localhost" or value == "home.arpa":
@@ -196,6 +199,10 @@ def is_local_host(host):
         return False
     return any(
         (
+            # ``is_private`` misses shared address space such as 100.64/10
+            # on newer Python versions; ``not is_global`` also covers it and
+            # every other special-use range that is not reachable publicly.
+            not address.is_global,
             address.is_private,
             address.is_loopback,
             address.is_link_local,

@@ -8,7 +8,24 @@ RUNTIME_DIR="$CONFIG_DIR/mihomo"
 UNIT="omarchy-vpn.service"
 CORE_DIR="/usr/local/lib/omahomo"
 CORE_BIN="$CORE_DIR/mihomo"
-MIHOMO_BIN="${OMAHOMO_SETUP_MIHOMO:-${OMARCHY_VPN_SETUP_MIHOMO:-$(command -v mihomo || true)}}"
+if [[ -n "${OMAHOMO_SETUP_MIHOMO:-${OMARCHY_VPN_SETUP_MIHOMO:-}}" ]]; then
+  MIHOMO_BIN="${OMAHOMO_SETUP_MIHOMO:-${OMARCHY_VPN_SETUP_MIHOMO:-}}"
+else
+  # Prefer the package-manager locations over PATH: ~/.local/bin/mihomo is
+  # commonly earlier in PATH, and the service must run the package core, not
+  # a user-local copy that shadows it. An explicit OMAHOMO_SETUP_MIHOMO still
+  # wins so a package-installed core elsewhere can be selected.
+  MIHOMO_BIN=""
+  for candidate in /usr/bin/mihomo /usr/local/bin/mihomo; do
+    if [[ -x "$candidate" ]]; then
+      MIHOMO_BIN="$candidate"
+      break
+    fi
+  done
+  if [[ -z "$MIHOMO_BIN" ]]; then
+    MIHOMO_BIN="$(command -v mihomo || true)"
+  fi
+fi
 
 if [[ "${1:-}" == "--uninstall" ]]; then
   if [[ $# -ne 1 ]]; then
@@ -16,7 +33,18 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     exit 2
   fi
   echo "Omahomo TUN removal"
-  sudo systemctl disable --now "$UNIT" 2>/dev/null || true
+  # Do not delete the unit while it may still be running with capabilities.
+  # If systemd cannot stop it, abort before removing any files so the user can
+  # inspect the service and retry.
+  if systemctl is-active --quiet "$UNIT" 2>/dev/null \
+     || systemctl is-enabled --quiet "$UNIT" 2>/dev/null \
+     || [[ -e "/etc/systemd/system/$UNIT" || -L "/etc/systemd/system/$UNIT" ]]; then
+    if ! sudo systemctl disable --now "$UNIT"; then
+      echo "Refusing removal: could not stop and disable $UNIT." >&2
+      echo "Inspect 'systemctl status $UNIT' and retry." >&2
+      exit 1
+    fi
+  fi
   sudo rm -f -- "/etc/systemd/system/$UNIT" \
     /etc/polkit-1/rules.d/50-omarchy-vpn.rules
   sudo rm -rf -- "$CORE_DIR"
@@ -95,6 +123,26 @@ if [[ "$CORE_OWNER" != "0" ]]; then
   exit 1
 fi
 
+# A root-owned file inside a user-writable directory is not safe either: the
+# directory owner can unlink/replace it between the checks above and the
+# root-owned copy below (TOCTOU), then the service would run a different
+# binary with capabilities. Require every parent to be root-owned and not
+# group/other writable, so only root can change the source path.
+CORE_PARENT="$(dirname -- "$MIHOMO_BIN")"
+while :; do
+  PARENT_OWNER="$(stat -c '%u' "$CORE_PARENT" 2>/dev/null || echo -1)"
+  PARENT_MODE="$(stat -c '%a' "$CORE_PARENT" 2>/dev/null || echo 777)"
+  if [[ "$PARENT_OWNER" != "0" ]] || (( (8#$PARENT_MODE & 022) != 0 )); then
+    echo "Refusing setup: $MIHOMO_BIN is inside a directory that is not owned and locked down by root." >&2
+    echo "Install mihomo from the package manager (omarchy pkg aur add mihomo-bin)." >&2
+    exit 1
+  fi
+  if [[ "$CORE_PARENT" == "/" ]]; then
+    break
+  fi
+  CORE_PARENT="$(dirname -- "$CORE_PARENT")"
+done
+
 if [[ ! -f "$RUNTIME_DIR/config.yaml" ]]; then
   echo "VPN config is missing. Open the VPN widget and add a subscription first." >&2
   exit 1
@@ -158,6 +206,7 @@ if [[ -d /etc/polkit-1/rules.d ]]; then
 polkit.addRule(function(action, subject) {
   if (action.id == "org.freedesktop.systemd1.manage-units" &&
       action.lookup("unit") == "$UNIT" &&
+      action.lookup("verb") == "start" &&
       subject.user == "$USER_NAME") {
     return polkit.Result.YES;
   }

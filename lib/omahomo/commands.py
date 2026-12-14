@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from functools import wraps
 
 from . import config, dns as dns_config, manager, nodes, paths, profiles, routing, state, subscription, sysproxy
-from .util import atomic_write, read_private_text, run_ok, tail
+from .util import CommandError, atomic_write, read_private_text, run_ok, tail
 
 VALID_MODES = ("socks", "system", "tun")
 CAPTURE_KEYS = state.CAPTURE_KEYS
@@ -116,6 +116,43 @@ def _session_allowed(st):
     if not _runtime(st).get("enabled"):
         return False
     return _same_boot(st) or bool(_settings(st).get("connect_on_login"))
+
+
+def _unit_facts():
+    """Read unit state defensively; diagnostics must survive systemctl errors."""
+    try:
+        facts = manager.unit_facts()
+    except Exception:
+        return {"active": False, "enabled": False, "pid": 0}
+    return facts if isinstance(facts, dict) else {"active": False, "enabled": False, "pid": 0}
+
+
+def _unit_exists():
+    try:
+        return bool(manager.unit_exists())
+    except Exception:
+        return False
+
+
+def _unit_outdated():
+    try:
+        return bool(manager.unit_outdated())
+    except Exception:
+        return False
+
+
+def _unit_active():
+    try:
+        return bool(manager.unit_active())
+    except Exception:
+        return False
+
+
+def _cap_effective(pid=None):
+    try:
+        return bool(manager.cap_effective(pid))
+    except Exception:
+        return False
 
 
 def _normalize_state(st):
@@ -406,21 +443,26 @@ def _enable_system(st, port):
         st["sysproxy"] = sysproxy.enable(port, previous=snap)
         active = sysproxy.state(port).get("active")
     except Exception:
-        _cleanup_system(snap)
-        st["sysproxy"] = None
+        # Keep the snapshot when the rollback itself failed: disconnect or a
+        # retry still needs it to restore the desktop proxy later.
+        st["sysproxy"] = None if _cleanup_system(snap) else snap
         raise
     if not active:
-        _cleanup_system(snap)
-        st["sysproxy"] = None
+        st["sysproxy"] = None if _cleanup_system(snap) else snap
         raise CommandFailure("system proxy could not be enabled")
 
 
 def _cleanup_system(snap):
-    """Remove every proxy setting an interrupted ``enable`` may have written."""
+    """Remove every proxy setting an interrupted ``enable`` may have written.
+
+    Returns True when the desktop was restored. A failed restore must leave
+    ``st["sysproxy"]`` pointing at the snapshot so a later disconnect retries.
+    """
     try:
         sysproxy.disable(snap)
     except Exception:
-        pass
+        return False
+    return True
 
 
 def _revert_capture(st, previous, snapshot):
@@ -434,17 +476,21 @@ def _revert_capture(st, previous, snapshot):
         pass
     try:
         if previous["tun"]:
-            if not manager.tun_iface() and manager.cap_effective():
+            if not manager.tun_iface() and _cap_effective():
                 manager.set_tun(True)
         elif manager.tun_iface():
             manager.set_tun(False)
     except Exception:
         pass
-    st["sysproxy"] = copy.deepcopy(snapshot)
     try:
         if previous["system"]:
+            st["sysproxy"] = copy.deepcopy(snapshot)
             _enable_system(st, port)
         else:
+            # A failed attempt may have enabled the system proxy.  Remove it
+            # with the snapshot created by that attempt; replacing the record
+            # with the pre-attempt one first would make _disable_system a
+            # no-op and leave the desktop pointing at the local port.
             if sysproxy.state(port).get("active"):
                 _disable_system(st, port)
             st["sysproxy"] = copy.deepcopy(snapshot)
@@ -463,7 +509,7 @@ def _apply_capture(st, layers, previous=None, snapshot=None):
     layers = state.normalize_layers(layers)
     if not any(layers.values()):
         raise CommandFailure("at least one capture layer must stay enabled")
-    if layers["tun"] and not manager.cap_effective():
+    if layers["tun"] and not _cap_effective():
         raise CommandFailure("TUN needs CAP_NET_ADMIN; run the service setup")
     if previous is None:
         previous = _capture_active(st)
@@ -544,6 +590,20 @@ def _teardown(st):
     except Exception as exc:
         errors.append("listener: %s" % exc)
     return errors
+
+
+def _raise_teardown_failure(st_before, errors):
+    """Abort a command that also had to disconnect, without hiding the failure.
+
+    The state passed in is the last consistent snapshot; the layer teardown
+    may have already changed live settings, so keep the snapshot (and its
+    sysproxy ownership record) and report why the command did not complete.
+    """
+    message = ("could not turn off: " + "; ".join(errors))[:600]
+    _meta(st_before)["last_error"] = message
+    _meta(st_before)["last_error_at"] = int(time.time())
+    state.save(st_before)
+    raise CommandFailure(message)
 
 
 def _reapply_runtime(st):
@@ -725,6 +785,15 @@ def _reload_quietly():
         pass
 
 
+def _rollback_refresh(before_state, before_config, caches_before):
+    """Undo a multi-profile refresh: state, config, caches and the core."""
+    state.save(before_state)
+    _restore_config(before_config)
+    for profile_id, cached in caches_before.items():
+        _restore_cache(profile_id, cached)
+    _reload_quietly()
+
+
 def _commit_and_reload(st, previous_state, previous_config):
     if not manager.controller_up():
         return
@@ -829,10 +898,10 @@ def _status(st=None):
     routing_status["provider_selected"] = routing_status["source"] == "provider"
     if active_public:
         active_public["config_mode"] = effective_mode
-    unit_facts = manager.unit_facts()
+    unit_facts = _unit_facts()
     unit_active = bool(unit_facts.get("active"))
     unit_enabled = bool(unit_facts.get("enabled"))
-    caps = manager.cap_effective(unit_facts.get("pid")) if api_up else False
+    caps = _cap_effective(unit_facts.get("pid")) if api_up else False
     dns_status = _dns_status(st, source_text)
     return {
         "ok": True,
@@ -845,7 +914,7 @@ def _status(st=None):
             "unit": manager.unit_name(),
             "unit_active": unit_active,
             "unit_enabled": unit_enabled,
-            "unit_outdated": bool(manager.unit_outdated()),
+            "unit_outdated": _unit_outdated(),
             "tun_caps": bool(caps),
             "tun_iface": manager.tun_iface(),
         },
@@ -922,13 +991,15 @@ def connect(mode=None):
     layers = state.layers_from_mode(mode) if mode else _layers(st)
     _ensure_ready(st)
     port = _port(st)
-    manager.set_rule_mode()
-    manager.set_mixed_port(port)
-    api_obj = manager.api()
-    _select_existing(st, api_obj)
+    # Record what was live before this attempt changes anything. A failure
+    # after the listener is opened must not leave a half-connected stack.
     previous = _capture_active(st)
     snapshot = copy.deepcopy(st.get("sysproxy"))
     try:
+        manager.set_rule_mode()
+        manager.set_mixed_port(port)
+        api_obj = manager.api()
+        _select_existing(st, api_obj)
         _apply_capture(st, layers, previous, snapshot)
     except Exception:
         # _apply_capture already restored ``previous``. Tearing the restored
@@ -943,7 +1014,10 @@ def connect(mode=None):
         raise
     _runtime(st)["enabled"] = True
     _runtime(st)["boot_id"] = state.boot_id()
-    _runtime(st)["manager"] = "systemd" if manager.unit_active() else "process"
+    # _ensure_ready already recorded how the core was started. Asking systemd
+    # again here would turn a transient systemctl failure into an error after
+    # the capture is already live, leaving the state file saying disconnected.
+    _runtime(st)["manager"] = str(_runtime(st).get("manager") or "process")
     _meta(st)["exit_ip"] = ""
     _meta(st)["exit_ip_at"] = 0
     _clear(st)
@@ -1533,10 +1607,13 @@ def profile_remove(profile_id):
     before_state = copy.deepcopy(st)
     before_config = _snapshot_config()
     remaining = [item for item in st.get("profiles", []) if item.get("id") != profile_id]
+    if not remaining:
+        errors = _teardown(st)
+        if errors:
+            _raise_teardown_failure(before_state, errors)
+        _runtime(st)["enabled"] = False
     try:
         if not remaining:
-            _runtime(st)["enabled"] = False
-            _teardown(st)
             profiles.drop(st, profile_id)
             previous_state, previous_config = _activate(st, None)
         else:
@@ -1617,19 +1694,23 @@ def profile_refresh_all():
     caches_before = {item["id"]: _cache_snapshot(item["id"]) for item in subs}
     updated = []
     failed = []
-    for profile in subs:
-        try:
-            _body, source, headers, _final_url, meta = _fetch_subscription_source(st, profile)
-            if source is None:
-                profile["last_checked"] = int(time.time())
+    try:
+        for profile in subs:
+            try:
+                _body, source, headers, _final_url, meta = _fetch_subscription_source(st, profile)
+                if source is None:
+                    profile["last_checked"] = int(time.time())
+                    continue
+            except Exception as exc:
+                failed.append({"id": profile["id"], "error": str(exc)})
                 continue
-        except Exception as exc:
-            failed.append({"id": profile["id"], "error": str(exc)})
-            continue
-        profiles.upsert_subscription(st, profile["url"], source, headers, meta)
-        updated.append(profile["id"])
-    active_id = st.get("active_profile") or ""
-    state.save(st)
+            profiles.upsert_subscription(st, profile["url"], source, headers, meta)
+            updated.append(profile["id"])
+        active_id = st.get("active_profile") or ""
+        state.save(st)
+    except Exception:
+        _rollback_refresh(before_state, before_config, caches_before)
+        raise
     if bool(updated) and active_id in updated and manager.controller_up():
         try:
             _commit_source(_source(st), st)
@@ -1639,13 +1720,12 @@ def profile_refresh_all():
             _meta(st)["exit_ip_at"] = 0
             state.save(st)
         except Exception as exc:
-            state.save(before_state)
-            _restore_config(before_config)
-            for profile_id, cached in caches_before.items():
-                _restore_cache(profile_id, cached)
-            _reload_quietly()
+            _rollback_refresh(before_state, before_config, caches_before)
+            rolled_back = list(updated)
+            updated = []
+            for profile_id in rolled_back:
+                failed.append({"id": profile_id, "error": str(exc)})
             st = copy.deepcopy(before_state)
-            failed.append({"id": active_id, "error": str(exc)})
     result = _status(st)
     result["summary"] = {"updated": updated, "failed": failed}
     return result
@@ -1670,8 +1750,16 @@ def _refresh_routing_due(st, now, boot, forced):
     except Exception as exc:
         state.save(before_state)
         _restore_config(before_config)
-        result["failed"].append({"id": active, "error": str(exc)})
-        result["updated"] = [item for item in result["updated"] if item != active]
+        # The caller builds its status document from this mapping; keep the
+        # in-memory state in step with the rollback on disk.
+        st.clear()
+        st.update(copy.deepcopy(before_state))
+        rolled_back = list(result["updated"])
+        result["updated"] = []
+        for profile_id in rolled_back:
+            result["failed"].append({"id": profile_id, "error": str(exc)})
+        if not rolled_back:
+            result["failed"].append({"id": active, "error": str(exc)})
     return result
 
 
@@ -1712,21 +1800,25 @@ def profile_refresh_due(startup=False):
         before_state = copy.deepcopy(st)
         before_config = _snapshot_config()
         caches_before = {item["id"]: _cache_snapshot(item["id"]) for item in due}
-        for profile in due:
-            try:
-                _body, source, headers, _final_url, meta = _fetch_subscription_source(st, profile)
-                if source is None:
-                    profile["last_checked"] = now
+        try:
+            for profile in due:
+                try:
+                    _body, source, headers, _final_url, meta = _fetch_subscription_source(st, profile)
+                    if source is None:
+                        profile["last_checked"] = now
+                        continue
+                except Exception as exc:
+                    failed.append({"id": profile["id"], "error": str(exc)})
                     continue
-            except Exception as exc:
-                failed.append({"id": profile["id"], "error": str(exc)})
-                continue
-            profiles.upsert_subscription(st, profile["url"], source, headers, meta)
-            updated.append(profile["id"])
-        if forced and not failed:
-            state_meta["startup_refresh_boot"] = boot
-        active_id = st.get("active_profile") or ""
-        state.save(st)
+                profiles.upsert_subscription(st, profile["url"], source, headers, meta)
+                updated.append(profile["id"])
+            if forced and not failed:
+                state_meta["startup_refresh_boot"] = boot
+            active_id = st.get("active_profile") or ""
+            state.save(st)
+        except Exception:
+            _rollback_refresh(before_state, before_config, caches_before)
+            raise
         if bool(updated) and active_id in updated and manager.controller_up():
             try:
                 _commit_source(_source(st), st)
@@ -1736,13 +1828,12 @@ def profile_refresh_due(startup=False):
                 _meta(st)["exit_ip_at"] = 0
                 state.save(st)
             except Exception as exc:
-                state.save(before_state)
-                _restore_config(before_config)
-                for profile_id, cached in caches_before.items():
-                    _restore_cache(profile_id, cached)
-                _reload_quietly()
+                _rollback_refresh(before_state, before_config, caches_before)
+                rolled_back = list(updated)
+                updated = []
+                for profile_id in rolled_back:
+                    failed.append({"id": profile_id, "error": str(exc)})
                 st = copy.deepcopy(before_state)
-                failed.append({"id": active_id, "error": str(exc)})
 
     routing_forced = (
         bool(startup)
@@ -1773,6 +1864,8 @@ def profile_add_links(text):
     outcome = profiles.add_links(st, text)
     if outcome["added"] == 0:
         if outcome.get("duplicates") and not outcome["errors"]:
+            _clear(st)
+            state.save(st)
             result = _status(st)
             result["summary"] = {
                 "kind": "links",
@@ -1820,8 +1913,10 @@ def profile_remove_node(profile_id, node):
         outcome = profiles.remove_node(st, profile_id, node)
         if outcome["dropped"]:
             if not st.get("profiles"):
+                errors = _teardown(st)
+                if errors:
+                    _raise_teardown_failure(before_state, errors)
                 _runtime(st)["enabled"] = False
-                _teardown(st)
             previous_state, previous_config = _activate(st, profiles.active(st))
             _clear(st)
             if manager.controller_up():
@@ -2153,6 +2248,8 @@ def routing_remove(profile_id):
     if was_selected:
         _meta(st)["routing_error"] = ""
         _routing_apply(st, before_state, before_config)
+    else:
+        state.save(st)
     return _status(st)
 
 
@@ -2179,6 +2276,10 @@ def routing_reset(profile_id):
 @mutating
 def routing_refresh(profile_id=None):
     st = _load()
+    if not profile_id:
+        profile_id = routing.selected(st)
+    if profile_id in routing.BUILTIN_IDS:
+        raise CommandFailure("built-in routing cannot be refreshed")
     before_state = copy.deepcopy(st)
     before_config = _snapshot_config()
     try:
@@ -2565,7 +2666,10 @@ def doctor():
         _doctor_check(checks, "mihomo", "fail", "not found", "install-core")
     else:
         _doctor_check(checks, "mihomo", "ok", binary)
-        ok, out, err = run_ok([binary, "-v"], timeout=5)
+        try:
+            ok, out, err = run_ok([binary, "-v"], timeout=5)
+        except CommandError:
+            ok, out, err = False, "", ""
         line = next(iter((out or err or "").splitlines()), "")
         match = re.search(r"v?(\d+\.\d+\.\d+)", line)
         if ok:
@@ -2608,7 +2712,7 @@ def doctor():
         _doctor_check(checks, "capture", "fail", "none", "enable-capture")
 
     if controller:
-        kind = "systemd" if manager.unit_active() else "process"
+        kind = "systemd" if _unit_active() else "process"
         _doctor_check(checks, "controller", "ok", "running (%s)" % kind)
     elif runtime_enabled:
         _doctor_check(checks, "controller", "fail", "not responding", "reconnect")
@@ -2646,11 +2750,11 @@ def doctor():
 
     if not desired.get("tun"):
         _doctor_check(checks, "tun", "off", "not enabled")
-        if manager.unit_exists() and manager.unit_outdated():
+        if _unit_exists() and _unit_outdated():
             _doctor_check(checks, "tun_setup", "warn", "service unit is outdated", "tun-setup")
-    elif not manager.unit_exists():
+    elif not _unit_exists():
         _doctor_check(checks, "tun", "fail", "service not configured", "tun-setup")
-    elif manager.unit_outdated():
+    elif _unit_outdated():
         _doctor_check(
             checks,
             "tun_setup",
@@ -2660,7 +2764,7 @@ def doctor():
         )
     elif not runtime_enabled:
         _doctor_check(checks, "tun", "ok", "configured (VPN is off)")
-    elif not manager.cap_effective():
+    elif not _cap_effective():
         _doctor_check(checks, "tun", "fail", "capabilities missing", "tun-setup")
     elif not manager.tun_iface():
         _doctor_check(checks, "tun", "fail", "interface absent", "reconnect")

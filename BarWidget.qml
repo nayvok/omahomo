@@ -709,6 +709,11 @@ Panel {
         keys.push("details-delete-remove")
         keys.push("details-delete-keep")
       }
+    } else if (page === 3) {
+      keys.push("add-back")
+      if (root.vpn && root.vpn.lastError !== "") keys.push("add-dismiss")
+      keys.push("add-input")
+      keys.push("add-submit")
     } else if (page === 4) {
       keys.push("advanced-back")
       keys.push("advanced-port")
@@ -892,7 +897,7 @@ Panel {
   }
 
   function setPageCursorKey(key) {
-    if (page === 0 || page === 3 || key === "") return
+    if (page === 0 || key === "") return
     pageCursorKey = String(key)
     cursorActive = true
   }
@@ -1000,6 +1005,16 @@ Panel {
       page = 4
     } else if (key === "settings-dns") {
       root.openDnsPage()
+    } else if (key === "add-back") {
+      page = root.addFromMain ? 0 : 1
+      root.addFromMain = false
+      root.focusContent()
+    } else if (key === "add-dismiss") {
+      if (root.vpn) root.vpn.dismissError()
+    } else if (key === "add-input") {
+      root.focusPageField("add-input", content ? content.addInput : null)
+    } else if (key === "add-submit") {
+      root.submitAdd()
     } else if (key === "dns-back") {
       page = 1
       root.focusContent()
@@ -1756,7 +1771,7 @@ Panel {
     var summary = root.routingDetailRulesets()
     var sets = Number(summary.sets || 0)
     if (sets === 0) return ""
-    var line = root.t("vpn.routingRuleSetsSummary", "%1 sets · %2 cached")
+    var line = root.t("vpn.routingRuleSetsSummary", "sets: %1 · cached: %2")
       .arg(String(sets)).arg(String(Number(summary.cached || 0)))
     var next = Number(summary.next_update || 0)
     if (next > Date.now() / 1000) {
@@ -1810,7 +1825,7 @@ Panel {
     if (!group) return ""
     var parts = [String(group.type || "select")]
     if (group.include_all) parts.push(root.t("vpn.routingGroupAllNodes", "all nodes"))
-    else parts.push(root.t("vpn.routingGroupMembers", "%1 members").arg(String(Number(group.member_count || 0))))
+    else parts.push(root.t("vpn.routingGroupMembers", "members: %1").arg(String(Number(group.member_count || 0))))
     if (group.hidden) parts.push(root.t("vpn.routingGroupHidden", "hidden"))
     if (String(group.default_selected || "") !== "")
       parts.push(root.t("vpn.routingGroupDefault", "default: %1").arg(String(group.default_selected)))
@@ -2085,7 +2100,7 @@ Panel {
 
   function routingCheckSummary(data) {
     var counts = data && data.counts ? data.counts : ({})
-    return root.t("vpn.routingCheckOk", "OK · %1 rules · %2 sets · %3 groups")
+    return root.t("vpn.routingCheckOk", "OK · rules: %1 · sets: %2 · groups: %3")
       .arg(String(Number(counts.rules || 0)))
       .arg(String(Number(counts.providers || 0)))
       .arg(String(Number(counts.groups || 0)))
@@ -2100,6 +2115,8 @@ Panel {
     root.routingCheckRunning = true
     content.routingValidateProcess.inputText = root.routingEditYaml
     content.routingValidateProcess.command = [root.vpn.helper, "routing", "validate", "--stdin"]
+    // onStarted closes stdin later; Process remembers that across runs.
+    content.routingValidateProcess.stdinEnabled = true
     content.routingValidateProcess.running = true
   }
 
@@ -7176,6 +7193,9 @@ Panel {
                 fontSize: Style.font.bodySmall
                 bordered: true
                 verticalPadding: Style.space(6)
+                hasCursor: root.cursorActive && root.pageCursorKey === "add-back"
+                onHovered: function(on) { if (on) root.setPageCursorKey("add-back") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(addBack)
                 onClicked: {
                   root.page = root.addFromMain ? 0 : 1
                   root.addFromMain = false
@@ -7214,12 +7234,16 @@ Panel {
               }
 
               Button {
+                id: addDismiss
                 text: root.t("vpn.dismiss", "Dismiss")
                 foreground: root.foreground
                 fontFamily: root.fontFamily
                 fontSize: Style.font.caption
                 verticalPadding: Style.space(5)
                 bordered: true
+                hasCursor: root.cursorActive && root.pageCursorKey === "add-dismiss"
+                onHovered: function(on) { if (on) root.setPageCursorKey("add-dismiss") }
+                onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(addDismiss)
                 onClicked: if (root.vpn) root.vpn.dismissError()
               }
             }
@@ -7240,7 +7264,8 @@ Panel {
               width: parent.width
               height: Style.space(132)
               color: "transparent"
-              borderSpec: Border.controlSpec(addInput.activeFocus ? "focus" : "normal", root.foreground, root.accent)
+              borderSpec: Border.controlSpec(addInput.activeFocus ? "focus"
+                : (root.cursorActive && root.pageCursorKey === "add-input" ? "hover-cursor" : "normal"), root.foreground, root.accent)
               radius: Style.cornerRadius
 
               TextArea {
@@ -7268,9 +7293,7 @@ Panel {
                   root.addDraft = text
                 }
                 Keys.onEscapePressed: function(event) {
-                  root.page = root.addFromMain ? 0 : 1
-                  root.addFromMain = false
-                  root.focusContent()
+                  root.leavePageField("add-input", addInput)
                   event.accepted = true
                 }
               }
@@ -7282,8 +7305,8 @@ Panel {
 
               Rectangle {
                 visible: root.addDraft.trim() !== ""
-                height: Style.space(24)
-                width: kindLabel.implicitWidth + Style.space(18)
+                Layout.preferredHeight: Style.space(24)
+                Layout.preferredWidth: kindLabel.implicitWidth + Style.space(18)
                 radius: height / 2
                 color: {
                   var kind = root.addInputKind(root.addDraft)
@@ -7306,6 +7329,7 @@ Panel {
             }
 
             Button {
+              id: addSubmit
               width: parent.width
               text: root.vpn && root.vpn.adding
                 ? root.t("vpn.adding", "Adding…")
@@ -7318,6 +7342,9 @@ Panel {
               verticalPadding: Style.space(9)
               enabled: root.addDraft.trim() !== "" && !(root.vpn && root.vpn.busy)
               opacity: enabled ? 1 : 0.55
+              hasCursor: root.cursorActive && root.pageCursorKey === "add-submit"
+              onHovered: function(on) { if (on) root.setPageCursorKey("add-submit") }
+              onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(addSubmit)
               onClicked: root.submitAdd()
             }
           }

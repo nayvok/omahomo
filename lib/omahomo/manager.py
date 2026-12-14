@@ -36,6 +36,7 @@ def unit_name():
 
 
 UNIT_CORE = "/usr/local/lib/omahomo/mihomo"
+UNIT_OUTDATED_ERROR = "mihomo system service is outdated; run the TUN setup again"
 _unit_cache = (0.0, False)
 
 
@@ -164,23 +165,39 @@ def _cmdline(pid):
     return [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
 
 
-def _looks_like_mihomo(args):
+def _mihomo_executables():
+    """Absolute paths this helper may have started mihomo from.
+
+    The user-level core comes from ``mihomo_bin()``; the systemd unit runs the
+    root-owned copy at ``UNIT_CORE``. Both are legitimate instances of this
+    plugin, and a process check that only knows the first one makes
+    ``process_pid()``/``cap_effective()`` fail in TUN mode.
+    """
+    binaries = {os.path.realpath(UNIT_CORE)}
+    binary = mihomo_bin()
+    if binary:
+        binaries.add(os.path.realpath(binary))
+    return binaries
+
+
+def _looks_like_mihomo(args, pid=None):
     """Whether an argv really is our mihomo instance.
 
     A stale PID file may point at an unrelated process after a reboot. Never
-    signal a PID before checking its command line against the binary and the
-    runtime directory this helper uses.
+    signal a PID before checking its executable, arguments and the runtime
+    directory this helper uses. When a PID is available, ``/proc/<pid>/exe`` is
+    authoritative: argv[0] is caller-controlled and cannot prove identity.
     """
     if not args:
         return False
-    binary = mihomo_bin()
-    if not binary:
-        return False
     try:
-        same_exe = os.path.realpath(args[0]) == os.path.realpath(binary)
-    except OSError:
-        same_exe = False
-    if not same_exe:
+        if pid is None:
+            executable = os.path.realpath(args[0])
+        else:
+            executable = os.path.realpath("/proc/%d/exe" % int(pid))
+    except (OSError, ValueError, TypeError):
+        return False
+    if executable not in _mihomo_executables():
         return False
     try:
         index = args.index("-d")
@@ -196,7 +213,7 @@ def _looks_like_mihomo(args):
 
 
 def _pid_is_mihomo(pid):
-    return _process_alive(pid) and _looks_like_mihomo(_cmdline(pid))
+    return _process_alive(pid) and _looks_like_mihomo(_cmdline(pid), pid)
 
 
 def _kill_process(pid, sig=signal.SIGTERM):
@@ -302,6 +319,11 @@ def start_process():
 def start_systemd():
     if not unit_exists():
         raise RuntimeError("mihomo system service is not configured")
+    if unit_outdated():
+        # Diagnose and the panel already treat an old unit as not ready. Do
+        # not defeat that by starting it from the helper on connect/reconcile:
+        # the pre-1.8.3 unit executes a user-writable core with capabilities.
+        raise RuntimeError(UNIT_OUTDATED_ERROR)
     proc = run(["systemctl", "start", "--no-ask-password", unit_name()], timeout=15)
     if proc.returncode != 0:
         raise RuntimeError((proc.stderr or proc.stdout or "systemctl start failed").strip())
@@ -312,6 +334,8 @@ def start_systemd():
 
 def ensure_running():
     if controller_up():
+        if unit_active() and unit_outdated():
+            raise RuntimeError(UNIT_OUTDATED_ERROR)
         if controller_ready():
             return "systemd" if unit_active() else "process"
         _wait_for(controller_ready, timeout=5)
@@ -512,7 +536,12 @@ def exit_ip(port, use_proxy=True):
         "--proto", "=https", "--proto-redir", "=https",
     ]
     if use_proxy:
-        argv += ["--proxy", "socks5h://127.0.0.1:%d" % int(port)]
+        # NO_PROXY/no_proxy from the session would let curl skip the explicit
+        # local proxy and report the real address. Clear the bypass list.
+        argv += [
+            "--proxy", "socks5h://127.0.0.1:%d" % int(port),
+            "--noproxy", "",
+        ]
     else:
         # TUN captures traffic; an inherited http(s)_proxy would send the probe
         # somewhere else and report the wrong address or a false failure.

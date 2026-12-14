@@ -111,8 +111,9 @@ SAFE_NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 SAFE_GROUP_TARGET = re.compile(r"^[^,\r\n]{1,120}$")
 SAFE_GEO = re.compile(r"^[a-z0-9._-]{1,80}$")
 RULE_TYPE = re.compile(r"^[A-Z][A-Z0-9-]{0,31}$")
-UNSAFE_SCALAR = re.compile(r"(^|:\s*|\-\s*)[&*!]\S")
-BLOCK_SCALAR = re.compile(r"(^|:\s*|\-\s*)[|>]\s*$")
+MERGE_KEY = re.compile(r"""^\s*(?:-\s+)?(?:[&!]\S+\s+)*(?:"<<"|'<<'|<<)\s*:""")
+EXPLICIT_MERGE_KEY = re.compile(r"""^\s*(?:-\s+)?\?\s*(?:"<<"|'<<'|<<)\s*(?:#.*)?$""")
+SPACED_KEY = re.compile(r"^\s*(?:-\s+)?[A-Za-z][A-Za-z0-9_-]*\s+:(?:\s|$)")
 
 
 class RoutingError(RuntimeError):
@@ -255,16 +256,99 @@ def _shift_block(key, block):
     return "%s:\n%s\n" % (key, "\n".join(shifted).rstrip())
 
 
+def _line_has_unsafe_yaml(line):
+    """Detect YAML syntax the line parser cannot see, beyond quoted scalars.
+
+    The routing importer reads groups and providers line by line and keeps the
+    group text verbatim in the generated config.  A key written as
+    ``"url": ...``, an explicit ``? url`` key, an anchor or tag at the start of
+    an indented line, or a block scalar indicator with chomping (``|+``,
+    ``|-``) looked like an ordinary line to the scanner while mihomo still
+    applied it.  Walk the line instead, distinguishing quoted scalars and flow
+    collections from plain scalars, and reject those constructs.
+    """
+    text = str(line)
+    length = len(text)
+    index = 0
+    while index < length and text[index] == " ":
+        index += 1
+    flow = 0
+    at_start = True
+    while index < length:
+        char = text[index]
+        if char == "#" and (index == 0 or text[index - 1].isspace()):
+            break
+        if char in "'\"" and at_start:
+            quote = char
+            index += 1
+            while index < length:
+                current = text[index]
+                if quote == '"' and current == "\\":
+                    index += 2
+                    continue
+                if quote == "'" and current == "'" and index + 1 < length and text[index + 1] == "'":
+                    index += 2
+                    continue
+                if current == quote:
+                    index += 1
+                    break
+                index += 1
+            else:
+                # A multiline quoted scalar cannot be validated line by line.
+                return False
+            following = index
+            while following < length and text[following] == " ":
+                following += 1
+            if flow == 0 and following < length and text[following] == ":":
+                return True
+            at_start = False
+            continue
+        if char in "[{" and at_start:
+            flow += 1
+            at_start = True
+            index += 1
+            continue
+        if char in "]}" and flow:
+            flow -= 1
+            at_start = False
+            index += 1
+            continue
+        if char == ",":
+            if flow:
+                at_start = True
+            index += 1
+            continue
+        if char == ":":
+            if index + 1 >= length or text[index + 1].isspace() or text[index + 1] in "[{":
+                at_start = True
+            index += 1
+            continue
+        if char in "-?" and at_start and (index + 1 >= length or text[index + 1].isspace()):
+            if char == "?":
+                return True
+            at_start = True
+            index += 1
+            continue
+        if char.isspace():
+            index += 1
+            continue
+        if at_start and char in "&*!|>":
+            return True
+        at_start = False
+        index += 1
+    return False
+
+
 def _reject_unsafe_yaml(text):
     for number, line in enumerate(text.split("\n"), 1):
         if "\t" in line:
             raise RoutingError("routing yaml line %d contains a tab" % number)
-        if any(ord(char) < 32 and char not in "\n\r" for char in line):
+        if any(ord(char) < 32 or ord(char) == 127 for char in line):
             raise RoutingError("routing yaml contains control characters")
-        if UNSAFE_SCALAR.search(line) or BLOCK_SCALAR.search(line):
-            raise RoutingError("routing yaml uses an unsupported YAML feature on line %d" % number)
-        if line.lstrip().startswith("<<:"):
+        if MERGE_KEY.match(line) or EXPLICIT_MERGE_KEY.match(line):
             raise RoutingError("routing yaml uses unsupported merge keys")
+        if _line_has_unsafe_yaml(line) or SPACED_KEY.match(line):
+            raise RoutingError("routing yaml uses an unsupported YAML feature on line %d" % number)
 
 
 def _https_url(value, label="url"):
@@ -273,6 +357,12 @@ def _https_url(value, label="url"):
         raise RoutingError("routing %s is missing or too long" % label)
     if re.search(r"[\x00-\x20\x7f]", text):
         raise RoutingError("routing %s contains whitespace" % label)
+    if "\\" in text:
+        # YAML double-quoted scalars accept escapes JSON does not (for example
+        # ``\x6c``); parsing one with a JSON fallback can validate a public
+        # host while mihomo later decodes ``localhost``.  Reject backslashes
+        # instead of trying to emulate every YAML escape.
+        raise RoutingError("routing %s contains unsupported characters" % label)
     parsed = urllib.parse.urlsplit(text)
     if parsed.scheme != "https" or not parsed.netloc:
         raise RoutingError("routing %s must be https" % label)
@@ -547,6 +637,12 @@ def _parse_plain_rules(lines):
 
 def _entry_lines(block):
     body = _clean_lines(block)
+    for line in body:
+        # A flow-style entry mixed into a block-style list is not normalised
+        # (the normaliser only handles an all-flow block) and would bypass the
+        # field scanner while mihomo still applies its url/use fields.
+        if re.match(r"^\s*-\s*[\{\[]", line):
+            raise RoutingError("routing proxy-groups must not mix flow and block entries")
     starts = [
         index
         for index, line in enumerate(body)
@@ -611,6 +707,17 @@ def _parse_groups(block):
                     proxies.append(_unquote(match.group(2)))
                     continue
                 in_proxies = False
+            if re.match(r"^ {0,2}-\s", line) or not re.match(
+                r"^    [A-Za-z0-9_-]+:", line
+            ):
+                # Nested mappings, multiline scalars and other indentation
+                # tricks are kept verbatim in the emitted group text, so the
+                # line scanner must reject anything it cannot account for.
+                raise RoutingError(
+                    "routing proxy group %s has unsupported YAML structure" % name
+                )
+            if re.match(r"^    url:\s*(?:#.*)?$", line):
+                raise RoutingError("routing proxy group %s has an invalid url" % name)
             match = re.match(r"^    type:\s*(.+?)\s*$", line)
             if match and not group_type:
                 group_type = _unquote(match.group(1))
@@ -688,6 +795,16 @@ def _parse_groups(block):
 
 def _provider_entries(block):
     body = _clean_lines(block)
+    for line in body:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if len(line) - len(line.lstrip(" ")) == 2 and not re.match(
+            r"^  [A-Za-z0-9_-]{1,64}:\s*$", line
+        ):
+            # A provider name the renderer will not accept (for example
+            # "bad.name:") used to be skipped by the splitter and rendered by
+            # mihomo.  Check YAML would pass and applying would then fail.
+            raise RoutingError("routing rule provider has an invalid entry")
     starts = [
         index
         for index, line in enumerate(body)
@@ -982,6 +1099,8 @@ def _emit_flow_providers(value):
         raise RoutingError("routing rule-providers must be a mapping")
     lines = ["rule-providers:\n"]
     for name, provider in value.items():
+        if not isinstance(name, str) or not SAFE_NAME.match(name):
+            raise RoutingError("routing rule provider has an invalid name")
         if not isinstance(provider, dict):
             raise RoutingError("routing rule provider must be a mapping")
         lines.append("  %s:\n" % name)
@@ -1092,6 +1211,8 @@ def _emit_flow_document(value):
         if key in FLOW_KEYS:
             parts.append(_emit_flow_section(key, item))
         else:
+            if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", key):
+                raise RoutingError("routing flow document has an invalid top-level key")
             parts.append("%s: %s\n" % (key, _flow_dump(item)))
     return "".join(parts)
 
@@ -1139,6 +1260,10 @@ def parse_yaml(value, name="Mihomo routing"):
         raise RoutingError("routing profile must be mihomo YAML, not a share link")
     _reject_unsafe_yaml(text)
     text = _normalize_flow_routing(text)
+    # The flow normaliser rebuilds sections from unescaped provider names and
+    # scalar values, so validate its output again before the line parser sees
+    # it.
+    _reject_unsafe_yaml(text)
     if text.lstrip().startswith(("{", "[")):
         raise RoutingError("routing profile must be mihomo YAML, not JSON")
 
@@ -1208,6 +1333,12 @@ def _finish_plan(
         if target not in targets:
             raise RoutingError("routing rule references unknown target %s" % target)
     if not seen_match:
+        if len(rules) >= MAX_RULES:
+            # _rules_block() caps its output at MAX_RULES.  Appending a
+            # generated MATCH here would make it the 5001st rule, which that
+            # cap would silently drop, leaving unmatched traffic with no
+            # explicit target.
+            raise RoutingError("routing yaml has too many rules")
         rules.append("MATCH,PROXY")
 
     provider_text = ""

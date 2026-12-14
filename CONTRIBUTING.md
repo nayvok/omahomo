@@ -63,6 +63,11 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -t tests -v
 node tests/model.test.js
 ```
 
+`omarchy plugin validate` rejects any symlink in the folder, including ignored
+development directories. If a local tool created one, validate a clean copy of
+the working tree with ignored directories excluded, or commit the changes and
+validate an archive of that commit.
+
 Use `qmllint` from `PATH` if it is not installed at the path above. `qmllint`
 cannot load Omarchy's singleton modules in a plain shell, so `qs.Commons`/
 `qs.Ui` import warnings are expected. Syntax errors and missing local types are

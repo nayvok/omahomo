@@ -668,6 +668,12 @@ def _force_dns_enabled(block):
     lines = block.splitlines()
     if not lines or lines[0].strip() != "dns:":
         return ""
+    if dns_config.unsafe_block(block):
+        # A merge key can splice a nested ``listen`` mapping into the DNS
+        # mapping, and a quoted key with a YAML escape (``"\x6cisten"``) can
+        # decode to ``listen``, without a ``listen:`` key the scanner below
+        # could see.  Fail closed and let the caller render Omahomo's DNS.
+        return ""
     key_indent = None
     for line in lines[1:]:
         stripped = line.strip()

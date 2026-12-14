@@ -6,6 +6,63 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+## 1.9.1 - 2026-12-14
+
+### Security
+
+- TUN setup now prefers `/usr/bin/mihomo` and `/usr/local/bin/mihomo` over
+  `PATH`, and refuses a root-owned core whose parent directories are writable
+  by group or others, closing the swap window before the root-owned copy is
+  installed. The polkit rule is scoped to the unit, the user and the `start`
+  verb. Uninstall aborts before deleting the unit or core if systemd cannot
+  stop and disable the service. Re-run **Set up TUN** once after upgrading from
+  an earlier service setup to install the narrower rule.
+- The root-owned systemd core is now recognized by the process checks; stale
+  or unverified PIDs are checked against `/proc/<pid>/exe` rather than trusting
+  `argv[0]`. The helper refuses to start or adopt an outdated TUN unit.
+- Proxy-mode exit-IP probes clear an inherited `NO_PROXY` list. A failed
+  system-proxy restore now aborts disconnect instead of silently clearing the
+  snapshot, and a failed TUN enable rolls back a system proxy enabled in the
+  same attempt.
+- A FIFO planted at the controller-secret path no longer blocks the helper;
+  the state read limit covers the maximum routing-profile data instead of
+  silently resetting a large profile store; the rotated log is repaired to
+  `0600` with the other private files.
+- Helper-fetched subscription and routing-source URL handling now resolves
+  every public host, rejects local, private, shared and other non-global
+  addresses, pins direct downloads to the checked address, ignores inherited
+  proxy environment
+  variables, and removes subscription tokens from malformed-URL error text.
+  URL credentials are not echoed in parse errors. The shared address range
+  and IPv6 zone IDs are covered by the local-host check.
+- Imported routing YAML now rejects quoted, explicit, spaced and merged keys,
+  YAML escapes in URLs, block scalars, mixed flow/block entries, flow-emitter
+  injection and hidden rule-provider entries. A generated `MATCH` rule is no
+  longer silently dropped when a profile already contains 5000 rules. Native
+  profiles reject a DNS block that uses merge keys or backslash escapes and
+  YAML-escaped rule-provider URLs.
+
+### Fixed
+
+- The helper reopens `stdin` before every stdin-using process run, so Add
+  profile, DNS apply, routing import, Check YAML and clipboard copy work more
+  than once per shell session. The "Install mihomo" terminal command now runs the actual
+  AUR install; terminal launch arguments are quoted, and plugin paths with
+  spaces or metacharacters survive.
+- Profile and routing names, and DNS test targets, that begin with `-` no
+  longer parse as helper options.
+- The Add profile page is reachable with the keyboard, and its kind chip
+  follows the `RowLayout` contract.
+- A failed listener change now closes the port again; removing an unselected
+  routing profile persists; removing the last profile or manual node reports
+  teardown failures; subscription refreshes report only the profiles they
+  actually kept after a rollback. Diagnostics survive a hung `mihomo -v`.
+- `routing refresh` without an id refreshes the selected profile and rejects
+  a built-in policy; adding only duplicate links clears a stale error.
+- English count summaries no longer print "1 rules". README now documents the
+  real subscription/routing timeouts, DNS address checks, private file modes
+  and the narrower polkit rule.
+
 ## 1.9.0 - 2026-12-14
 
 - TUN setup now requires a root-owned mihomo from the package manager. A

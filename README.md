@@ -49,10 +49,12 @@ Plugin id: `io.github.nayvok.omahomo`. Built for **Omarchy 4.5 / 4.6+** and
 - `python3`, `curl`, `gsettings` and `systemctl` — all part of a normal Omarchy
   install.
 - For TUN: a one-time system service setup with `CAP_NET_ADMIN` and
-  `CAP_NET_RAW`. The setup requires a root-owned `mihomo` from the package
-  manager and copies it to `/usr/local/lib/omahomo/mihomo`, so the service
-  never executes a user-writable file. Rerun **Set up TUN** after updating
-  mihomo. SOCKS5 and the desktop proxy work without it.
+  `CAP_NET_RAW`. Setup looks for `/usr/bin/mihomo` and `/usr/local/bin/mihomo`
+  before `PATH`, requires that file and every parent directory to be root-owned
+  and not writable by group or others, and copies it to
+  `/usr/local/lib/omahomo/mihomo`, so the service never executes a user-writable
+  file. Rerun **Set up TUN** after updating mihomo or after upgrading from an
+  older service setup. SOCKS5 and the desktop proxy work without it.
 
 ## Install
 
@@ -370,15 +372,20 @@ IPC functions stay read-only or open a panel: `open`, `close`, `toggle`,
 
 Omahomo has no telemetry. Network access happens only for features you use:
 
-- **Subscriptions and routing sources** — the URL you paste, with TLS
-  verification, a 30-second deadline per attempt (two attempts), an 8 MiB body
-  cap and a 512 KiB routing-YAML cap. Subscription and routing URLs must use
-  HTTPS, and every redirect is checked before it is followed. Bodies are
-  parsed, never executed.
+- **Subscriptions** — the URL you paste, fetched with TLS verification, two
+  30-second attempts and an 8 MiB body cap.
+- **Routing sources** — one 20-second attempt for the URL you paste; the
+  accepted YAML is capped at 512 KiB. Subscription and routing URLs must use
+  HTTPS, must resolve to public addresses (local, private, shared and other
+  non-global destinations are refused), and every redirect is checked before it
+  is followed. Direct downloads connect to the address that was checked.
+  Helper downloads do not use the shell's proxy environment; a subscription
+  profile can opt into the local mihomo proxy. Bodies are parsed, never
+  executed.
 - **Exit IP** — `https://ipinfo.io/ip` through the tunnel while the panel is
   open and connected.
 - **Latency** — `https://www.gstatic.com/generate_204` from mihomo.
-- **Rule sets and geo data** — URLs declared by the routing profile, downloaded and refreshed by mihomo.
+- **Rule sets and geo data** — URLs declared by the routing profile, downloaded and refreshed by mihomo. Native provider health-check URLs are also fetched by mihomo. The helper checks the declared URL before rendering it, but mihomo performs the download and follows redirects itself.
 - **DNS** — the resolvers you select on the DNS page. Defaults are Cloudflare
   `1.1.1.1`/`1.0.0.1` for bootstrap and node DNS, the system resolver for
   direct traffic, and `https://1.1.1.1/dns-query` through the tunnel. A
@@ -398,11 +405,13 @@ Local state:
 | `~/.local/state/omarchy-vpn/` | PID and mihomo log |
 | `/usr/local/lib/omahomo/mihomo` | Root-owned copy used by the TUN service; `0755` |
 | `/etc/systemd/system/omarchy-vpn.service` | Only when TUN is set up; `0644` |
-| `/etc/polkit-1/rules.d/50-omarchy-vpn.rules` | Lets your user manage that one unit; `0644` |
+| `/etc/polkit-1/rules.d/50-omarchy-vpn.rules` | Lets your user start that one unit; `0644` |
 
-User state, cache and config directories are `0700` and their files `0600`.
-Subscription URLs, share links and routing YAML reach the helper over stdin,
-not argv, and are not logged. The full threat model is in [SECURITY.md](SECURITY.md).
+Plugin-created state, cache, config and log directories are `0700`; the files
+Omahomo creates in them are `0600`. The `mihomo/ruleset/` cache and controller
+socket inside the runtime directory are managed by mihomo. Subscription URLs,
+share links and routing YAML reach the helper over stdin, not argv, and are not
+logged. The full threat model is in [SECURITY.md](SECURITY.md).
 
 ## Troubleshooting
 
@@ -420,11 +429,12 @@ reopen the panel.
 **“TUN access is not configured”.** Use **Set up TUN** in the panel; it asks
 for your administrator password, writes `omarchy-vpn.service` and starts it.
 If it refuses the core, install `mihomo-bin` with
-`omarchy pkg aur add mihomo-bin`: setup refuses a mihomo that is not owned by
-root or is writable by group or others. A user-local mihomo in
-`~/.local/bin` is fine for SOCKS5 and the desktop proxy, but not for TUN.
-The button disappears when the service is ready. If the service does not
-start, run `systemctl status omarchy-vpn` and
+`omarchy pkg aur add mihomo-bin`: setup prefers `/usr/bin/mihomo` and
+`/usr/local/bin/mihomo` over `PATH`, and refuses a core that is not owned by
+root, writable by group or others, or inside a directory that is not locked
+down by root. A user-local mihomo in `~/.local/bin` is fine for SOCKS5 and the
+desktop proxy, but not for TUN. The button disappears when the service is
+ready. If the service does not start, run `systemctl status omarchy-vpn` and
 `journalctl -u omarchy-vpn -n 50 --no-pager`.
 
 **A subscription is rejected.** It must return Clash/Mihomo YAML or a
@@ -460,7 +470,9 @@ Releases before 1.8.3 installed a TUN unit that ran a user-writable core and a
 post-start script. After updating from one of them, the panel reports **Set up
 TUN** and Diagnostics reports the unit as outdated until you run it again (or
 run `~/.config/omarchy/plugins/io.github.nayvok.omahomo/bin/omahomo setup`)
-once. Setup replaces the unit with the root-owned-core version.
+once. Setup replaces the unit with the root-owned-core version. If you used
+TUN from any release before 1.9.1, run **Set up TUN** once after updating to
+install the narrowed start-only polkit rule and recheck the core path.
 
 To remove the plugin and everything it created:
 
@@ -486,8 +498,10 @@ To remove the plugin and everything it created:
 
 Step 1 removes `/etc/systemd/system/omarchy-vpn.service`,
 `/etc/polkit-1/rules.d/50-omarchy-vpn.rules` and `/usr/local/lib/omahomo`.
-The directories in step 3 contain subscriptions, links and profiles; nothing
-deletes them automatically. The mihomo package itself is not removed.
+If systemd cannot stop and disable the service, the command aborts before
+removing the unit or core. The directories in step 3 contain subscriptions,
+links and profiles; nothing deletes them automatically. The mihomo package
+itself is not removed.
 
 If the plugin directory is already gone, run these commands instead of step 1:
 
@@ -497,6 +511,9 @@ sudo rm -f -- /etc/systemd/system/omarchy-vpn.service /etc/polkit-1/rules.d/50-o
 sudo rm -rf -- /usr/local/lib/omahomo
 sudo systemctl daemon-reload
 ```
+
+If the first command fails, do not delete the unit or the core until the
+service has actually stopped.
 
 ## Contributing
 

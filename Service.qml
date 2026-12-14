@@ -741,6 +741,9 @@ Item {
     if (name === "subscription" || name === "profile") subscribing = true
     actionProcess.inputText = inputText || ""
     actionProcess.command = [helper].concat(args)
+    // onStarted closes stdin after writing; Process keeps that state between
+    // runs in Quickshell, so every new run has to open it again first.
+    actionProcess.stdinEnabled = true
     actionProcess.running = true
     return true
   }
@@ -1064,7 +1067,7 @@ Item {
   function renameProfile(id, name) {
     var value = String(id || "")
     if (value === "" || String(name || "").trim() === "" || busy) return false
-    return startAction(["profile", "rename", value, String(name).trim()], "", "profile")
+    return startAction(["profile", "rename", "--", value, String(name).trim()], "", "profile")
   }
 
   function setProfileOptions(id, options) {
@@ -1175,7 +1178,7 @@ Item {
     if (text === "" || busy) return false
     var args = ["routing", "import", "--stdin"]
     var label = String(name || "").trim()
-    if (label !== "") args.push("--name", label)
+    if (label !== "") args.push("--name=" + label)
     return startAction(args, text + "\n", "routing")
   }
 
@@ -1186,7 +1189,7 @@ Item {
     if (text === "" || busy) return false
     if (profileId === "") return addRouting(text, label)
     var args = ["routing", "edit", profileId, "--stdin"]
-    if (label !== "") args.push("--name", label)
+    if (label !== "") args.push("--name=" + label)
     return startAction(args, text + "\n", "routing")
   }
 
@@ -1194,7 +1197,7 @@ Item {
     var value = String(id || "")
     var label = String(name || "").trim()
     if (value === "" || label === "" || busy || !hasRoutingId(value)) return false
-    return startAction(["routing", "rename", value, label], "", "routing")
+    return startAction(["routing", "rename", "--", value, label], "", "routing")
   }
 
   function removeRouting(id) {
@@ -1294,7 +1297,7 @@ Item {
     if (busy) return false
     root.dnsTestResult = null
     root.dnsNotice = ""
-    return startAction(["dns", "test", String(name || "example.com")], "", "dns-test")
+    return startAction(["dns", "test", "--", String(name || "example.com")], "", "dns-test")
   }
 
   function flushDns() {
@@ -1316,11 +1319,22 @@ Item {
     return startAction(["doctor"], "", "doctor")
   }
 
+  // The Omarchy terminal launcher joins its argv with `$*`, so splitting a
+  // command across several arguments lets the shell re-tokenise it (for
+  // example `bash -lc omarchy pkg ...` runs `omarchy` with no arguments).
+  // Pass one command string, and quote anything dynamic inside it.
+  function launchInTerminal(command) {
+    Quickshell.execDetached([
+      "omarchy-launch-floating-terminal-with-presentation",
+      String(command || "")
+    ])
+  }
+
   function openSetup() {
     if (setupLaunching) return
     setupLaunching = true
     setupWatchdog.restart()
-    Quickshell.execDetached(["omarchy-launch-floating-terminal-with-presentation", helper, "setup"])
+    root.launchInTerminal(Commons.Util.shellQuote(helper) + " setup")
   }
 
   Timer {
@@ -1333,12 +1347,7 @@ Item {
     if (installingCore) return
     installingCore = true
     installWatchdog.restart()
-    Quickshell.execDetached([
-      "omarchy-launch-floating-terminal-with-presentation",
-      "bash",
-      "-lc",
-      "omarchy pkg aur add mihomo-bin"
-    ])
+    root.launchInTerminal("bash -lc " + Commons.Util.shellQuote("omarchy pkg aur add mihomo-bin"))
   }
 
   Timer {
@@ -1354,6 +1363,7 @@ Item {
     var value = String(text || "")
     if (value === "" || copyProcess.running) return
     copyBuffer = value
+    copyProcess.stdinEnabled = true
     copyProcess.running = true
   }
 

@@ -72,6 +72,41 @@ class TunSetupTests(unittest.TestCase):
         cli = (ROOT / "bin" / "omahomo").read_text()
         self.assertIn('setup_parser.add_argument("--uninstall"', cli)
 
+    def test_uninstall_refuses_to_remove_a_unit_it_cannot_stop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fakebin = root / "bin"
+            fakebin.mkdir()
+            log = root / "sudo.log"
+
+            systemctl = fakebin / "systemctl"
+            systemctl.write_text("#!/bin/sh\nexit 0\n")
+            systemctl.chmod(0o755)
+            sudo = fakebin / "sudo"
+            sudo.write_text(
+                "#!/bin/sh\n"
+                'printf "%s\\n" "$*" >> "$AUDIT_LOG"\n'
+                "exit 1\n"
+            )
+            sudo.chmod(0o755)
+
+            env = dict(os.environ)
+            env["PATH"] = str(fakebin) + os.pathsep + env.get("PATH", "/usr/bin:/bin")
+            env["AUDIT_LOG"] = str(log)
+            proc = subprocess.run(
+                [str(ROOT / "bin" / "setup-system"), "--uninstall"],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            calls = log.read_text().splitlines() if log.exists() else []
+
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("could not stop and disable", proc.stderr)
+        self.assertIn("systemctl disable --now omarchy-vpn.service", calls)
+        self.assertFalse(any("rm " in call or "daemon-reload" in call for call in calls))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -152,7 +152,13 @@ def enable(port, previous=None):
 def disable(snap):
     if not snap:
         return
-    _set("org.gnome.system.proxy", "mode", snap.get("mode", "'none'"))
+    failed = []
+
+    def restore(schema, key, value):
+        if not _set(schema, key, value):
+            failed.append(key)
+
+    restore("org.gnome.system.proxy", "mode", snap.get("mode", "'none'"))
     for schema, key, snapshot_key in (
         ("org.gnome.system.proxy.http", "host", "http_host"),
         ("org.gnome.system.proxy.http", "port", "http_port"),
@@ -165,7 +171,7 @@ def disable(snap):
     ):
         value = snap.get(snapshot_key, None)
         if value:
-            _set(schema, key, value)
+            restore(schema, key, value)
     _systemd_unset(ENV_KEYS)
     for key, value in (snap.get("env") or {}).items():
         _hypr_set(key, value)
@@ -176,6 +182,11 @@ def disable(snap):
     for key in ENV_KEYS:
         if key not in (snap.get("env") or {}):
             _hypr_set(key, "")
+    if failed:
+        # A desktop still pointing at a closed local port has no internet;
+        # report the failure so disconnect keeps the snapshot and the state
+        # says the VPN is still on instead of claiming a clean teardown.
+        raise RuntimeError("could not restore system proxy settings: %s" % ", ".join(failed))
 
 
 def state(port):

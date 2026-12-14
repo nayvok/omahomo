@@ -128,6 +128,7 @@ def ensure_dirs() -> None:
         secret_file(),
         source_file(),
         state_root() / "mihomo.log",
+        state_root() / "mihomo.log.1",
         state_root() / "mihomo.pid",
     ):
         _repair_private_file(path)

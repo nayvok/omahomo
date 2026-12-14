@@ -12,6 +12,12 @@ from .util import load_json, save_json, atomic_write, read_private_text, read_te
 
 CAPTURE_KEYS = ("socks", "system", "tun")
 
+# routing_profiles keeps up to 200 routing documents of 512 KiB each in the
+# state file, and JSON escaping can roughly double a document. The old 1 MiB
+# read limit made a legitimate state look corrupt: load() fell back to
+# DEFAULT_STATE and the next save replaced the user's profiles and settings.
+MAX_STATE_BYTES = 256 * 1024 * 1024
+
 DEFAULT_LAYERS = {"socks": True, "system": False, "tun": False}
 
 DEFAULT_STATE = {
@@ -419,7 +425,7 @@ _locked = locked
 
 
 def load():
-    raw = load_json(paths.state_file(), {}, private=True)
+    raw = load_json(paths.state_file(), {}, private=True, limit=MAX_STATE_BYTES)
     state = _merge(DEFAULT_STATE, raw if isinstance(raw, dict) else {})
     # Normalise before migrate: the migration code and every reader expect
     # mappings and lists, and the file may have been edited by hand.
@@ -430,7 +436,7 @@ def load():
 
 
 def disk_version():
-    raw = load_json(paths.state_file(), {}, private=True)
+    raw = load_json(paths.state_file(), {}, private=True, limit=MAX_STATE_BYTES)
     try:
         return int((raw or {}).get("version") or 0)
     except (TypeError, ValueError, AttributeError):
@@ -440,7 +446,7 @@ def disk_version():
 def _backup_before_upgrade(new_version):
     path = paths.state_file()
     try:
-        disk = load_json(path, {}, private=True)
+        disk = load_json(path, {}, private=True, limit=MAX_STATE_BYTES)
     except OSError:
         return
     if not isinstance(disk, dict):
@@ -455,7 +461,7 @@ def _backup_before_upgrade(new_version):
     try:
         if backup.exists():
             return
-        atomic_write(backup, read_private_text(path, 1024 * 1024), 0o600)
+        atomic_write(backup, read_private_text(path, MAX_STATE_BYTES), 0o600)
     except OSError:
         pass
 
@@ -526,6 +532,8 @@ def _read_secret(path):
     flags = os.O_RDONLY
     flags |= getattr(os, "O_NOFOLLOW", 0)
     flags |= getattr(os, "O_CLOEXEC", 0)
+    # A FIFO planted at the secret path must not block the helper forever.
+    flags |= getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(str(path), flags)
     except OSError:

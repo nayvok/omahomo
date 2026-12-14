@@ -1,0 +1,291 @@
+import os
+import pwd
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from support import IsolatedCase, ROOT, modern_state
+
+from omahomo import manager, paths, state, subscription, sysproxy, util
+
+
+class ProcessIdentityAuditTests(IsolatedCase):
+    def test_root_installed_service_core_is_recognised(self):
+        runtime = str(paths.runtime_dir())
+        with mock.patch.object(manager, "mihomo_bin", return_value="/bin/true"):
+            self.assertTrue(manager._looks_like_mihomo([manager.UNIT_CORE, "-d", runtime]))
+
+    def test_pid_identity_uses_the_real_executable_not_argv0(self):
+        runtime = str(paths.runtime_dir())
+        args = [manager.UNIT_CORE, "-d", runtime]
+        with mock.patch.object(manager, "mihomo_bin", return_value="/bin/true"):
+            self.assertTrue(manager._looks_like_mihomo(args))
+            # This test process can forge argv[0] in a command line, but its
+            # /proc/<pid>/exe is Python, not mihomo.
+            self.assertFalse(manager._looks_like_mihomo(args, pid=os.getpid()))
+
+    def test_start_systemd_refuses_an_outdated_unit(self):
+        with mock.patch.object(manager, "unit_exists", return_value=True), \
+                mock.patch.object(manager, "unit_outdated", return_value=True), \
+                mock.patch.object(manager, "run") as run:
+            with self.assertRaisesRegex(RuntimeError, "outdated"):
+                manager.start_systemd()
+        run.assert_not_called()
+
+    def test_ensure_running_refuses_an_active_outdated_unit(self):
+        with mock.patch.object(manager, "controller_up", return_value=True), \
+                mock.patch.object(manager, "unit_active", return_value=True), \
+                mock.patch.object(manager, "unit_outdated", return_value=True):
+            with self.assertRaisesRegex(RuntimeError, "outdated"):
+                manager.ensure_running()
+
+
+class ExitIpProxyAuditTests(IsolatedCase):
+    def test_proxy_probe_clears_an_inherited_no_proxy(self):
+        proc = mock.Mock(returncode=0, stdout="203.0.113.8\n")
+        with mock.patch.object(manager, "run", return_value=proc) as run:
+            self.assertEqual(manager.exit_ip(7890, use_proxy=True), "203.0.113.8")
+        argv = run.call_args.args[0]
+        self.assertIn("--proxy", argv)
+        self.assertEqual(argv[argv.index("--noproxy") + 1], "")
+
+
+class StateLimitAuditTests(IsolatedCase):
+    def test_large_state_is_loaded_instead_of_reset(self):
+        data = modern_state()
+        data["settings"]["port"] = 8123
+        data["routing_profiles"] = [
+            {
+                "id": "route-0123456789ab",
+                "name": "Large one",
+                "source": "manual",
+                "yaml": "x" * (600 * 1024),
+            },
+            {
+                "id": "route-ba9876543210",
+                "name": "Large two",
+                "source": "manual",
+                "yaml": "y" * (600 * 1024),
+            },
+        ]
+        self.write_state(data)
+        self.assertGreater(paths.state_file().stat().st_size, 1024 * 1024)
+
+        loaded = state.load()
+
+        self.assertEqual(loaded["settings"]["port"], 8123)
+        self.assertEqual(len(loaded["routing_profiles"]), 2)
+        self.assertEqual(state.disk_version(), 8)
+
+
+class SecretFifoAuditTests(IsolatedCase):
+    def test_secret_fifo_is_replaced_without_blocking(self):
+        paths.ensure_dirs()
+        os.mkfifo(paths.secret_file())
+        code = (
+            "import sys; sys.path.insert(0, %r); "
+            "from omahomo import state; print(len(state.secret()))"
+        ) % str(ROOT / "lib")
+        env = dict(os.environ)
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-B", "-c", code],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+        except subprocess.TimeoutExpired:
+            self.fail("state.secret() blocked on a FIFO at the secret path")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "48")
+        self.assertFalse(stat.S_ISFIFO(paths.secret_file().lstat().st_mode))
+        self.assertEqual(paths.secret_file().stat().st_mode & 0o777, 0o600)
+
+
+class RotatedLogRepairTests(IsolatedCase):
+    def test_rotated_log_is_tightened(self):
+        paths.ensure_dirs()
+        rotated = paths.log_file().with_name(paths.log_file().name + ".1")
+        rotated.write_text("old log\n")
+        rotated.chmod(0o644)
+
+        paths.ensure_dirs()
+
+        self.assertEqual(rotated.stat().st_mode & 0o777, 0o600)
+
+
+class SubscriptionHardeningTests(IsolatedCase):
+    def test_malformed_url_does_not_echo_the_token(self):
+        with self.assertRaises(subscription.SubscriptionError) as caught:
+            subscription.fetch(
+                "https://example.test/path with space?token=SECRET123",
+                attempts=1,
+                timeout=1,
+            )
+        self.assertNotIn("SECRET123", str(caught.exception))
+
+    def test_invalid_port_does_not_echo_the_token(self):
+        with self.assertRaises(subscription.SubscriptionError) as caught:
+            subscription.fetch(
+                "https://example.test:bad/?token=SECRET123",
+                attempts=1,
+                timeout=1,
+            )
+        self.assertNotIn("SECRET123", str(caught.exception))
+
+    def test_too_long_url_is_rejected(self):
+        with self.assertRaisesRegex(subscription.SubscriptionError, "too long"):
+            subscription.fetch(
+                "https://example.test/" + ("a" * subscription.MAX_URL_LENGTH),
+                attempts=1,
+                timeout=1,
+            )
+
+    def test_hostname_resolving_to_loopback_is_refused(self):
+        local = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]
+        with mock.patch.object(subscription.socket, "getaddrinfo", return_value=local), \
+                mock.patch.object(subscription.socket, "socket") as sock:
+            with self.assertRaisesRegex(subscription.SubscriptionError, "resolves to a local address"):
+                subscription.fetch("https://rebind.example.test/sub", attempts=1, timeout=1)
+        sock.assert_not_called()
+
+    def test_inherited_proxy_is_ignored_when_the_profile_does_not_use_one(self):
+        captured = {}
+
+        class StopOpener:
+            def open(self, request, timeout=None):
+                raise subscription.SubscriptionError("stop")
+
+        def fake_build(*handlers):
+            captured["handlers"] = handlers
+            return StopOpener()
+
+        env = {"https_proxy": "http://127.0.0.1:9", "HTTPS_PROXY": "http://127.0.0.1:9"}
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(subscription.urllib.request, "build_opener", side_effect=fake_build):
+            with self.assertRaises(subscription.SubscriptionError):
+                subscription.fetch("https://example.test/sub", attempts=1, timeout=1)
+        proxies = [
+            handler for handler in captured["handlers"]
+            if isinstance(handler, subscription.urllib.request.ProxyHandler)
+        ]
+        self.assertEqual(len(proxies), 1)
+        self.assertEqual(proxies[0].proxies, {})
+
+
+class SysproxyAuditTests(unittest.TestCase):
+    def test_disable_reports_failed_gsettings_restore(self):
+        with mock.patch.object(sysproxy, "_set", return_value=False), \
+                mock.patch.object(sysproxy, "_systemd_unset"), \
+                mock.patch.object(sysproxy, "_systemd_set"), \
+                mock.patch.object(sysproxy, "_hypr_set"):
+            with self.assertRaisesRegex(RuntimeError, "system proxy"):
+                sysproxy.disable({"mode": "'none'", "env": {}})
+
+
+class LocalHostAuditTests(unittest.TestCase):
+    def test_shared_and_special_use_ranges_are_local(self):
+        for host in (
+            "100.64.0.1",
+            "100.127.255.254",
+            "192.0.2.1",
+            "198.18.0.1",
+            "169.254.169.254",
+            "::ffff:127.0.0.1",
+        ):
+            self.assertTrue(util.is_local_host(host), host)
+        self.assertFalse(util.is_local_host("1.1.1.1"))
+        self.assertFalse(util.is_local_host("2606:4700:4700::1111"))
+
+
+class SetupCoreDirectoryAuditTests(unittest.TestCase):
+    def _run(self, core, home, xdg):
+        env = dict(os.environ)
+        env["OMAHOMO_SETUP_HOME"] = home
+        env["OMAHOMO_SETUP_MIHOMO"] = str(core)
+        env["XDG_CONFIG_HOME"] = xdg
+        return subprocess.run(
+            [str(ROOT / "bin" / "setup-system")],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+
+    def test_refuses_root_owned_core_in_a_user_writable_directory(self):
+        if os.geteuid() == 0:
+            self.skipTest("the temporary parent is root-owned in this environment")
+        home = pwd.getpwuid(os.geteuid()).pw_dir
+        real_stat = shutil.which("stat")
+        if not real_stat:
+            self.skipTest("no stat binary")
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Path(tmp) / "mihomo"
+            shutil.copy("/bin/true", core)
+            core.chmod(0o755)
+            resolved = core.resolve()
+            fakebin = Path(tmp) / "fakebin"
+            fakebin.mkdir()
+            fake_stat = fakebin / "stat"
+            fake_stat.write_text(
+                "#!/bin/sh\n"
+                "target=''\n"
+                "for arg in \"$@\"; do target=\"$arg\"; done\n"
+                "if [ \"$target\" = \"%s\" ]; then\n"
+                "  case \"$*\" in\n"
+                "    *%%u*) echo 0; exit 0 ;;\n"
+                "    *%%a*) echo 755; exit 0 ;;\n"
+                "  esac\n"
+                "fi\n"
+                "exec \"%s\" \"$@\"\n" % (resolved, real_stat)
+            )
+            fake_stat.chmod(0o755)
+            env = dict(os.environ)
+            env["OMAHOMO_SETUP_HOME"] = home
+            env["OMAHOMO_SETUP_MIHOMO"] = str(core)
+            env["PATH"] = str(fakebin) + os.pathsep + env.get("PATH", "")
+            proc = subprocess.run(
+                [str(ROOT / "bin" / "setup-system")],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("locked down by root", proc.stderr)
+
+    def test_polkit_rule_is_scoped_to_the_start_verb(self):
+        text = (ROOT / "bin" / "setup-system").read_text()
+        self.assertIn('action.lookup("unit") == "$UNIT"', text)
+        self.assertIn('action.lookup("verb") == "start"', text)
+
+    def test_package_core_locations_are_searched_before_path(self):
+        text = (ROOT / "bin" / "setup-system").read_text()
+        self.assertLess(
+            text.index("for candidate in /usr/bin/mihomo /usr/local/bin/mihomo"),
+            text.index("command -v mihomo"),
+        )
+
+    def test_accepts_a_root_owned_core_in_a_root_owned_directory(self):
+        core = Path(shutil.which("true") or "/bin/true").resolve()
+        info = core.stat()
+        if info.st_uid != 0 or (info.st_mode & 0o022):
+            self.skipTest("the system true binary is not root-owned and locked down")
+        home = pwd.getpwuid(os.geteuid()).pw_dir
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = self._run(core, home, str(Path(tmp) / "xdg"))
+        # It passed the core directory checks and stopped at the missing
+        # config; no privileged step is reached.
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("VPN config is missing", proc.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

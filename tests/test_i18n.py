@@ -1,4 +1,5 @@
 import json
+import re
 import unittest
 from pathlib import Path
 
@@ -45,6 +46,54 @@ class CatalogTests(unittest.TestCase):
             for name, catalog in self.catalogs.items():
                 for placeholder in placeholders:
                     self.assertIn(placeholder, catalog[key], "%s %s %s" % (name, key, placeholder))
+
+    @staticmethod
+    def _forms(value):
+        return list(value.values()) if isinstance(value, dict) else [value]
+
+    @staticmethod
+    def _placeholders(text):
+        return set(re.findall(r"%\d+", text))
+
+    def test_every_catalog_placeholder_matches_english(self):
+        for key, english in self.catalogs["en"].items():
+            wanted = set()
+            for form in self._forms(english):
+                wanted |= self._placeholders(form)
+            for name in CATALOGS:
+                for form in self._forms(self.catalogs[name][key]):
+                    self.assertEqual(
+                        self._placeholders(form),
+                        wanted,
+                        "%s %s %r" % (name, key, form),
+                    )
+
+    def test_count_summaries_read_well_for_one_item(self):
+        # These summaries can count a single rule, rule set or group. Label
+        # style ("rules: 1") keeps the English wording grammatical at 1.
+        keys = (
+            "vpn.routingCheckOk",
+            "vpn.routingRuleSetsSummary",
+            "vpn.routingGroupMembers",
+        )
+        for name, catalog in self.catalogs.items():
+            for key in keys:
+                for form in self._forms(catalog[key]):
+                    self.assertNotRegex(
+                        form,
+                        r"%\d+\s+(?:rules|sets|groups|members)\b",
+                        "%s %s %r" % (name, key, form),
+                    )
+
+    def test_plural_categories_are_language_appropriate(self):
+        self.assertEqual(
+            sorted(self.catalogs["en"]["vpn.serverCount"]),
+            ["one", "other"],
+        )
+        self.assertEqual(
+            sorted(self.catalogs["ru"]["vpn.serverCount"]),
+            ["few", "many", "one", "other"],
+        )
 
 
 if __name__ == "__main__":

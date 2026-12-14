@@ -1,4 +1,6 @@
 import hashlib
+import http.client
+import socket
 import ssl
 import time
 import urllib.error
@@ -9,6 +11,7 @@ from .config import detect_format, proxy_names, sanitize_proxy_names, validate_p
 from .util import decode_b64_text, is_local_host, now_ts, parse_userinfo
 
 MAX_BODY = 8 * 1024 * 1024
+MAX_URL_LENGTH = 4096
 MIHOMO_USER_AGENT = "mihomo/1.19.34"
 LINK_USER_AGENT = "v2rayN/6.31"
 USER_AGENT = MIHOMO_USER_AGENT
@@ -16,6 +19,67 @@ USER_AGENT = MIHOMO_USER_AGENT
 
 class SubscriptionError(RuntimeError):
     pass
+
+
+def _remote_addresses(host, port):
+    """Resolve a public subscription host to validated socket addresses.
+
+    ``is_local_host`` only sees the literal URL host. A public-looking name
+    can still resolve to loopback, a private network or a link-local address
+    (including DNS rebinding), so every resolved address is checked before a
+    socket connects to it. The checked sockaddr is then used directly instead
+    of resolving the name a second time.
+    """
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        raise SubscriptionError("subscription host could not be resolved") from None
+    addresses = []
+    for family, socktype, proto, _canonname, sockaddr in infos:
+        if not sockaddr or is_local_host(sockaddr[0]):
+            raise SubscriptionError("subscription host resolves to a local address")
+        addresses.append((family, socktype, proto, sockaddr))
+    if not addresses:
+        raise SubscriptionError("subscription host could not be resolved")
+    return addresses
+
+
+class _CheckedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPS connection that checks/pins the address it actually dials."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = self._create_checked_connection
+
+    def _create_checked_connection(self, address, timeout, source_address):
+        host, port = address
+        if self._tunnel_host:
+            # The local proxy resolves the CONNECT target itself; validate
+            # that target before handing it to the proxy.
+            _remote_addresses(self._tunnel_host, self._tunnel_port or port)
+            return socket.create_connection(address, timeout, source_address)
+        addresses = _remote_addresses(host, port)
+        last_error = None
+        for family, socktype, proto, sockaddr in addresses:
+            sock = socket.socket(family, socktype, proto)
+            try:
+                if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                    sock.settimeout(timeout)
+                if source_address:
+                    sock.bind(source_address)
+                sock.connect(sockaddr)
+                return sock
+            except OSError as exc:
+                last_error = exc
+                sock.close()
+        if last_error is not None:
+            raise last_error
+        raise OSError("no address to connect")
+
+
+class _CheckedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_CheckedHTTPSConnection, req, context=self._context)
 
 
 class _SafeRedirects(urllib.request.HTTPRedirectHandler):
@@ -37,11 +101,27 @@ class _SafeRedirects(urllib.request.HTTPRedirectHandler):
 
 
 def _validate_url(url):
-    parsed = urllib.parse.urlparse(url)
+    if not isinstance(url, str) or not url:
+        raise SubscriptionError("subscription url must be https")
+    if len(url) > MAX_URL_LENGTH:
+        raise SubscriptionError("subscription url is too long")
+    if any(ord(char) <= 0x20 or ord(char) == 0x7F for char in url):
+        raise SubscriptionError("subscription url contains whitespace or control characters")
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        raise SubscriptionError("subscription url is invalid") from None
     if parsed.scheme != "https" or not parsed.netloc:
         raise SubscriptionError("subscription url must be https")
     if parsed.username or parsed.password:
         raise SubscriptionError("subscription url must not embed credentials")
+    try:
+        host = parsed.hostname
+        parsed.port
+    except ValueError:
+        raise SubscriptionError("subscription url is invalid") from None
+    if not host:
+        raise SubscriptionError("subscription url is invalid")
     return url
 
 
@@ -104,15 +184,23 @@ def _fetch_once(url, timeout=30, etag="", last_modified="", via_proxy=None, user
         headers["If-None-Match"] = str(etag)[:512]
     if last_modified:
         headers["If-Modified-Since"] = str(last_modified)[:128]
-    request = urllib.request.Request(url, headers=headers)
+    try:
+        request = urllib.request.Request(url, headers=headers)
+    except (ValueError, UnicodeError):
+        raise SubscriptionError("subscription url is invalid") from None
     context = ssl.create_default_context()
-    handlers = [urllib.request.HTTPSHandler(context=context), _SafeRedirects()]
+    handlers = [_CheckedHTTPSHandler(context=context), _SafeRedirects()]
     port = _proxy_port(via_proxy)
     if port:
         proxy = "http://127.0.0.1:%d" % port
         handlers.insert(
             0, urllib.request.ProxyHandler({"http": proxy, "https": proxy})
         )
+    else:
+        # urllib otherwise installs ProxyHandler(getproxies()) and silently
+        # sends the subscription (and any token in it) through an inherited
+        # proxy. The profile's use_proxy option is the only proxy switch.
+        handlers.append(urllib.request.ProxyHandler({}))
     opener = urllib.request.build_opener(*handlers)
     try:
         with opener.open(
@@ -137,6 +225,10 @@ def _fetch_once(url, timeout=30, etag="", last_modified="", via_proxy=None, user
         if exc.code == 304:
             return None, {key.lower(): value for key, value in exc.headers.items()}, exc.geturl()
         raise SubscriptionError("subscription returned HTTP %s" % exc.code) from exc
+    except (ValueError, http.client.HTTPException):
+        # Do not echo the URL (which often carries a subscription token) or a
+        # server-controlled response line back into an error string.
+        raise SubscriptionError("subscription fetch failed: invalid url or response") from None
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise SubscriptionError("subscription fetch failed: %s" % exc) from exc
     if len(raw) > MAX_BODY:
