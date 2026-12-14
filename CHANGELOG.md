@@ -6,6 +6,12 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+## 1.8.6 - 2026-12-14
+
+- Files left by older releases are tightened to `0600` when the helper next
+  takes the state lock: state, generated config, controller secret, profile
+  cache and logs. A symlink is skipped, never followed. Setting the
+  directory mode alone never repaired entries that already existed.
 ## 1.8.5 - 2026-12-14
 
 - Shell IPC no longer exposes `connect` and `disconnect`: another process

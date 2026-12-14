@@ -1,5 +1,6 @@
 import os
 import re
+import stat
 from pathlib import Path
 
 APP = "omarchy-vpn"
@@ -78,6 +79,20 @@ def source_file() -> Path:
     return cache_root() / "subscription.yaml"
 
 
+def _repair_private_file(path: Path) -> None:
+    """Tighten a file left by an older release, without following a symlink."""
+    try:
+        info = path.lstat()
+    except OSError:
+        return
+    if not stat.S_ISREG(info.st_mode):
+        return
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+
+
 def ensure_dirs() -> None:
     for path in (config_root(), runtime_dir(), state_root(), cache_root(), profiles_dir()):
         path.mkdir(parents=True, exist_ok=True)
@@ -85,3 +100,25 @@ def ensure_dirs() -> None:
             path.chmod(0o700)
         except OSError:
             pass
+    # Repairs files created by releases that did not set a mode at creation;
+    # the directory check alone never fixes entries that are already there.
+    for path in (
+        config_root() / "state.json",
+        config_root() / "state.json.v1.bak",
+        config_root() / "state.json.v2.bak",
+        config_root() / "state.json.v3.bak",
+        config_file(),
+        check_file(),
+        secret_file(),
+        source_file(),
+        state_root() / "mihomo.log",
+        state_root() / "mihomo.pid",
+    ):
+        _repair_private_file(path)
+    for pattern in (config_root() / "state.json*.bak", profiles_dir() / "*.yaml"):
+        try:
+            entries = list(pattern.parent.glob(pattern.name))
+        except OSError:
+            continue
+        for path in entries:
+            _repair_private_file(path)

@@ -47,6 +47,9 @@ descriptor opened with `O_NOFOLLOW` and checked for a regular file owned by the
 current user; a symlink or FIFO planted by another process of the same user is
 treated as missing rather than followed.
 
+Existing state, config, secret, profile and log files are re-tightened to
+`0600` on the next state lock; a symlink is skipped rather than followed.
+
 A routing profile is native mihomo YAML. Only `rules`, `proxy-groups` and
 `rule-providers` are used; other keys are ignored. The parser rejects YAML
 anchors, aliases, tags, merge keys, block scalars, control characters and

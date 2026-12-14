@@ -119,6 +119,39 @@ class SubscriptionRedirectTests(IsolatedCase):
         self.assertNotIn("function disconnect() { if (root.vpn)", source)
 
 
+class StateModeRepairTests(IsolatedCase):
+    def test_older_pervasive_files_are_tightened(self):
+        paths.ensure_dirs()
+        files = (
+            paths.state_file(),
+            paths.config_file(),
+            paths.check_file(),
+            paths.secret_file(),
+            paths.profile_file("demo"),
+        )
+        for path in files:
+            path.write_text("x")
+            path.chmod(0o644)
+
+        paths.ensure_dirs()
+
+        for path in files:
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600, path)
+
+    def test_repair_does_not_follow_a_symlink(self):
+        paths.ensure_dirs()
+        victim = paths.config_root() / "victim"
+        victim.write_text("keep")
+        victim.chmod(0o644)
+        link = paths.profile_file("linked")
+        link.symlink_to(victim)
+
+        paths.ensure_dirs()
+
+        self.assertEqual(victim.stat().st_mode & 0o777, 0o644)
+        self.assertTrue(link.is_symlink())
+
+
 class RoutingDecodeTests(IsolatedCase):
     def test_base64_and_share_links_are_rejected(self):
         for value in ("eyJOYW1lIjogIlVSTCBzYWZlIn0=", "incy://routing/add/abc", "happ://routing/add/abc"):
