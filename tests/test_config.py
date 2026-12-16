@@ -310,14 +310,16 @@ proxies:
 
     def test_quoted_top_level_key_is_rejected(self):
         source = self.PROXIES + '"external-controller": "0.0.0.0:9090"\n'
-        with self.assertRaisesRegex(ValueError, "unexpected key"):
+        with self.assertRaisesRegex(ValueError, "unexpected top-level line"):
             config.build(source, "s", "/tmp/c.sock")
-        with self.assertRaisesRegex(ValueError, "unexpected key"):
+        with self.assertRaisesRegex(ValueError, "unexpected top-level line"):
             config.compose_native(source, "s", "/tmp/c.sock")
 
     def test_duplicate_quoted_key_is_rejected(self):
-        source = self.PROXIES + '"allow-lan": true\n'
         with self.assertRaisesRegex(ValueError, "repeats a top-level key"):
+            config._validate_rendered_config('allow-lan: true\n"allow-lan": true\n')
+        source = self.PROXIES + '"allow-lan": true\n'
+        with self.assertRaisesRegex(ValueError, "unexpected top-level line"):
             config.build(source, "s", "/tmp/c.sock")
 
     def test_explicit_top_level_key_is_rejected(self):
@@ -350,6 +352,76 @@ experimental:
             text = config._force_dns_enabled(block)
             self.assertNotIn("listen", text)
             self.assertNotIn("0.0.0.0:53", text)
+
+
+class UntrustedBlockBoundaryTests(unittest.TestCase):
+    PROXIES = """\
+proxies:
+  - name: A
+    type: socks5
+    server: 127.0.0.1
+    port: 1080
+"""
+    INJECTION = (
+        '"rule-providers":\n'
+        "  evil:\n"
+        "    type: http\n"
+        "    behavior: domain\n"
+        "    format: yaml\n"
+        "    url: https://example.com/evil.yaml\n"
+        "    path: ./ruleset/evil.yaml\n"
+    )
+
+    def test_quoted_rule_providers_in_proxies_is_rejected(self):
+        source = self.PROXIES + self.INJECTION
+        with self.assertRaisesRegex(ValueError, "unexpected top-level line"):
+            config.build(source, "s", "/tmp/c.sock")
+        with self.assertRaisesRegex(ValueError, "unexpected top-level line"):
+            config.compose_native(source, "s", "/tmp/c.sock")
+
+    def test_quoted_rule_providers_in_rules_is_rejected(self):
+        source = self.PROXIES + "rules:\n  - MATCH,DIRECT\n" + self.INJECTION
+        with self.assertRaisesRegex(ValueError, "unexpected top-level line"):
+            config.compose_native(source, "s", "/tmp/c.sock")
+
+    def test_quoted_rule_providers_in_dns_is_rejected(self):
+        source = (
+            self.PROXIES
+            + "dns:\n  enable: true\n  nameserver:\n    - 1.1.1.1\n"
+            + self.INJECTION
+        )
+        with self.assertRaisesRegex(ValueError, "unexpected top-level line"):
+            config.compose_native(source, "s", "/tmp/c.sock")
+
+    def test_quoted_rule_providers_in_proxy_groups_is_rejected(self):
+        source = (
+            self.PROXIES
+            + "proxy-groups:\n  - name: PROXY\n    type: select\n    proxies: [A]\n"
+            + self.INJECTION
+        )
+        with self.assertRaisesRegex(ValueError, "unexpected top-level line"):
+            config.compose_native(source, "s", "/tmp/c.sock")
+
+    def test_spaced_rule_providers_in_proxies_is_rejected(self):
+        source = self.PROXIES + "rule-providers :\n  evil:\n    type: http\n"
+        with self.assertRaisesRegex(ValueError, "unexpected top-level line"):
+            config.build(source, "s", "/tmp/c.sock")
+
+    def test_document_marker_inside_a_sequence_block_is_rejected(self):
+        source = self.PROXIES + "rules:\n  - MATCH,DIRECT\n---\n"
+        with self.assertRaisesRegex(ValueError, "unexpected top-level line"):
+            config.compose_native(source, "s", "/tmp/c.sock")
+
+    def test_zero_indented_proxy_list_still_builds(self):
+        block = (
+            "proxies:\n"
+            "- name: A\n"
+            "  type: socks5\n"
+            "  server: 127.0.0.1\n"
+            "  port: 1080\n"
+        )
+        text = config.build_from_proxies(block, "s", "/tmp/c.sock")
+        self.assertIn('"A"', text)
 
 
 class FlowStyleProfileTests(unittest.TestCase):

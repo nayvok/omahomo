@@ -46,15 +46,19 @@ Plugin id: `io.github.nayvok.omahomo`. Built for **Omarchy 4.5 / 4.6+** and
   ```
 
   XHTTP needs a current mihomo 1.19.x; `mihomo -v` shows the version.
-- `python3`, `curl`, `gsettings` and `systemctl` — all part of a normal Omarchy
-  install.
+- `python3` (3.10 or newer), `curl`, `gsettings` and `systemctl` — all part of a
+  normal Omarchy install. The helper uses only the Python standard library;
+  the dependency inventory is in [DEPENDENCIES.md](DEPENDENCIES.md).
 - For TUN: a one-time system service setup with `CAP_NET_ADMIN` and
   `CAP_NET_RAW`. Setup looks for `/usr/bin/mihomo` and `/usr/local/bin/mihomo`
   before `PATH`, requires that file and every parent directory to be root-owned
   and not writable by group or others, and copies it to
   `/usr/local/lib/omahomo/mihomo`, so the service never executes a user-writable
   file. Rerun **Set up TUN** after updating mihomo or after upgrading from an
-  older service setup. SOCKS5 and the desktop proxy work without it.
+  older service setup (when the panel hides the button, run
+  `~/.config/omarchy/plugins/io.github.nayvok.omahomo/bin/omahomo setup`).
+  SOCKS5 and the desktop proxy work without it. If no package-owned core is
+  available, the panel offers **Install mihomo-bin** before setup.
 
 ## Install
 
@@ -77,8 +81,10 @@ Click the shield in the bar. If it is missing, see
    mihomo process starts.
 3. **Set up TUN** if you want transparent capture. Turn TUN on in the mode
    row; if the system service is not configured yet, a **Set up TUN** button
-   appears. The setup asks for your administrator password once. SOCKS5 and
-   the system proxy work without it.
+   appears (or **Install mihomo-bin** first when only a user-local core is
+   installed). The setup asks for your administrator password once, and TUN
+   is turned on automatically when the setup finishes if you requested it.
+   SOCKS5 and the system proxy work without it.
 4. **Point apps at the tunnel.** In SOCKS5 mode, apps that do not use the
    desktop proxy use `127.0.0.1:7890`, configurable in Settings. TUN needs no
    per-app configuration.
@@ -428,7 +434,8 @@ reopen the panel.
 
 **“TUN access is not configured”.** Use **Set up TUN** in the panel; it asks
 for your administrator password, writes `omarchy-vpn.service` and starts it.
-If it refuses the core, install `mihomo-bin` with
+If only a user-local mihomo is installed, the panel offers **Install
+mihomo-bin** first; you can also run
 `omarchy pkg aur add mihomo-bin`: setup prefers `/usr/bin/mihomo` and
 `/usr/local/bin/mihomo` over `PATH`, and refuses a core that is not owned by
 root, writable by group or others, or inside a directory that is not locked
@@ -436,6 +443,12 @@ down by root. A user-local mihomo in `~/.local/bin` is fine for SOCKS5 and the
 desktop proxy, but not for TUN. The button disappears when the service is
 ready. If the service does not start, run `systemctl status omarchy-vpn` and
 `journalctl -u omarchy-vpn -n 50 --no-pager`.
+
+**“The TUN service needs to be set up again”.** The installed
+`omarchy-vpn.service` was created by an older release. Run **Set up TUN** (or
+`~/.config/omarchy/plugins/io.github.nayvok.omahomo/bin/omahomo setup`) once;
+TUN is disabled until setup replaces the outdated unit. An active outdated
+unit also blocks reconnecting (including autoconnect) until it is replaced.
 
 **A subscription is rejected.** It must return Clash/Mihomo YAML or a
 plain/base64 Xray link list. An unsupported line in a link list is skipped;
@@ -466,13 +479,19 @@ journalctl --user -t omarchy-shell -n 100 --no-pager
 omarchy plugin update io.github.nayvok.omahomo
 ```
 
-Releases before 1.8.3 installed a TUN unit that ran a user-writable core and a
-post-start script. After updating from one of them, the panel reports **Set up
-TUN** and Diagnostics reports the unit as outdated until you run it again (or
-run `~/.config/omarchy/plugins/io.github.nayvok.omahomo/bin/omahomo setup`)
-once. Setup replaces the unit with the root-owned-core version. If you used
-TUN from any release before 1.9.1, run **Set up TUN** once after updating to
-install the narrowed start-only polkit rule and recheck the core path.
+A TUN unit is treated as outdated when it runs the user-writable core, keeps
+the post-start script, lacks `NoNewPrivileges=true` or `UMask=0077`, or still
+carries `CAP_NET_BIND_SERVICE`. After updating from a release that created such
+a unit, the panel shows the setup card and Diagnostics flags the unit until you
+run **Set up TUN** again (or
+`~/.config/omarchy/plugins/io.github.nayvok.omahomo/bin/omahomo setup`) once.
+While that outdated unit is installed, TUN is not treated as ready even if its
+old service is still running, the helper refuses to enable TUN through it, and
+connecting through an active outdated unit fails with the same message until
+setup replaces it. Setup installs the root-owned-core version. If you used TUN
+from any release before 1.9.1, run **Set up TUN** once after updating to install
+the narrowed start-only polkit rule and recheck the core path. After updating
+mihomo, rerun setup as well so the root-owned copy is refreshed.
 
 To remove the plugin and everything it created:
 
@@ -503,17 +522,16 @@ removing the unit or core. The directories in step 3 contain subscriptions,
 links and profiles; nothing deletes them automatically. The mihomo package
 itself is not removed.
 
-If the plugin directory is already gone, run these commands instead of step 1:
+If the plugin directory is already gone, run these commands instead of step 1.
+If the first command fails, stop there; do not continue until the service has
+actually stopped:
 
 ```bash
-sudo systemctl disable --now omarchy-vpn.service 2>/dev/null || true
+sudo systemctl disable --now omarchy-vpn.service
 sudo rm -f -- /etc/systemd/system/omarchy-vpn.service /etc/polkit-1/rules.d/50-omarchy-vpn.rules
 sudo rm -rf -- /usr/local/lib/omahomo
 sudo systemctl daemon-reload
 ```
-
-If the first command fails, do not delete the unit or the core until the
-service has actually stopped.
 
 ## Contributing
 
@@ -539,4 +557,5 @@ live state.
 - [Nerd Fonts](https://www.nerdfonts.com) — glyphs used in the panel.
 
 MIT — see [LICENSE](LICENSE). Third-party details are in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); the dependency inventory and
+where to watch for advisories are in [DEPENDENCIES.md](DEPENDENCIES.md).

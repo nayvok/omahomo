@@ -41,6 +41,7 @@ class CatalogTests(unittest.TestCase):
             "vpn.routingConfigSummary": ("%1", "%2"),
             "vpn.routingCheckOk": ("%1", "%2", "%3"),
             "vpn.doctorIssues": ("%1",),
+            "vpn.doctorWarnings": ("%1",),
         }
         for key, placeholders in keys.items():
             for name, catalog in self.catalogs.items():

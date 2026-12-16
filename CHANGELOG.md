@@ -6,6 +6,51 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+## 1.9.2 - 2026-12-16
+
+### Security
+
+- An outdated TUN service unit is no longer treated as TUN-ready while its
+  old process is still running. Status stops reporting `tun_caps` for an
+  outdated unit, the panel requires **Set up TUN** again, and the helper
+  refuses to enable TUN through an outdated unit (including capture changes
+  and rollback) until setup replaces it. Turning TUN off still works. The
+  panel now maps the outdated-service error to **Set up TUN** and localizes it.
+- Untrusted profile blocks (`proxies`, `proxy-groups`, `rules`,
+  `rule-providers`, `dns`) can no longer smuggle a top-level key out of their
+  block with a quoted, spaced or explicit header. Such a key could add an
+  unvalidated `rule-providers` block to a managed or native config. Every raw
+  block is checked for column-zero lines before rendering, and document
+  markers inside sequence blocks are rejected.
+- GitHub Actions in CI are pinned to commit SHAs instead of mutable major tags.
+
+### Added
+
+- [DEPENDENCIES.md](DEPENDENCIES.md) inventories every runtime, install, CI and
+  test dependency, its trust boundary, external endpoints and advisory feeds.
+
+### Fixed
+
+- The TUN setup card appears proactively when the installed service unit is
+  outdated, even without clicking TUN. The panel detects when no package-owned
+  root-owned core is available (`core.tun_core`) and offers **Install
+  mihomo-bin** before setup instead of launching a setup that would refuse the
+  user-local core.
+- When TUN setup finishes after the user requested TUN, the panel turns TUN on
+  automatically; the setup prompt stays while setup is launching and setup is
+  not launched during another action. Installing the package core clears the
+  waiting state as soon as it is detected.
+- Diagnostics labels the `tun_setup` check, shows warning rows and their hints,
+  counts warnings in its summary, and treats an outdated active service unit as
+  a failure (an inactive outdated unit stays a warning). The diagnostics report
+  marks warnings and counts them.
+- `bin/setup-system` stops a user-level mihomo instance only after `sudo` has
+  accepted credentials and the root-owned files are written, so cancelling the
+  password prompt leaves a running VPN untouched.
+- README documents the package-core requirement for TUN, the outdated-unit
+  behavior, how to rerun setup after a mihomo update, Python 3.10+, and a safer
+  manual uninstall sequence.
+
 ## 1.9.1 - 2026-12-14
 
 ### Security

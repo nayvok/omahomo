@@ -154,22 +154,6 @@ echo "  core:   $CORE_BIN (from $MIHOMO_BIN)"
 echo "  config: $RUNTIME_DIR/config.yaml"
 echo
 
-# Stop a development instance that may still own the socket.
-if [[ -f "${XDG_STATE_HOME:-$HOME_DIR/.local/state}/omarchy-vpn/mihomo.pid" ]]; then
-  pid="$(cat "${XDG_STATE_HOME:-$HOME_DIR/.local/state}/omarchy-vpn/mihomo.pid" 2>/dev/null || true)"
-  if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
-    exe="$(readlink -f "/proc/$pid/exe" 2>/dev/null || true)"
-    if [[ "$exe" == "$(readlink -f "$MIHOMO_BIN" 2>/dev/null || true)" ]] &&
-       tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -Fq -- "-d $RUNTIME_DIR"; then
-      echo "Stopping the user-level mihomo instance ($pid)…"
-      kill "$pid" 2>/dev/null || true
-      sleep 1
-    else
-      echo "Ignoring stale mihomo PID file ($pid)." >&2
-    fi
-  fi
-fi
-
 sudo install -d -o root -g root -m 0755 "$CORE_DIR"
 if [[ "$MIHOMO_BIN" == "$CORE_BIN" ]]; then
   sudo chown root:root "$CORE_BIN"
@@ -213,6 +197,24 @@ polkit.addRule(function(action, subject) {
 });
 EOF
   sudo chmod 0644 /etc/polkit-1/rules.d/50-omarchy-vpn.rules
+fi
+
+# Stop a user-level instance that may still own the socket. This happens after
+# sudo has already been authenticated and the root-owned files are written so
+# cancelling the password prompt leaves a running VPN untouched.
+if [[ -f "${XDG_STATE_HOME:-$HOME_DIR/.local/state}/omarchy-vpn/mihomo.pid" ]]; then
+  pid="$(cat "${XDG_STATE_HOME:-$HOME_DIR/.local/state}/omarchy-vpn/mihomo.pid" 2>/dev/null || true)"
+  if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+    exe="$(readlink -f "/proc/$pid/exe" 2>/dev/null || true)"
+    if [[ "$exe" == "$(readlink -f "$MIHOMO_BIN" 2>/dev/null || true)" ]] &&
+       tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -Fq -- "-d $RUNTIME_DIR"; then
+      echo "Stopping the user-level mihomo instance ($pid)…"
+      kill "$pid" 2>/dev/null || true
+      sleep 1
+    else
+      echo "Ignoring stale mihomo PID file ($pid)." >&2
+    fi
+  fi
 fi
 
 sudo systemctl daemon-reload

@@ -111,7 +111,7 @@ def _validate_rendered_config(text):
         if not line or line.startswith("#") or line[0].isspace():
             continue
         if line.startswith("-"):
-            if last_key not in SEQUENCE_BLOCKS:
+            if last_key not in SEQUENCE_BLOCKS or not re.match(r"^-(?:\s|$)", line):
                 raise ValueError("generated config has an unexpected top-level list")
             continue
         key = _yaml_key_from_line(line)
@@ -135,6 +135,28 @@ def split_blocks(text):
         elif current is not None:
             blocks[current].append(line)
     return {key: "\n".join(value).rstrip() + "\n" for key, value in blocks.items()}
+
+
+def _validate_untrusted_block(key, block):
+    """Reject a column-zero line smuggled into an untrusted YAML block.
+
+    ``split_blocks`` only cuts plain ``key:`` headers, so a quoted, explicit
+    or spaced top-level key written inside another block stays in that
+    block's text and would become a real top-level key when the block is
+    rendered. Raw provider blocks may only contain indented content,
+    comments and, for sequence blocks, dash list items.
+    """
+    lines = str(block or "").splitlines()
+    for line in lines[1:]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if line[0] in " \t":
+            continue
+        if key in SEQUENCE_BLOCKS and re.match(r"^-(?:\s|$)", line):
+            continue
+        raise ValueError(
+            "profile block %s contains an unexpected top-level line" % key
+        )
 
 
 def detect_format(text):
@@ -760,6 +782,9 @@ def compose_native(source, secret, socket_path, settings=None, profile=None):
     source, _ = sanitize_proxy_names(source)
     settings = settings if isinstance(settings, dict) else {}
     blocks = split_blocks(source)
+    for key in ("proxies", "proxy-groups", "rules", "rule-providers", "dns"):
+        if key in blocks:
+            _validate_untrusted_block(key, blocks[key])
     if "proxy-providers" in blocks:
         raise ValueError("profile uses proxy-providers; native mode is unavailable")
     if not blocks.get("proxies"):
@@ -929,7 +954,7 @@ def _quote(value):
 def _proxy_names_block(block):
     names = []
     for line in str(block or "").splitlines():
-        match = re.match(r"^\s{2,8}-\s+name:\s*(.+)$", line)
+        match = re.match(r"^\s{0,8}-\s+name:\s*(.+)$", line)
         if match:
             names.append(unquote_yaml(match.group(1)))
     return names
@@ -1091,6 +1116,7 @@ def build_from_proxies(
     proxies = str(proxies or "").strip("\n")
     if not proxies:
         raise ValueError("profile has no proxies")
+    _validate_untrusted_block("proxies", proxies)
     names = validate_proxy_names(_proxy_names_block(proxies))
     if not names:
         raise ValueError("profile has no proxies")

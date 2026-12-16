@@ -27,6 +27,52 @@ def mihomo_bin():
     return ""
 
 
+TUN_CORE_CANDIDATES = ("/usr/bin/mihomo", "/usr/local/bin/mihomo")
+
+
+def _root_locked_binary(path):
+    """Whether setup-system would accept this path as the TUN core.
+
+    Mirrors the checks in ``bin/setup-system``: the resolved file and every
+    parent directory must be owned by root and not writable by group or
+    others. Kept here only to tell the panel whether to offer the
+    package-manager install before setup; setup itself remains authoritative.
+    """
+    try:
+        resolved = os.path.realpath(path)
+        info = os.stat(resolved)
+        if not stat.S_ISREG(info.st_mode) or not os.access(resolved, os.X_OK):
+            return False
+        if info.st_uid != 0 or (info.st_mode & 0o022):
+            return False
+        directory = os.path.dirname(resolved)
+        while True:
+            parent = os.stat(directory)
+            if parent.st_uid != 0 or (parent.st_mode & 0o022):
+                return False
+            if directory == "/":
+                return True
+            directory = os.path.dirname(directory)
+    except OSError:
+        return False
+
+
+def tun_core_bin():
+    """A root-owned mihomo that setup-system could copy for the TUN service.
+
+    Selection mirrors setup-system: the first executable package location (or
+    the PATH result) is authoritative; if that file is not root-owned and
+    locked down, setup refuses it instead of falling through to another core.
+    """
+    for candidate in TUN_CORE_CANDIDATES:
+        if os.path.exists(candidate) and os.access(candidate, os.X_OK):
+            return candidate if _root_locked_binary(candidate) else ""
+    found = which("mihomo")
+    if found and _root_locked_binary(found):
+        return found
+    return ""
+
+
 def username():
     return os.environ.get("USER") or os.environ.get("LOGNAME") or ""
 
@@ -48,7 +94,7 @@ def unit_text():
 def unit_outdated(text=None):
     """Whether the installed unit still has the old, wider setup.
 
-    Releases before 1.8.2 ran a user-writable core with an extra capability
+    Releases before 1.8.3 ran a user-writable core with an extra capability
     and a post-start script. An upgrade that only replaces the plugin leaves
     that unit in place until the user runs setup again, so surface it.
     """

@@ -10,9 +10,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import IsolatedCase, ROOT, modern_state
+from support import FakeEnvironment, IsolatedCase, ROOT, modern_state
 
-from omahomo import manager, paths, state, subscription, sysproxy, util
+from omahomo import commands, manager, paths, state, subscription, sysproxy, util
 
 
 class ProcessIdentityAuditTests(IsolatedCase):
@@ -285,6 +285,87 @@ class SetupCoreDirectoryAuditTests(unittest.TestCase):
         # config; no privileged step is reached.
         self.assertEqual(proc.returncode, 1)
         self.assertIn("VPN config is missing", proc.stderr)
+
+
+class OutdatedTunUnitAuditTests(IsolatedCase):
+    def _outdated_env(self, **kwargs):
+        env = FakeEnvironment(mixed_port=7890, **kwargs)
+        env.manager.unit_outdated.return_value = True
+        env.manager.cap_effective.return_value = True
+        self.patch_environment(env)
+        return env
+
+    def test_status_does_not_call_an_outdated_unit_tun_capable(self):
+        self._outdated_env()
+        self.write_state(modern_state(enabled=True))
+
+        result = commands.status()
+
+        self.assertTrue(result["core"]["unit_outdated"])
+        self.assertFalse(result["core"]["tun_caps"])
+        self.assertFalse(result["core"]["tun_core"])
+
+    def test_status_reports_a_package_installed_core_for_tun(self):
+        env = self._outdated_env()
+        env.manager.tun_core_bin.return_value = "/usr/bin/mihomo"
+        self.write_state(modern_state())
+
+        self.assertTrue(commands.status()["core"]["tun_core"])
+
+    def test_toggle_capture_refuses_tun_while_the_unit_is_outdated(self):
+        env = self._outdated_env(tun_iface=False, cap=True)
+        self.write_state(modern_state(enabled=True))
+
+        with self.assertRaisesRegex(commands.CommandFailure, "service is outdated"):
+            commands.toggle_capture("tun")
+
+        self.assertNotIn(("tun", True), env.calls)
+
+    def test_set_capture_refuses_tun_while_the_unit_is_outdated(self):
+        env = self._outdated_env(tun_iface=False, cap=True)
+        self.write_state(modern_state(enabled=True))
+
+        with self.assertRaisesRegex(commands.CommandFailure, "service is outdated"):
+            commands.set_capture("socks,tun")
+
+        self.assertNotIn(("tun", True), env.calls)
+        self.assertFalse(state.load()["settings"]["capture"]["tun"])
+
+    def test_apply_capture_refuses_tun_while_the_unit_is_outdated(self):
+        env = self._outdated_env(tun_iface=False, cap=True)
+        data = modern_state(enabled=True)
+
+        with self.assertRaisesRegex(commands.CommandFailure, "service is outdated"):
+            commands._apply_capture(data, {"socks": True, "system": False, "tun": True})
+
+        self.assertNotIn(("tun", True), env.calls)
+
+    def test_failed_capture_rollback_does_not_reenable_tun_on_an_outdated_unit(self):
+        env = self._outdated_env(tun_iface=False, cap=True)
+        data = modern_state(enabled=True)
+
+        commands._revert_capture(
+            data,
+            {"socks": True, "system": False, "tun": True},
+            None,
+        )
+
+        self.assertNotIn(("tun", True), env.calls)
+
+    def test_turning_tun_off_still_works_with_an_outdated_unit(self):
+        env = self._outdated_env(tun_iface=True, cap=True)
+        data = modern_state(
+            capture={"socks": True, "system": False, "tun": True},
+            enabled=True,
+        )
+        data["runtime"]["layers"] = {"socks": True, "system": False, "tun": True}
+        self.write_state(data)
+
+        result = commands.set_capture("socks")
+
+        self.assertTrue(result["ok"])
+        self.assertIn(("tun", False), env.calls)
+        self.assertFalse(result["connection"]["capture"]["tun"])
 
 
 if __name__ == "__main__":

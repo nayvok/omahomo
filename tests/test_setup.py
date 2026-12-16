@@ -107,6 +107,12 @@ class TunSetupTests(unittest.TestCase):
         self.assertIn("systemctl disable --now omarchy-vpn.service", calls)
         self.assertFalse(any("rm " in call or "daemon-reload" in call for call in calls))
 
+    def test_running_core_is_stopped_only_after_privileged_files_are_written(self):
+        text = (ROOT / "bin" / "setup-system").read_text()
+        stop = text.index("# Stop a user-level instance")
+        self.assertGreater(stop, text.index("sudo install -d"))
+        self.assertLess(stop, text.index("sudo systemctl daemon-reload", stop))
+
 
 if __name__ == "__main__":
     unittest.main()

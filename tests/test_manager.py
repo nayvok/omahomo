@@ -1,5 +1,8 @@
 import unittest
 from unittest import mock
+from pathlib import Path
+import shutil
+import tempfile
 
 from support import IsolatedCase
 
@@ -40,6 +43,59 @@ class EnsureRunningTests(IsolatedCase):
                 mock.patch.object(manager, "start_process", return_value=123) as start:
             self.assertEqual(manager.ensure_running(), "process")
         start.assert_called_once()
+
+
+class TunCoreTests(unittest.TestCase):
+    def test_root_owned_package_binary_is_accepted(self):
+        path = Path(shutil.which("true") or "/usr/bin/true").resolve()
+        info = path.stat()
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            self.skipTest("the system true binary is not root-owned and locked down")
+        self.assertTrue(manager._root_locked_binary(str(path)))
+
+    def test_user_owned_binary_is_not_a_tun_core(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Path(tmp) / "mihomo"
+            core.write_text("#!/bin/sh\n")
+            core.chmod(0o755)
+            self.assertFalse(manager._root_locked_binary(str(core)))
+
+    def test_missing_or_non_executable_binary_is_rejected(self):
+        self.assertFalse(manager._root_locked_binary("/nonexistent/mihomo"))
+
+    def test_tun_core_prefers_package_locations(self):
+        with mock.patch.object(
+            manager, "TUN_CORE_CANDIDATES", ("/usr/bin/mihomo", "/usr/local/bin/mihomo")
+        ), mock.patch.object(
+            manager.os.path, "exists", return_value=True
+        ), mock.patch.object(
+            manager.os, "access", return_value=True
+        ), mock.patch.object(
+            manager, "_root_locked_binary", return_value=True
+        ), mock.patch.object(
+            manager, "which", return_value="/usr/bin/mihomo"
+        ):
+            self.assertEqual(manager.tun_core_bin(), "/usr/bin/mihomo")
+
+    def test_tun_core_does_not_fall_through_an_unsafe_first_candidate(self):
+        with mock.patch.object(
+            manager, "TUN_CORE_CANDIDATES", ("/usr/bin/mihomo", "/usr/local/bin/mihomo")
+        ), mock.patch.object(
+            manager.os.path, "exists", return_value=True
+        ), mock.patch.object(
+            manager.os, "access", return_value=True
+        ), mock.patch.object(
+            manager,
+            "_root_locked_binary",
+            side_effect=lambda path: path == "/usr/local/bin/mihomo",
+        ):
+            self.assertEqual(manager.tun_core_bin(), "")
+
+    def test_tun_core_falls_back_to_path(self):
+        with mock.patch.object(manager, "TUN_CORE_CANDIDATES", ()), mock.patch.object(
+            manager, "which", return_value="/opt/mihomo/mihomo"
+        ), mock.patch.object(manager, "_root_locked_binary", return_value=True):
+            self.assertEqual(manager.tun_core_bin(), "/opt/mihomo/mihomo")
 
 
 NEW_UNIT = """[Service]

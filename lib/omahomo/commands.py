@@ -10,6 +10,7 @@ from .util import CommandError, atomic_write, read_private_text, run_ok, tail
 
 VALID_MODES = ("socks", "system", "tun")
 CAPTURE_KEYS = state.CAPTURE_KEYS
+UNIT_OUTDATED_ERROR = manager.UNIT_OUTDATED_ERROR
 
 
 class CommandFailure(RuntimeError):
@@ -151,6 +152,14 @@ def _unit_active():
 def _cap_effective(pid=None):
     try:
         return bool(manager.cap_effective(pid))
+    except Exception:
+        return False
+
+
+def _tun_core():
+    """Whether a package-installed root-owned core is ready for TUN setup."""
+    try:
+        return bool(manager.tun_core_bin())
     except Exception:
         return False
 
@@ -476,7 +485,7 @@ def _revert_capture(st, previous, snapshot):
         pass
     try:
         if previous["tun"]:
-            if not manager.tun_iface() and _cap_effective():
+            if not manager.tun_iface() and _cap_effective() and not _unit_outdated():
                 manager.set_tun(True)
         elif manager.tun_iface():
             manager.set_tun(False)
@@ -509,6 +518,8 @@ def _apply_capture(st, layers, previous=None, snapshot=None):
     layers = state.normalize_layers(layers)
     if not any(layers.values()):
         raise CommandFailure("at least one capture layer must stay enabled")
+    if layers["tun"] and _unit_outdated():
+        raise CommandFailure(UNIT_OUTDATED_ERROR)
     if layers["tun"] and not _cap_effective():
         raise CommandFailure("TUN needs CAP_NET_ADMIN; run the service setup")
     if previous is None:
@@ -901,20 +912,22 @@ def _status(st=None):
     unit_facts = _unit_facts()
     unit_active = bool(unit_facts.get("active"))
     unit_enabled = bool(unit_facts.get("enabled"))
-    caps = _cap_effective(unit_facts.get("pid")) if api_up else False
+    unit_outdated = _unit_outdated()
+    caps = _cap_effective(unit_facts.get("pid")) if api_up and not unit_outdated else False
     dns_status = _dns_status(st, source_text)
     return {
         "ok": True,
         "generated_at": int(time.time()),
         "core": {
             "installed": bool(manager.mihomo_bin()),
+            "tun_core": _tun_core(),
             "version": core_version if api_up else "",
             "running": bool(api_up),
             "manager": "systemd" if unit_active else "process",
             "unit": manager.unit_name(),
             "unit_active": unit_active,
             "unit_enabled": unit_enabled,
-            "unit_outdated": _unit_outdated(),
+            "unit_outdated": unit_outdated,
             "tun_caps": bool(caps),
             "tun_iface": manager.tun_iface(),
         },
@@ -1052,6 +1065,8 @@ def set_capture(value):
     st = _load()
     if layers["system"] and not layers["socks"]:
         layers["socks"] = True
+    if layers["tun"] and _unit_outdated():
+        raise CommandFailure(UNIT_OUTDATED_ERROR)
     if _runtime(st).get("enabled") and manager.controller_up():
         previous = _capture_active(st)
         snapshot = copy.deepcopy(st.get("sysproxy"))
@@ -2751,7 +2766,13 @@ def doctor():
     if not desired.get("tun"):
         _doctor_check(checks, "tun", "off", "not enabled")
         if _unit_exists() and _unit_outdated():
-            _doctor_check(checks, "tun_setup", "warn", "service unit is outdated", "tun-setup")
+            _doctor_check(
+                checks,
+                "tun_setup",
+                "fail" if _unit_active() else "warn",
+                "service unit is outdated",
+                "tun-outdated",
+            )
     elif not _unit_exists():
         _doctor_check(checks, "tun", "fail", "service not configured", "tun-setup")
     elif _unit_outdated():
@@ -2760,7 +2781,7 @@ def doctor():
             "tun_setup",
             "fail" if desired.get("tun") else "warn",
             "service unit is outdated",
-            "tun-setup",
+            "tun-outdated",
         )
     elif not runtime_enabled:
         _doctor_check(checks, "tun", "ok", "configured (VPN is off)")

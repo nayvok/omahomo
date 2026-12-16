@@ -65,10 +65,18 @@ Item {
   readonly property bool installed: !!core.installed
   property bool installingCore: false
   property bool setupLaunching: false
+  property bool pendingTunEnable: false
   onInstalledChanged: {
     if (installed) {
       installingCore = false
       installWatchdog.stop()
+    }
+  }
+  onTunCoreReadyChanged: {
+    if (tunCoreReady) {
+      installingCore = false
+      installWatchdog.stop()
+      if (tunSetupPrompt || pendingTunEnable) tunSetupPromptTimer.restart()
     }
   }
   onTunReadyChanged: {
@@ -77,6 +85,7 @@ Item {
       setupLaunching = false
       setupWatchdog.stop()
       tunSetupPromptTimer.stop()
+      root.enablePendingTun()
     }
   }
   readonly property bool running: !!core.running
@@ -93,9 +102,10 @@ Item {
   readonly property string mode: String(connection.mode || "rule")
   readonly property int port: intValue(connection.port, intValue(settingsState.port, 7890))
   // TUN works when the current process carries the capabilities OR the
-  // service is installed and enabled: connecting then starts it with caps.
+  // service is installed and enabled, but never through an outdated unit.
   readonly property bool tunOutdated: core.unit_outdated === true
-  readonly property bool tunReady: !!core.tun_caps || (!!core.unit_enabled && !root.tunOutdated)
+  readonly property bool tunCoreReady: !!core.tun_core
+  readonly property bool tunReady: !root.tunOutdated && (!!core.tun_caps || !!core.unit_enabled)
   readonly property bool tunIface: !!core.tun_iface
   readonly property string selected: String(connection.selected || settingsState.last_node || "AUTO")
   readonly property string selectedKind: String(connection.selected_kind || "auto")
@@ -190,6 +200,7 @@ Item {
     if (value.indexOf("subscription url must be http(s)") !== -1 || value.indexOf("subscription url must not embed credentials") !== -1) return t("vpn.subscriptionUrlFailed", "The subscription link must be HTTP(S)")
     if (value.indexOf("mihomo did not reload") !== -1) return t("vpn.coreRejected", "mihomo rejected the configuration")
     if (value.indexOf("command failed") !== -1) return t("vpn.actionFailed", "Action failed")
+    if (value.indexOf("service is outdated") !== -1) return t("vpn.tunOutdated", "The TUN service needs to be set up again")
     if (value.indexOf("TUN needs CAP_NET_ADMIN") !== -1 || value.indexOf("TUN could not be enabled") !== -1 || value.indexOf("TUN interface did not appear") !== -1) return t("vpn.tunNotReady", "TUN access is not configured")
     if (value.indexOf("mihomo is not installed") !== -1) return t("vpn.coreMissing", "mihomo not installed")
     if (value.indexOf("mihomo is not running") !== -1) return t("vpn.coreNotRunning", "mihomo is not running")
@@ -271,6 +282,10 @@ Item {
     if (value.indexOf("another omahomo command is running") !== -1
         || value === t("vpn.busyCommand", "Another VPN action is already running")) {
       return info("", "", "", "vpn.errorBusyHint", "Wait for the current action to finish.")
+    }
+    if (value.indexOf("service is outdated") !== -1) {
+      return info("setup", "vpn.setupTun", "Set up TUN", "vpn.tunOutdatedHint",
+        "The installed TUN service is from an older version. Run Set up TUN again; Omahomo asks for your password.")
     }
     if (value.indexOf("TUN needs CAP_NET_ADMIN") !== -1
         || value.indexOf("TUN could not be enabled") !== -1
@@ -1012,6 +1027,7 @@ Item {
     // TUN is a disabled feature, not a failure: surface the one-time setup
     // instead of painting the widget red. The prompt expires so a SOCKS-only
     // user is not left with a permanent setup card.
+    pendingTunEnable = true
     tunSetupPrompt = true
     tunSetupPromptTimer.restart()
     return false
@@ -1020,7 +1036,37 @@ Item {
   Timer {
     id: tunSetupPromptTimer
     interval: 60000
-    onTriggered: root.tunSetupPrompt = false
+    onTriggered: {
+      if (root.setupLaunching || root.installingCore) {
+        restart()
+        return
+      }
+      root.tunSetupPrompt = false
+      root.pendingTunEnable = false
+    }
+  }
+
+  function applyCaptureLayers(layers) {
+    if (busy) return false
+    var value = layers || {}
+    var names = []
+    if (value.socks) names.push("socks")
+    if (value.system) names.push("system")
+    if (value.tun) names.push("tun")
+    if (names.length === 0) return false
+    if (value.tun && !tunReady) {
+      requestTunSetup()
+      return false
+    }
+    return startAction(["capture", "set", names.join(",")], "", "capture")
+  }
+
+  function enablePendingTun() {
+    if (!pendingTunEnable || busy || !tunReady) return
+    pendingTunEnable = false
+    var layers = layersFrom(captureLayers)
+    layers.tun = true
+    if (!applyCaptureLayers(layers)) pendingTunEnable = true
   }
 
   function toggleCapture(layer) {
@@ -1134,7 +1180,11 @@ Item {
     if (!latencyProbeRunning) latencyProbeKey = ""
     latencyProbeTimer.restart()
   }
-  onBusyChanged: if (!busy) { startupRefreshTimer.restart(); latencyProbeTimer.restart() }
+  onBusyChanged: if (!busy) {
+    root.enablePendingTun()
+    startupRefreshTimer.restart()
+    latencyProbeTimer.restart()
+  }
   onConnectedChanged: {
     if (connected && panelOpen) latencyProbeTimer.restart()
     else if (!connected) latencyProbeKey = ""
@@ -1331,16 +1381,25 @@ Item {
   }
 
   function openSetup() {
-    if (setupLaunching) return
+    if (setupLaunching || busy) return
+    if (!tunCoreReady) {
+      installCore()
+      return
+    }
+    if ((captureLayers && captureLayers.tun === true) || tunSetupPrompt) pendingTunEnable = true
     setupLaunching = true
     setupWatchdog.restart()
+    tunSetupPromptTimer.restart()
     root.launchInTerminal(Commons.Util.shellQuote(helper) + " setup")
   }
 
   Timer {
     id: setupWatchdog
-    interval: 90000
-    onTriggered: root.setupLaunching = false
+    interval: 180000
+    onTriggered: {
+      root.setupLaunching = false
+      if (!root.tunReady) root.pendingTunEnable = false
+    }
   }
 
   function installCore() {

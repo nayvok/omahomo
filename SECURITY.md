@@ -22,10 +22,19 @@ version, and a minimal reproduction.
   file cannot change what the service executes. It refuses a core not owned by
   root, writable by group or others, or located below a directory that is not
   owned and locked down by root, and writes a polkit rule scoped to one unit,
-  one user and the `start` verb. A unit from a release before 1.8.3 is detected
-  as outdated, reported by Diagnostics and treated as not ready; the helper
-  refuses to start it, and re-running setup replaces it. It does not grant
-  passwordless root or a wildcard `sudoers` entry.
+  one user and the `start` verb. A unit that runs the user-writable core, keeps
+  the post-start script, lacks `NoNewPrivileges=true` or `UMask=0077`, or
+  carries `CAP_NET_BIND_SERVICE` is detected as outdated, reported by
+  Diagnostics and treated as not ready even while its old process still runs;
+  the helper refuses to start it or enable TUN through it, and re-running setup
+  replaces it. It does not grant passwordless root or a wildcard `sudoers`
+  entry. The service executes the root-owned copy at
+  `/usr/local/lib/omahomo/mihomo`; after a mihomo package update that copy is
+  only refreshed by running setup again.
+- The dependency inventory, trust boundaries and advisory feeds for mihomo,
+  Quickshell, Omarchy and OS-provided tools are in
+  [DEPENDENCIES.md](DEPENDENCIES.md). Omahomo bundles none of them and has no
+  update server; they are updated by the user or the OS package manager.
 
 ## Trust boundaries
 
@@ -36,6 +45,12 @@ working config; a failed config or profile change restores the previous state,
 generated config and profile cache. Live capture layers are rolled back
 best-effort, and a failed teardown is reported. URLs and share links are passed
 to the helper over stdin, not argv, and are not written to logs.
+
+Untrusted profile blocks (`proxies`, `proxy-groups`, `rules`, `rule-providers`
+and `dns`) may only contain indented content, comments and, for sequence
+blocks, column-zero `-` list items. A quoted, spaced or explicit top-level key
+written inside another block is rejected before rendering, and the rendered
+document is checked again for top-level keys, duplicates and document markers.
 
 The helper accepts a subscription URL from the user over HTTPS only. It resolves
 the host, refuses local, private, shared, link-local and other non-global

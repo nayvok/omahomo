@@ -219,6 +219,45 @@ class QmlInputBoundTests(unittest.TestCase):
         self.assertIn("Qt.openUrlExternally(homepage)", source)
 
 
+class OutdatedTunUnitQmlTests(unittest.TestCase):
+    def setUp(self):
+        self.service = (ROOT / "Service.qml").read_text()
+
+    def test_tun_ready_requires_a_current_service_unit(self):
+        self.assertIn(
+            "readonly property bool tunReady: !root.tunOutdated && (!!core.tun_caps || !!core.unit_enabled)",
+            self.service,
+        )
+
+    def test_outdated_service_error_offers_setup_again(self):
+        localized = self.service.split("function localizedError(", 1)[1].split(
+            "// A persisted error", 1
+        )[0]
+        describe = self.service.split("function describeError(", 1)[1]
+        self.assertIn('value.indexOf("service is outdated")', localized)
+        self.assertIn('"vpn.tunOutdated"', localized)
+        self.assertIn('value.indexOf("service is outdated")', describe)
+        self.assertIn('info("setup", "vpn.setupTun"', describe)
+        self.assertIn('"vpn.tunOutdatedHint"', describe)
+
+    def test_setup_offers_package_core_and_applies_requested_tun(self):
+        widget = (ROOT / "BarWidget.qml").read_text()
+        self.assertIn("readonly property bool tunCoreReady: !!core.tun_core", self.service)
+        self.assertIn("pendingTunEnable = true", self.service)
+        self.assertIn("root.enablePendingTun()", self.service)
+        self.assertIn('["capture", "set", names.join(",")]', self.service)
+        self.assertIn('root.t("vpn.installTunCore", "Install mihomo-bin")', widget)
+        self.assertIn('root.t("vpn.tunCoreMissingHint"', widget)
+        self.assertIn("root.tunRequested || vpn.tunOutdated", widget)
+
+    def test_diagnostics_render_and_count_warnings(self):
+        widget = (ROOT / "BarWidget.qml").read_text()
+        self.assertIn('"tun_setup": root.t("vpn.checkTunSetup", "TUN service")', widget)
+        self.assertIn('hint === "tun-outdated"', widget)
+        self.assertIn("function doctorWarnCount()", widget)
+        self.assertIn('root.t("vpn.doctorWarnings", "Warnings: %1")', widget)
+
+
 class QmlOutputBoundTests(unittest.TestCase):
     def test_no_unbounded_stdio_collector_remains(self):
         for name in ("Service.qml", "BarWidget.qml"):
@@ -365,4 +404,3 @@ class OutputBoundTests(unittest.TestCase):
     def test_normal_helper_response_is_unchanged(self):
         payload = self._emit({"ok": True, "port": 7890})
         self.assertEqual(payload, {"ok": True, "port": 7890})
-

@@ -418,7 +418,7 @@ Panel {
   readonly property bool tunRequested: !!vpn
     && ((vpn.captureLayers && vpn.captureLayers.tun === true) || vpn.tunSetupPrompt === true)
   readonly property bool showTunSetup: !!vpn && vpn.statusReady && vpn.installed && vpn.hasProfiles
-    && !vpn.tunReady && root.tunRequested
+    && !vpn.tunReady && (root.tunRequested || vpn.tunOutdated)
   readonly property bool showServers: !!vpn && !!vpn.profile
   readonly property string usageLine: {
     if (!vpn || !vpn.profile) return ""
@@ -534,7 +534,10 @@ Panel {
     } else if (key === "main-add") {
       root.openAddPage(true)
     } else if (key === "main-setup") {
-      if (root.vpn && !root.vpn.setupLaunching) root.vpn.openSetup()
+      if (root.vpn && !root.vpn.setupLaunching && !root.vpn.busy) {
+        if (!root.vpn.tunCoreReady) root.vpn.installCore()
+        else root.vpn.openSetup()
+      }
     }
   }
 
@@ -2274,6 +2277,7 @@ Panel {
       "listener": root.t("vpn.checkListener", "Listener"),
       "system_proxy": root.t("vpn.checkSystemProxy", "System proxy"),
       "tun": root.t("vpn.checkTun", "TUN"),
+      "tun_setup": root.t("vpn.checkTunSetup", "TUN service"),
       "dns": root.t("vpn.checkDns", "DNS")
     }
     return labels[String(id)] || String(id || "")
@@ -2287,6 +2291,7 @@ Panel {
     var state = root.checkStateName(item)
     if (state === "ok") return root.t("vpn.checkOk", "OK")
     if (state === "fail") return root.t("vpn.checkFail", "FAIL")
+    if (state === "warn") return root.t("vpn.checkWarn", "!")
     return root.t("vpn.checkOff", "—")
   }
 
@@ -2301,6 +2306,7 @@ Panel {
     var hint = String((item && item.hint) || "")
     if (hint === "install-core") return root.t("vpn.errorInstallHint", "Omahomo installs mihomo from the AUR in a terminal window.")
     if (hint === "tun-setup") return root.t("vpn.errorTunHint", "TUN needs a one-time system setup. Omahomo asks for your password.")
+    if (hint === "tun-outdated") return root.t("vpn.tunOutdatedHint", "The installed TUN service is from an older version. Run Set up TUN again; Omahomo asks for your password.")
     if (hint === "reconnect") return root.t("vpn.errorConnectHint", "Connect again to start the core with the current settings.")
     if (hint === "regenerate-config") return root.t("vpn.hintRegenerateConfig", "Reconnect to regenerate the configuration from the profile.")
     if (hint === "select-routing") return root.t("vpn.errorRoutingHint", "Check the routing profile, then try again.")
@@ -2327,8 +2333,20 @@ Panel {
     var result = root.vpn ? root.vpn.doctorResult : null
     if (!result || !Array.isArray(result.checks)) return ""
     var failures = root.doctorFailureCount()
-    if (failures === 0) return root.t("vpn.doctorNoIssues", "No problems found")
+    var warnings = root.doctorWarnCount()
+    if (failures === 0 && warnings === 0) return root.t("vpn.doctorNoIssues", "No problems found")
+    if (failures === 0) return String(root.t("vpn.doctorWarnings", "Warnings: %1")).arg(warnings)
     return String(root.t("vpn.doctorIssues", "Issues found: %1")).arg(failures)
+  }
+
+  function doctorWarnCount() {
+    var result = root.vpn ? root.vpn.doctorResult : null
+    if (!result || !Array.isArray(result.checks)) return 0
+    var count = 0
+    for (var i = 0; i < result.checks.length; i++) {
+      if (root.checkStateName(result.checks[i]) === "warn") count++
+    }
+    return count
   }
 
   function clearRoutingDraft() {
@@ -3190,15 +3208,19 @@ Panel {
             Button {
               id: mainSetup
               width: parent.width
-              text: root.vpn && root.vpn.setupLaunching
-                ? root.t("vpn.settingUpTun", "Setting up…")
-                : root.t("vpn.setupTun", "Set up TUN")
+              text: root.vpn && root.vpn.installingCore
+                ? root.t("vpn.installingCore", "Installing…")
+                : (root.vpn && !root.vpn.tunCoreReady
+                  ? root.t("vpn.installTunCore", "Install mihomo-bin")
+                  : (root.vpn && root.vpn.setupLaunching
+                    ? root.t("vpn.settingUpTun", "Setting up…")
+                    : root.t("vpn.setupTun", "Set up TUN")))
               iconText: "󰒘"
               foreground: root.foreground
               fontFamily: root.fontFamily
               bordered: true
               verticalPadding: Style.space(9)
-              enabled: !(root.vpn && root.vpn.setupLaunching)
+              enabled: !(root.vpn && (root.vpn.setupLaunching || root.vpn.installingCore || root.vpn.busy))
               opacity: enabled ? 1 : 0.55
               hasCursor: root.cursorActive && root.focusSection === 4
                 && root.actionIndex === root.mainActionIndex("main-setup")
@@ -3210,14 +3232,22 @@ Panel {
                 }
               }
               onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(mainSetup)
-              onClicked: if (root.vpn) root.vpn.openSetup()
+              onClicked: {
+                if (!root.vpn) return
+                if (!root.vpn.tunCoreReady) root.vpn.installCore()
+                else root.vpn.openSetup()
+              }
               CursorRing { active: mainSetup.hasCursor }
             }
 
             Text {
               width: parent.width
               textFormat: Text.PlainText
-              text: root.t("vpn.tunSetupHint", "TUN needs a one-time system setup. SOCKS and the system proxy work without it.")
+              text: root.vpn && !root.vpn.tunCoreReady
+                ? root.t("vpn.tunCoreMissingHint", "TUN needs mihomo-bin from the package manager. Install it, then run Set up TUN.")
+                : (root.vpn && root.vpn.tunOutdated
+                  ? root.t("vpn.tunOutdatedHint", "The installed TUN service is from an older version. Run Set up TUN again; Omahomo asks for your password.")
+                  : root.t("vpn.tunSetupHint", "TUN needs a one-time system setup. SOCKS and the system proxy work without it."))
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
@@ -6523,7 +6553,8 @@ Panel {
                       }
 
                       Text {
-                        visible: text !== "" && root.checkStateName(checkRow.modelData) === "fail"
+                        visible: text !== "" && (root.checkStateName(checkRow.modelData) === "fail"
+                          || root.checkStateName(checkRow.modelData) === "warn")
                         width: parent.width - Style.space(42)
                         anchors.right: parent.right
                         textFormat: Text.PlainText
@@ -8080,11 +8111,12 @@ Panel {
       "profile: " + (vpn.profileName || "none"),
       "connected: " + (vpn.connected ? "yes" : "no"),
       "capture: " + Model.captureSummary(vpn.captureLayers, root.t),
-      "problems: " + root.doctorFailureCount()
+      "problems: " + root.doctorFailureCount(),
+      "warnings: " + root.doctorWarnCount()
     ]
     for (var i = 0; i < checks.length; i++) {
       var state = root.checkStateName(checks[i])
-      var mark = state === "ok" ? "OK  " : (state === "fail" ? "FAIL" : "OFF ")
+      var mark = state === "ok" ? "OK  " : (state === "fail" ? "FAIL" : (state === "warn" ? "WARN" : "OFF "))
       lines.push(mark + " " + String(checks[i].id || "") + " — " + String(checks[i].detail || ""))
     }
     return lines.join("\n")

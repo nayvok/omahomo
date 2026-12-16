@@ -74,6 +74,28 @@ class DoctorTests(IsolatedCase):
         result = commands.doctor()
         self.assertEqual(self.check(result, "tun")["state"], "ok")
 
+    def test_inactive_outdated_unit_is_a_warning_with_outdated_hint(self):
+        env = self.prepare(enabled=False)
+        env.manager.unit_exists.return_value = True
+        env.manager.unit_outdated.return_value = True
+        env.manager.unit_active.return_value = False
+        result = commands.doctor()
+        item = self.check(result, "tun_setup")
+        self.assertEqual(item["state"], "warn")
+        self.assertEqual(item["hint"], "tun-outdated")
+        self.assertEqual(result["failures"], 0, result["checks"])
+
+    def test_active_outdated_unit_is_a_failure(self):
+        env = self.prepare(enabled=False)
+        env.manager.unit_exists.return_value = True
+        env.manager.unit_outdated.return_value = True
+        env.manager.unit_active.return_value = True
+        result = commands.doctor()
+        item = self.check(result, "tun_setup")
+        self.assertEqual(item["state"], "fail")
+        self.assertEqual(item["hint"], "tun-outdated")
+        self.assertEqual(result["failures"], 1, result["checks"])
+
     def test_closed_listener_while_connected_fails(self):
         env = self.prepare(enabled=True)
         env.manager.api().configs.return_value = {"mixed-port": 0, "mode": "rule"}
