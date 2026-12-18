@@ -426,6 +426,25 @@ def stop_process():
     state.clear_pid()
 
 
+def _unit_mihomo_pid():
+    """MainPID of the active VPN unit when it runs this plugin's mihomo.
+
+    The service runs as the login user with ambient capabilities, which makes
+    it non-dumpable: even its owner gets EACCES reading /proc/<pid>/exe. The
+    unit's MainPID comes from systemd and its command line stays readable, so
+    verify the command line instead of relying on the executable link.
+    """
+    facts = unit_facts()
+    if not facts.get("active"):
+        return 0
+    pid = facts.get("pid") or 0
+    if not pid or not _process_alive(pid):
+        return 0
+    if _looks_like_mihomo(_cmdline(pid)):
+        return pid
+    return 0
+
+
 def reload_config():
     api_obj = api()
     try:
@@ -436,8 +455,8 @@ def reload_config():
         # would only reload the same file again and hide the real error.
         if exc.status:
             raise
-        pid = unit_pid() if unit_active() else state.pid()
-        if pid and _pid_is_mihomo(pid):
+        pid = process_pid()
+        if pid:
             _kill_process(pid, signal.SIGHUP)
         else:
             raise
@@ -446,8 +465,8 @@ def reload_config():
 
 
 def process_pid():
-    pid = unit_pid()
-    if pid and _pid_is_mihomo(pid):
+    pid = _unit_mihomo_pid()
+    if pid:
         return pid
     pid = state.pid()
     return pid if _pid_is_mihomo(pid) else 0

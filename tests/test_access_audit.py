@@ -2,6 +2,7 @@ import io
 import os
 import pwd
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -30,6 +31,53 @@ class ProcessIdentityAuditTests(IsolatedCase):
             # This test process can forge argv[0] in a command line, but its
             # /proc/<pid>/exe is Python, not mihomo.
             self.assertFalse(manager._looks_like_mihomo(args, pid=os.getpid()))
+
+    def test_service_pid_is_resolved_when_proc_exe_is_unreadable(self):
+        runtime = str(paths.runtime_dir())
+        args = [manager.UNIT_CORE, "-d", runtime]
+        facts = {"active": True, "enabled": True, "pid": 4321}
+        with mock.patch.object(manager, "unit_facts", return_value=facts), \
+                mock.patch.object(manager, "_process_alive", return_value=True), \
+                mock.patch.object(manager, "_cmdline", return_value=args), \
+                mock.patch.object(manager, "_pid_is_mihomo", return_value=False):
+            self.assertEqual(manager.process_pid(), 4321)
+
+    def test_capability_check_accepts_a_non_dumpable_service_pid(self):
+        runtime = str(paths.runtime_dir())
+        args = [manager.UNIT_CORE, "-d", runtime]
+        facts = {"active": True, "enabled": True, "pid": 4321}
+        with mock.patch.object(manager, "unit_facts", return_value=facts), \
+                mock.patch.object(manager, "_process_alive", return_value=True), \
+                mock.patch.object(manager, "_cmdline", return_value=args), \
+                mock.patch.object(manager, "_pid_is_mihomo", return_value=False), \
+                mock.patch.object(Path, "read_text", return_value="CapEff:\t0000000000003000\n"):
+            self.assertTrue(manager.cap_effective())
+
+    def test_inactive_or_foreign_service_pid_is_not_the_core(self):
+        runtime = str(paths.runtime_dir())
+        args = [manager.UNIT_CORE, "-d", runtime]
+        with mock.patch.object(manager, "unit_facts", return_value={
+            "active": False, "enabled": True, "pid": 4321,
+        }), mock.patch.object(manager, "_process_alive", return_value=True), \
+                mock.patch.object(manager, "_cmdline", return_value=args):
+            self.assertEqual(manager.process_pid(), 0)
+        with mock.patch.object(manager, "unit_facts", return_value={
+            "active": True, "enabled": True, "pid": 4321,
+        }), mock.patch.object(manager, "_process_alive", return_value=True), \
+                mock.patch.object(manager, "_cmdline", return_value=[
+                    "/tmp/not-mihomo", "-d", runtime,
+                ]):
+            self.assertEqual(manager.process_pid(), 0)
+
+    def test_reload_signals_the_non_dumpable_service_pid(self):
+        api_obj = mock.Mock()
+        api_obj.reload.side_effect = manager.ApiError("controller unavailable")
+        with mock.patch.object(manager, "api", return_value=api_obj), \
+                mock.patch.object(manager, "process_pid", return_value=4321), \
+                mock.patch.object(manager, "_kill_process") as kill, \
+                mock.patch.object(manager, "_wait_for", return_value=True):
+            manager.reload_config()
+        kill.assert_called_once_with(4321, signal.SIGHUP)
 
     def test_start_systemd_refuses_an_outdated_unit(self):
         with mock.patch.object(manager, "unit_exists", return_value=True), \

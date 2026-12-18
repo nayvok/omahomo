@@ -6,6 +6,19 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+## 1.9.6 - 2026-12-19
+
+### Fixed
+
+- TUN can be enabled while the VPN runs as the root-installed systemd
+  service. The service has ambient capabilities and runs non-dumpable, so
+  the helper's `/proc/<pid>/exe` identity check failed with `EACCES` and
+  every TUN toggle was refused as missing `CAP_NET_ADMIN`, even though the
+  panel status reported the service ready. The helper now resolves the
+  active unit's MainPID from systemd and verifies its readable command line,
+  so TUN toggles, failed-capture rollback, diagnostics and config-reload
+  signalling work for both the service and a user-level core.
+
 ## 1.9.5 - 2026-12-18
 
 ### Security
