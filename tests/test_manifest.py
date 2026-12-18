@@ -190,7 +190,7 @@ class QmlSourceTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         for arguments in calls:
             self.assertEqual(len(arguments), 1, arguments)
-        self.assertIn('Commons.Util.shellQuote(helper) + " setup"', self.service)
+        self.assertIn('Commons.Util.shellQuote(helper) + " setup --install-core"', self.service)
         self.assertIn(
             '"bash -lc " + Commons.Util.shellQuote("omarchy pkg aur add mihomo-bin")',
             self.service,

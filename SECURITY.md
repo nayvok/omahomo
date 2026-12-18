@@ -33,6 +33,9 @@ version, and a minimal reproduction.
   only refreshed by running setup again. Plugin updates run as the user and
   never rewrite the root-owned unit, polkit rule or core copy; setup is the
   only path that does, and it requires explicit sudo authentication.
+  `omahomo setup --install-core`, launched only by an explicit panel action or
+  terminal command, runs the standard `omarchy pkg aur add mihomo-bin` in the
+  user's terminal before setup; it adds no passwordless privilege.
 - The dependency inventory, trust boundaries and advisory feeds for mihomo,
   Quickshell, Omarchy and OS-provided tools are in
   [DEPENDENCIES.md](DEPENDENCIES.md). Omahomo bundles none of them and has no

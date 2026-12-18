@@ -246,9 +246,50 @@ class OutdatedTunUnitQmlTests(unittest.TestCase):
         self.assertIn("pendingTunEnable = true", self.service)
         self.assertIn("root.enablePendingTun()", self.service)
         self.assertIn('["capture", "set", names.join(",")]', self.service)
-        self.assertIn('root.t("vpn.installTunCore", "Install mihomo-bin")', widget)
+        self.assertIn('root.t("vpn.setupTunWithCore", "Install mihomo-bin and set up TUN")', widget)
         self.assertIn('root.t("vpn.tunCoreMissingHint"', widget)
         self.assertIn("&& !vpn.tunReady && root.tunRequested", widget)
+        self.assertIn('Commons.Util.shellQuote(helper) + " setup --install-core"', self.service)
+
+    def test_setup_card_uses_one_action_and_shows_progress(self):
+        widget = (ROOT / "BarWidget.qml").read_text()
+        card = widget.split("visible: root.showTunSetup", 1)[1].split(
+            "// ---------- Statistics ----------", 1
+        )[0]
+        self.assertIn("onClicked: if (root.vpn) root.vpn.openSetup()", card)
+        self.assertIn('root.t("vpn.settingUpTun", "Setting up TUN…")', card)
+        self.assertIn('root.t("vpn.tunSetupRunningHint"', card)
+        self.assertNotIn("installCore", card)
+        self.assertNotIn("installingCore", card)
+        setup_action = widget.split('} else if (key === "main-setup") {', 1)[1].split(
+            "}", 1
+        )[0]
+        self.assertIn("root.vpn.openSetup()", setup_action)
+        self.assertNotIn("installCore", setup_action)
+
+    def test_tun_auto_enable_waits_for_caps_and_keeps_intent(self):
+        self.assertIn("readonly property bool tunCaps: !!core.tun_caps", self.service)
+        self.assertIn("onTunCapsChanged: root.enablePendingTun()", self.service)
+        self.assertIn("if (desired && !tunCaps) return", self.service)
+        self.assertIn("if (captureLayers && captureLayers.tun === true)", self.service)
+        self.assertIn("pendingTunAction = true", self.service)
+        self.assertIn("root.settlePendingTunAction(", self.service)
+        self.assertIn("if (setupLaunching) setupWatchdog.restart()", self.service)
+
+    def test_runtime_tun_errors_are_not_hidden_as_resolved(self):
+        localized = self.service.split("function localizedError(", 1)[1].split(
+            "// A persisted error", 1
+        )[0]
+        resolved = self.service.split("function errorIsResolved(", 1)[1].split(
+            "// Describe an error", 1
+        )[0]
+        describe = self.service.split("function describeError(", 1)[1]
+        self.assertIn('value.indexOf("TUN could not be enabled")', localized)
+        self.assertIn('"vpn.tunEnableFailed"', localized)
+        self.assertNotIn('value.indexOf("TUN") !== -1', resolved)
+        self.assertIn('value.indexOf("TUN needs CAP_NET_ADMIN")', resolved)
+        self.assertIn('info("diagnostics", "vpn.doctor"', describe)
+        self.assertIn('"vpn.errorTunRuntimeHint"', describe)
 
     def test_outdated_unit_alone_does_not_show_the_setup_card(self):
         widget = (ROOT / "BarWidget.qml").read_text()

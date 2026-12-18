@@ -56,13 +56,14 @@ Plugin id: `io.github.nayvok.omahomo`. Built for **Omarchy 4.5 / 4.6+** and
   `/usr/local/lib/omahomo/mihomo`, so the service never executes a user-writable
   file. Rerun **Set up TUN** after updating mihomo or after upgrading from an
   older service setup (when the panel hides the button, run
-  `~/.config/omarchy/plugins/io.github.nayvok.omahomo/bin/omahomo setup`).
+  `~/.config/omarchy/plugins/io.github.nayvok.omahomo/bin/omahomo setup`, or
+  `setup --install-core` when `mihomo-bin` is not installed).
   SOCKS5 and the desktop proxy work without it. If no package-owned core is
-  available, the panel offers **Install mihomo-bin** before setup. Removing
-  `mihomo-bin` after a current service is set up does not remove the unit or
-  its root-owned copy, so that service keeps running from
-  `/usr/local/lib/omahomo/mihomo`; creating or refreshing it again still
-  needs a package-owned core.
+  available, **Set up TUN** installs `mihomo-bin` in the same terminal step
+  before configuring the service. Removing `mihomo-bin` after a current
+  service is set up does not remove the unit or its root-owned copy, so that
+  service keeps running from `/usr/local/lib/omahomo/mihomo`; creating or
+  refreshing it again still needs a package-owned core.
 
 ## Install
 
@@ -85,10 +86,11 @@ Click the shield in the bar. If it is missing, see
    mihomo process starts.
 3. **Set up TUN** if you want transparent capture. Turn TUN on in the mode
    row; if the system service is not configured yet, a **Set up TUN** button
-   appears (or **Install mihomo-bin** first when only a user-local core is
-   installed). The setup asks for your administrator password once, and TUN
-   is turned on automatically when the setup finishes if you requested it.
-   SOCKS5 and the system proxy work without it.
+   appears (or **Install mihomo-bin and set up TUN** when only a user-local
+   core is installed). One click opens one terminal step that installs
+   `mihomo-bin` if needed, then asks for your administrator password to write
+   `omarchy-vpn.service`. TUN is turned on automatically when setup finishes
+   if you requested it. SOCKS5 and the system proxy work without it.
 4. **Point apps at the tunnel.** In SOCKS5 mode, apps that do not use the
    desktop proxy use `127.0.0.1:7890`, configurable in Settings. TUN needs no
    per-app configuration.
@@ -438,9 +440,10 @@ reopen the panel.
 
 **“TUN access is not configured”.** Use **Set up TUN** in the panel; it asks
 for your administrator password, writes `omarchy-vpn.service` and starts it.
-If only a user-local mihomo is installed, the panel offers **Install
-mihomo-bin** first; you can also run
-`omarchy pkg aur add mihomo-bin`: setup prefers `/usr/bin/mihomo` and
+If only a user-local mihomo is installed, the same button reads **Install
+mihomo-bin and set up TUN** and installs `mihomo-bin` in that terminal step
+before setup; you can also run `omarchy pkg aur add mihomo-bin` yourself.
+Setup prefers `/usr/bin/mihomo` and
 `/usr/local/bin/mihomo` over `PATH`, and refuses a core that is not owned by
 root, writable by group or others, or inside a directory that is not locked
 down by root. A user-local mihomo in `~/.local/bin` is fine for SOCKS5 and the
@@ -450,7 +453,8 @@ ready. If the service does not start, run `systemctl status omarchy-vpn` and
 
 **“The TUN service needs to be set up again”.** The installed
 `omarchy-vpn.service` was created by an older release. Run **Set up TUN** (or
-`~/.config/omarchy/plugins/io.github.nayvok.omahomo/bin/omahomo setup`) once;
+`~/.config/omarchy/plugins/io.github.nayvok.omahomo/bin/omahomo setup --install-core`)
+once;
 TUN is disabled until setup replaces the outdated unit. An active outdated
 unit also blocks reconnecting (including autoconnect) until it is replaced.
 
@@ -489,7 +493,8 @@ carries `CAP_NET_BIND_SERVICE`. After updating from a release that created such
 a unit, the setup card appears when you request TUN (or when TUN is already
 part of the capture), and Diagnostics flags the unit until you run
 **Set up TUN** again (or
-`~/.config/omarchy/plugins/io.github.nayvok.omahomo/bin/omahomo setup`) once.
+`~/.config/omarchy/plugins/io.github.nayvok.omahomo/bin/omahomo setup --install-core`)
+once.
 While that outdated unit is installed, TUN is not treated as ready even if its
 old service is still running, the helper refuses to enable TUN through it, and
 connecting through an active outdated unit fails with the same message until

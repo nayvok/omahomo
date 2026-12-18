@@ -6,6 +6,26 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+## 1.9.4 - 2026-12-18
+
+### Fixed
+
+- **Set up TUN** is now one terminal step. When no package-owned core is
+  available, the card offers **Install mihomo-bin and set up TUN**;
+  `omahomo setup --install-core` installs `mihomo-bin` through
+  `omarchy pkg aur add` before running the service setup, and the card shows
+  **Setting up TUN…** while it runs instead of asking for a second click.
+  Plain `omahomo setup` keeps its previous behaviour and never installs
+  packages without `--install-core`.
+- After setup, TUN turns on only once the service is ready with the required
+  capabilities. The requested TUN enable is kept through setup, retried when
+  capabilities appear, and cleared without a stale retry when setup is
+  cancelled or the capture action fails.
+- Runtime TUN enable failures are no longer hidden as resolved or mapped back
+  to **Set up TUN** when the service is already configured; they stay visible
+  with a Diagnostics action. The service-copy fallback from 1.9.3 is
+  unchanged.
+
 ## 1.9.3 - 2026-12-18
 
 ### Fixed

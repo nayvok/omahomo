@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import select
+import subprocess
 import sys
 import traceback
 from pathlib import Path
@@ -203,6 +204,11 @@ def main(argv=None):
 
     setup_parser = sub.add_parser("setup")
     setup_parser.add_argument("--uninstall", action="store_true")
+    setup_parser.add_argument(
+        "--install-core",
+        action="store_true",
+        help="install mihomo-bin first if no package-owned core is available",
+    )
 
     args = parser.parse_args(argv)
     if not args.command:
@@ -412,6 +418,34 @@ def main(argv=None):
                 # plugin directory disappears; prepare() would rewrite config.
                 argv.append("--uninstall")
             else:
+                if args.install_core and not manager.tun_core_bin():
+                    print("Omahomo: installing mihomo-bin from the AUR…", flush=True)
+                    try:
+                        installed = subprocess.run(
+                            ["omarchy", "pkg", "aur", "add", "mihomo-bin"],
+                            check=False,
+                        )
+                    except OSError as exc:
+                        print(
+                            "Omahomo: could not run `omarchy pkg aur add mihomo-bin`: %s" % exc,
+                            file=sys.stderr,
+                        )
+                        return 1
+                    if installed.returncode != 0:
+                        print(
+                            "Omahomo: mihomo-bin was not installed; setup stopped.\n"
+                            "Run `omarchy pkg aur add mihomo-bin` manually and try again.",
+                            file=sys.stderr,
+                        )
+                        return 1
+                    if not manager.tun_core_bin():
+                        print(
+                            "Omahomo: mihomo-bin was installed, but no root-owned mihomo\n"
+                            "was found at /usr/bin/mihomo or /usr/local/bin/mihomo.\n"
+                            "Check `command -v mihomo` and try setup again.",
+                            file=sys.stderr,
+                        )
+                        return 1
                 commands.prepare()
             os.execv(str(script), argv)
         else:

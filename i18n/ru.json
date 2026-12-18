@@ -346,8 +346,11 @@
   "vpn.errorTunHint": "Для TUN нужна разовая настройка системы. Omahomo попросит пароль.",
   "vpn.tunOutdated": "Службу TUN нужно настроить заново",
   "vpn.tunOutdatedHint": "Установленная служба TUN относится к старой версии. Запусти «Настроить TUN» ещё раз — Omahomo попросит пароль.",
-  "vpn.installTunCore": "Установить mihomo-bin",
-  "vpn.tunCoreMissingHint": "Для TUN нужен mihomo-bin из пакетного менеджера. Установи его, затем запусти «Настроить TUN».",
+  "vpn.setupTunWithCore": "Установить mihomo-bin и настроить TUN",
+  "vpn.tunCoreMissingHint": "Для TUN нужен mihomo-bin из пакетного менеджера. «Настроить TUN» установит его и настроит службу; понадобится пароль.",
+  "vpn.tunSetupRunningHint": "Заверши установку в терминале и введи пароль. TUN включится автоматически, когда служба будет готова.",
+  "vpn.tunEnableFailed": "Не удалось включить TUN",
+  "vpn.errorTunRuntimeHint": "Служба TUN настроена, но включить TUN не удалось. Открой диагностику или попробуй выбрать TUN ещё раз.",
   "vpn.errorInstallHint": "Omahomo установит mihomo из AUR в отдельном терминале.",
   "vpn.errorConnectHint": "Подключитесь снова, чтобы запустить ядро с текущими настройками.",
   "vpn.errorRefreshHint": "Проверьте ссылку подписки и сеть, затем обновите профиль.",
@@ -364,5 +367,5 @@
   "vpn.hintClearSystemProxy": "Подключитесь и отключитесь один раз, чтобы сбросить системный прокси.",
   "vpn.installingCore": "Установка…",
   "vpn.routingYamlTitle": "MIHOMO YAML",
-  "vpn.settingUpTun": "Настройка…"
+  "vpn.settingUpTun": "Настраиваем TUN…"
 }

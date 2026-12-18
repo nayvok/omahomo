@@ -534,10 +534,7 @@ Panel {
     } else if (key === "main-add") {
       root.openAddPage(true)
     } else if (key === "main-setup") {
-      if (root.vpn && !root.vpn.setupLaunching && !root.vpn.busy) {
-        if (!root.vpn.tunCoreReady) root.vpn.installCore()
-        else root.vpn.openSetup()
-      }
+      if (root.vpn && !root.vpn.setupLaunching && !root.vpn.busy) root.vpn.openSetup()
     }
   }
 
@@ -3208,19 +3205,17 @@ Panel {
             Button {
               id: mainSetup
               width: parent.width
-              text: root.vpn && root.vpn.installingCore
-                ? root.t("vpn.installingCore", "Installing…")
+              text: root.vpn && root.vpn.setupLaunching
+                ? root.t("vpn.settingUpTun", "Setting up TUN…")
                 : (root.vpn && !root.vpn.tunCoreReady
-                  ? root.t("vpn.installTunCore", "Install mihomo-bin")
-                  : (root.vpn && root.vpn.setupLaunching
-                    ? root.t("vpn.settingUpTun", "Setting up…")
-                    : root.t("vpn.setupTun", "Set up TUN")))
+                  ? root.t("vpn.setupTunWithCore", "Install mihomo-bin and set up TUN")
+                  : root.t("vpn.setupTun", "Set up TUN"))
               iconText: "󰒘"
               foreground: root.foreground
               fontFamily: root.fontFamily
               bordered: true
               verticalPadding: Style.space(9)
-              enabled: !(root.vpn && (root.vpn.setupLaunching || root.vpn.installingCore || root.vpn.busy))
+              enabled: !(root.vpn && (root.vpn.setupLaunching || root.vpn.busy))
               opacity: enabled ? 1 : 0.55
               hasCursor: root.cursorActive && root.focusSection === 4
                 && root.actionIndex === root.mainActionIndex("main-setup")
@@ -3232,22 +3227,20 @@ Panel {
                 }
               }
               onHasCursorChanged: if (hasCursor) root.ensurePageCursorVisible(mainSetup)
-              onClicked: {
-                if (!root.vpn) return
-                if (!root.vpn.tunCoreReady) root.vpn.installCore()
-                else root.vpn.openSetup()
-              }
+              onClicked: if (root.vpn) root.vpn.openSetup()
               CursorRing { active: mainSetup.hasCursor }
             }
 
             Text {
               width: parent.width
               textFormat: Text.PlainText
-              text: root.vpn && !root.vpn.tunCoreReady
-                ? root.t("vpn.tunCoreMissingHint", "TUN needs mihomo-bin from the package manager. Install it, then run Set up TUN.")
-                : (root.vpn && root.vpn.tunOutdated
-                  ? root.t("vpn.tunOutdatedHint", "The installed TUN service is from an older version. Run Set up TUN again; Omahomo asks for your password.")
-                  : root.t("vpn.tunSetupHint", "TUN needs a one-time system setup. SOCKS and the system proxy work without it."))
+              text: root.vpn && root.vpn.setupLaunching
+                ? root.t("vpn.tunSetupRunningHint", "Finish setup in the terminal and enter your password. TUN turns on automatically when the service is ready.")
+                : (root.vpn && !root.vpn.tunCoreReady
+                  ? root.t("vpn.tunCoreMissingHint", "TUN needs mihomo-bin from the package manager. Set up TUN installs it and configures the service; Omahomo asks for your password.")
+                  : (root.vpn && root.vpn.tunOutdated
+                    ? root.t("vpn.tunOutdatedHint", "The installed TUN service is from an older version. Run Set up TUN again; Omahomo asks for your password.")
+                    : root.t("vpn.tunSetupHint", "TUN needs a one-time system setup. SOCKS and the system proxy work without it.")))
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption

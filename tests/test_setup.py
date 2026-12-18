@@ -1,3 +1,7 @@
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
 import os
 import pwd
 import shutil
@@ -5,11 +9,94 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class TunSetupTests(unittest.TestCase):
+    def _load_cli(self):
+        loader = importlib.machinery.SourceFileLoader(
+            "omahomo_cli_setup_test", str(ROOT / "bin" / "omahomo")
+        )
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        return module
+
+    def test_setup_install_core_installs_package_before_service_setup(self):
+        proc = mock.Mock(returncode=0)
+        cli = self._load_cli()
+        out = io.StringIO()
+        with mock.patch.object(cli.manager, "tun_core_bin", side_effect=[False, True]) as core, \
+                mock.patch.object(cli.subprocess, "run", return_value=proc) as install, \
+                mock.patch.object(cli.commands, "prepare") as prepare, \
+                mock.patch.object(cli.os, "execv", side_effect=SystemExit(0)) as execv, \
+                contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit):
+                cli.main(["setup", "--install-core"])
+        self.assertEqual(core.call_count, 2)
+        install.assert_called_once_with(["omarchy", "pkg", "aur", "add", "mihomo-bin"], check=False)
+        prepare.assert_called_once_with()
+        execv.assert_called_once_with(
+            str(ROOT / "bin" / "setup-system"),
+            [str(ROOT / "bin" / "setup-system")],
+        )
+        self.assertIn("installing mihomo-bin", out.getvalue())
+
+    def test_setup_install_core_skips_install_when_core_exists(self):
+        cli = self._load_cli()
+        with mock.patch.object(cli.manager, "tun_core_bin", return_value=True) as core, \
+                mock.patch.object(cli.subprocess, "run") as install, \
+                mock.patch.object(cli.commands, "prepare") as prepare, \
+                mock.patch.object(cli.os, "execv", side_effect=SystemExit(0)) as execv:
+            with self.assertRaises(SystemExit):
+                cli.main(["setup", "--install-core"])
+        core.assert_called_once_with()
+        install.assert_not_called()
+        prepare.assert_called_once_with()
+        execv.assert_called_once()
+
+    def test_setup_install_core_stops_when_install_fails(self):
+        cli = self._load_cli()
+        err = io.StringIO()
+        with mock.patch.object(cli.manager, "tun_core_bin", return_value=False), \
+                mock.patch.object(cli.subprocess, "run", return_value=mock.Mock(returncode=1)), \
+                mock.patch.object(cli.commands, "prepare") as prepare, \
+                mock.patch.object(cli.os, "execv") as execv, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = cli.main(["setup", "--install-core"])
+        self.assertEqual(code, 1)
+        prepare.assert_not_called()
+        execv.assert_not_called()
+        self.assertIn("mihomo-bin was not installed", err.getvalue())
+
+    def test_setup_install_core_stops_when_installed_core_is_not_usable(self):
+        cli = self._load_cli()
+        err = io.StringIO()
+        with mock.patch.object(cli.manager, "tun_core_bin", side_effect=[False, False]), \
+                mock.patch.object(cli.subprocess, "run", return_value=mock.Mock(returncode=0)), \
+                mock.patch.object(cli.commands, "prepare") as prepare, \
+                mock.patch.object(cli.os, "execv") as execv, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = cli.main(["setup", "--install-core"])
+        self.assertEqual(code, 1)
+        prepare.assert_not_called()
+        execv.assert_not_called()
+        self.assertIn("no root-owned mihomo", err.getvalue())
+
+    def test_plain_setup_does_not_install_packages(self):
+        cli = self._load_cli()
+        with mock.patch.object(cli.manager, "tun_core_bin", return_value=False), \
+                mock.patch.object(cli.subprocess, "run") as install, \
+                mock.patch.object(cli.commands, "prepare") as prepare, \
+                mock.patch.object(cli.os, "execv", side_effect=SystemExit(0)) as execv:
+            with self.assertRaises(SystemExit):
+                cli.main(["setup"])
+        install.assert_not_called()
+        prepare.assert_called_once_with()
+        execv.assert_called_once()
+
     def test_service_runs_a_root_owned_core_only(self):
         text = (ROOT / "bin" / "setup-system").read_text()
         self.assertIn('CORE_BIN="$CORE_DIR/mihomo"', text)

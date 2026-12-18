@@ -66,6 +66,7 @@ Item {
   property bool installingCore: false
   property bool setupLaunching: false
   property bool pendingTunEnable: false
+  property bool pendingTunAction: false
   onInstalledChanged: {
     if (installed) {
       installingCore = false
@@ -76,9 +77,11 @@ Item {
     if (tunCoreReady) {
       installingCore = false
       installWatchdog.stop()
+      if (setupLaunching) setupWatchdog.restart()
       if (tunSetupPrompt || pendingTunEnable) tunSetupPromptTimer.restart()
     }
   }
+  onTunCapsChanged: root.enablePendingTun()
   onTunReadyChanged: {
     if (tunReady) {
       tunSetupPrompt = false
@@ -105,6 +108,7 @@ Item {
   // service is installed and enabled, but never through an outdated unit.
   readonly property bool tunOutdated: core.unit_outdated === true
   readonly property bool tunCoreReady: !!core.tun_core
+  readonly property bool tunCaps: !!core.tun_caps
   readonly property bool tunReady: !root.tunOutdated && (!!core.tun_caps || !!core.unit_enabled)
   readonly property bool tunIface: !!core.tun_iface
   readonly property string selected: String(connection.selected || settingsState.last_node || "AUTO")
@@ -201,7 +205,8 @@ Item {
     if (value.indexOf("mihomo did not reload") !== -1) return t("vpn.coreRejected", "mihomo rejected the configuration")
     if (value.indexOf("command failed") !== -1) return t("vpn.actionFailed", "Action failed")
     if (value.indexOf("service is outdated") !== -1) return t("vpn.tunOutdated", "The TUN service needs to be set up again")
-    if (value.indexOf("TUN needs CAP_NET_ADMIN") !== -1 || value.indexOf("TUN could not be enabled") !== -1 || value.indexOf("TUN interface did not appear") !== -1) return t("vpn.tunNotReady", "TUN access is not configured")
+    if (value.indexOf("TUN needs CAP_NET_ADMIN") !== -1) return t("vpn.tunNotReady", "TUN access is not configured")
+    if (value.indexOf("TUN could not be enabled") !== -1 || value.indexOf("TUN interface did not appear") !== -1) return t("vpn.tunEnableFailed", "Could not enable TUN")
     if (value.indexOf("mihomo is not installed") !== -1) return t("vpn.coreMissing", "mihomo not installed")
     if (value.indexOf("mihomo is not running") !== -1) return t("vpn.coreNotRunning", "mihomo is not running")
     if (value.indexOf("mihomo rejected") !== -1) return t("vpn.coreRejected", "mihomo rejected the configuration")
@@ -259,7 +264,8 @@ Item {
     if (value.indexOf("mihomo is not running") !== -1) return root.running
     if (value.indexOf("controller unavailable") !== -1) return root.running
     if (value.indexOf("no profiles") !== -1 || value.indexOf("no subscriptions") !== -1) return root.hasProfiles
-    if (value.indexOf("TUN") !== -1) {
+    if (value.indexOf("service is outdated") !== -1
+        || value.indexOf("TUN needs CAP_NET_ADMIN") !== -1) {
       return root.tunReady && (!root.captureLayers.tun || root.tunIface)
     }
     return false
@@ -288,9 +294,16 @@ Item {
         "The installed TUN service is from an older version. Run Set up TUN again; Omahomo asks for your password.")
     }
     if (value.indexOf("TUN needs CAP_NET_ADMIN") !== -1
-        || value.indexOf("TUN could not be enabled") !== -1
-        || value.indexOf("TUN interface did not appear") !== -1
         || value === t("vpn.tunNotReady", "TUN access is not configured")) {
+      return info("setup", "vpn.setupTun", "Set up TUN", "vpn.errorTunHint",
+        "TUN needs a one-time system setup. Omahomo asks for your password.")
+    }
+    if (value.indexOf("TUN could not be enabled") !== -1
+        || value.indexOf("TUN interface did not appear") !== -1) {
+      if (root.tunReady) {
+        return info("diagnostics", "vpn.doctor", "Run diagnostics", "vpn.errorTunRuntimeHint",
+          "The TUN service is set up, but enabling TUN failed. Run diagnostics or try choosing TUN again.")
+      }
       return info("setup", "vpn.setupTun", "Set up TUN", "vpn.errorTunHint",
         "TUN needs a one-time system setup. Omahomo asks for your password.")
     }
@@ -846,6 +859,7 @@ Item {
     interval: 3000
     onTriggered: {
       if (!root.busy) return
+      root.settlePendingTunAction(false)
       root.busy = false
       root.testing = false
       root.subscribing = false
@@ -879,6 +893,7 @@ Item {
       root.actionAborted = false
       actionCleanupTimer.stop()
       if (aborted) {
+        root.settlePendingTunAction(false)
         root.busy = false
         root.testing = false
         root.subscribing = false
@@ -934,6 +949,8 @@ Item {
         root.errorLocal = true
         root.errorAt = Math.floor(Date.now() / 1000)
       }
+      root.settlePendingTunAction(exitCode === 0 && payload && typeof payload === "object"
+        && payload.ok !== false)
       // Apply first, then release busy/pending so the UI never shows a
       // half-applied state between the two.
       var wasRouting = root.actionName === "routing" || root.actionName === "setting"
@@ -1063,10 +1080,25 @@ Item {
 
   function enablePendingTun() {
     if (!pendingTunEnable || busy || !tunReady) return
+    if (desired && !tunCaps) return
+    if (captureLayers && captureLayers.tun === true) {
+      pendingTunEnable = false
+      return
+    }
     pendingTunEnable = false
+    pendingTunAction = true
     var layers = layersFrom(captureLayers)
     layers.tun = true
-    if (!applyCaptureLayers(layers)) pendingTunEnable = true
+    if (!applyCaptureLayers(layers)) {
+      pendingTunAction = false
+      pendingTunEnable = true
+    }
+  }
+
+  function settlePendingTunAction(success) {
+    if (!pendingTunAction) return
+    pendingTunAction = false
+    if (!success) pendingTunEnable = false
   }
 
   function toggleCapture(layer) {
@@ -1382,15 +1414,11 @@ Item {
 
   function openSetup() {
     if (setupLaunching || busy) return
-    if (!tunCoreReady) {
-      installCore()
-      return
-    }
     if ((captureLayers && captureLayers.tun === true) || tunSetupPrompt) pendingTunEnable = true
     setupLaunching = true
     setupWatchdog.restart()
     tunSetupPromptTimer.restart()
-    root.launchInTerminal(Commons.Util.shellQuote(helper) + " setup")
+    root.launchInTerminal(Commons.Util.shellQuote(helper) + " setup --install-core")
   }
 
   Timer {

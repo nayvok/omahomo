@@ -344,8 +344,11 @@
   "vpn.errorTunHint": "TUN needs a one-time system setup. Omahomo asks for your password.",
   "vpn.tunOutdated": "The TUN service needs to be set up again",
   "vpn.tunOutdatedHint": "The installed TUN service is from an older version. Run Set up TUN again; Omahomo asks for your password.",
-  "vpn.installTunCore": "Install mihomo-bin",
-  "vpn.tunCoreMissingHint": "TUN needs mihomo-bin from the package manager. Install it, then run Set up TUN.",
+  "vpn.setupTunWithCore": "Install mihomo-bin and set up TUN",
+  "vpn.tunCoreMissingHint": "TUN needs mihomo-bin from the package manager. Set up TUN installs it and configures the service; Omahomo asks for your password.",
+  "vpn.tunSetupRunningHint": "Finish setup in the terminal and enter your password. TUN turns on automatically when the service is ready.",
+  "vpn.tunEnableFailed": "Could not enable TUN",
+  "vpn.errorTunRuntimeHint": "The TUN service is set up, but enabling TUN failed. Run diagnostics or try choosing TUN again.",
   "vpn.errorInstallHint": "Omahomo installs mihomo from the AUR in a terminal window.",
   "vpn.errorConnectHint": "Connect again to start the core with the current settings.",
   "vpn.errorRefreshHint": "Check the subscription link and your network, then refresh the profile.",
@@ -362,5 +365,5 @@
   "vpn.hintClearSystemProxy": "Reconnect and disconnect once to clear the system proxy.",
   "vpn.installingCore": "Installing…",
   "vpn.routingYamlTitle": "MIHOMO YAML",
-  "vpn.settingUpTun": "Setting up…"
+  "vpn.settingUpTun": "Setting up TUN…"
 }
