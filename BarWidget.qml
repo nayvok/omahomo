@@ -418,7 +418,7 @@ Panel {
   readonly property bool tunRequested: !!vpn
     && ((vpn.captureLayers && vpn.captureLayers.tun === true) || vpn.tunSetupPrompt === true)
   readonly property bool showTunSetup: !!vpn && vpn.statusReady && vpn.installed && vpn.hasProfiles
-    && !vpn.tunReady && (root.tunRequested || vpn.tunOutdated)
+    && !vpn.tunReady && root.tunRequested
   readonly property bool showServers: !!vpn && !!vpn.profile
   readonly property string usageLine: {
     if (!vpn || !vpn.profile) return ""

@@ -58,7 +58,11 @@ Plugin id: `io.github.nayvok.omahomo`. Built for **Omarchy 4.5 / 4.6+** and
   older service setup (when the panel hides the button, run
   `~/.config/omarchy/plugins/io.github.nayvok.omahomo/bin/omahomo setup`).
   SOCKS5 and the desktop proxy work without it. If no package-owned core is
-  available, the panel offers **Install mihomo-bin** before setup.
+  available, the panel offers **Install mihomo-bin** before setup. Removing
+  `mihomo-bin` after a current service is set up does not remove the unit or
+  its root-owned copy, so that service keeps running from
+  `/usr/local/lib/omahomo/mihomo`; creating or refreshing it again still
+  needs a package-owned core.
 
 ## Install
 
@@ -482,8 +486,9 @@ omarchy plugin update io.github.nayvok.omahomo
 A TUN unit is treated as outdated when it runs the user-writable core, keeps
 the post-start script, lacks `NoNewPrivileges=true` or `UMask=0077`, or still
 carries `CAP_NET_BIND_SERVICE`. After updating from a release that created such
-a unit, the panel shows the setup card and Diagnostics flags the unit until you
-run **Set up TUN** again (or
+a unit, the setup card appears when you request TUN (or when TUN is already
+part of the capture), and Diagnostics flags the unit until you run
+**Set up TUN** again (or
 `~/.config/omarchy/plugins/io.github.nayvok.omahomo/bin/omahomo setup`) once.
 While that outdated unit is installed, TUN is not treated as ready even if its
 old service is still running, the helper refuses to enable TUN through it, and
@@ -492,6 +497,13 @@ setup replaces it. Setup installs the root-owned-core version. If you used TUN
 from any release before 1.9.1, run **Set up TUN** once after updating to install
 the narrowed start-only polkit rule and recheck the core path. After updating
 mihomo, rerun setup as well so the root-owned copy is refreshed.
+
+`omarchy plugin update` only replaces plugin files owned by your user. The
+service unit, its polkit rule and the root-owned core are never rewritten by a
+plugin update: Omahomo adds no passwordless root or auto-elevation, so setup
+stays an explicit terminal action that asks for your administrator password
+once. That is why a unit changed by a security release is detected and
+offered for setup again.
 
 To remove the plugin and everything it created:
 

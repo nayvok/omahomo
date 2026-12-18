@@ -136,6 +136,7 @@ class FakeEnvironment:
         self.manager.api.return_value = self.api
         self.manager.controller_up.return_value = bool(controller)
         self.manager.mihomo_bin.return_value = "/bin/true"
+        self.manager.service_core_bin.return_value = ""
         self.manager.tun_core_bin.return_value = ""
         self.manager.cap_effective.return_value = bool(cap)
         self.manager.tun_iface.return_value = bool(tun_iface)

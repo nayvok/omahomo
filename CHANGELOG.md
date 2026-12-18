@@ -6,6 +6,23 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+## 1.9.3 - 2026-12-18
+
+### Fixed
+
+- An outdated TUN service unit no longer opens the setup or `mihomo-bin`
+  install card on the main panel while SOCKS5 or the system proxy is working.
+  The card appears only when TUN is requested or already part of the capture;
+  Diagnostics still flags the outdated unit and the helper still refuses TUN
+  through it.
+- The root-owned core of a current TUN service at
+  `/usr/local/lib/omahomo/mihomo` is recognized when `mihomo-bin` has been
+  removed. Status, config validation and Diagnostics keep working with the
+  service copy instead of reporting mihomo missing; creating or refreshing
+  the service still requires a package-owned core (`core.tun_core` stays
+  false without one). The helper never runs the service copy as a user-level
+  process.
+
 ## 1.9.2 - 2026-12-16
 
 ### Security

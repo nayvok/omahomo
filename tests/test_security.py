@@ -248,7 +248,15 @@ class OutdatedTunUnitQmlTests(unittest.TestCase):
         self.assertIn('["capture", "set", names.join(",")]', self.service)
         self.assertIn('root.t("vpn.installTunCore", "Install mihomo-bin")', widget)
         self.assertIn('root.t("vpn.tunCoreMissingHint"', widget)
-        self.assertIn("root.tunRequested || vpn.tunOutdated", widget)
+        self.assertIn("&& !vpn.tunReady && root.tunRequested", widget)
+
+    def test_outdated_unit_alone_does_not_show_the_setup_card(self):
+        widget = (ROOT / "BarWidget.qml").read_text()
+        card = widget.split("readonly property bool showTunSetup:", 1)[1].split(
+            "readonly property bool showServers", 1
+        )[0]
+        self.assertIn("root.tunRequested", card)
+        self.assertNotIn("tunOutdated", card)
 
     def test_diagnostics_render_and_count_warnings(self):
         widget = (ROOT / "BarWidget.qml").read_text()

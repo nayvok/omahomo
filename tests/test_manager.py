@@ -98,6 +98,39 @@ class TunCoreTests(unittest.TestCase):
             self.assertEqual(manager.tun_core_bin(), "/opt/mihomo/mihomo")
 
 
+class ServiceCoreTests(unittest.TestCase):
+    def test_current_service_core_is_usable_without_a_package_binary(self):
+        with mock.patch.object(
+            manager, "_root_locked_binary", side_effect=lambda path: path == manager.UNIT_CORE
+        ) as locked, mock.patch.object(
+            manager, "unit_exists", return_value=True
+        ), mock.patch.object(
+            manager, "unit_outdated", return_value=False
+        ):
+            self.assertEqual(manager.service_core_bin(), manager.UNIT_CORE)
+        locked.assert_called_once_with(manager.UNIT_CORE)
+
+    def test_outdated_or_missing_service_is_not_a_core(self):
+        for exists, outdated in ((False, False), (True, True)):
+            with mock.patch.object(
+                manager, "_root_locked_binary", return_value=True
+            ), mock.patch.object(
+                manager, "unit_exists", return_value=exists
+            ), mock.patch.object(
+                manager, "unit_outdated", return_value=outdated
+            ):
+                self.assertEqual(manager.service_core_bin(), "")
+
+    def test_unlocked_service_core_is_rejected(self):
+        with mock.patch.object(
+            manager, "_root_locked_binary", return_value=False
+        ), mock.patch.object(
+            manager, "unit_exists", return_value=True
+        ) as exists:
+            self.assertEqual(manager.service_core_bin(), "")
+        exists.assert_not_called()
+
+
 NEW_UNIT = """[Service]
 User=nayvok
 UMask=0077

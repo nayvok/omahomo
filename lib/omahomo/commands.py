@@ -644,8 +644,13 @@ def _render_pair(source, st=None):
     )
 
 
+def _core_bin():
+    """A usable core: the user/package binary or the current service's copy."""
+    return manager.mihomo_bin() or manager.service_core_bin()
+
+
 def _ensure_config(source, st=None):
-    binary = manager.mihomo_bin()
+    binary = _core_bin()
     expected, check_text = _render_pair(source, st)
     try:
         current = read_private_text(paths.config_file(), 16 * 1024 * 1024)
@@ -668,7 +673,7 @@ def _ensure_ready(st):
     source = profiles.source(st, profile)
     if not source:
         raise CommandFailure("profile cache is missing; refresh the profile")
-    binary = manager.mihomo_bin()
+    binary = _core_bin()
     if not binary:
         raise CommandFailure("mihomo is not installed")
     changed = _ensure_config(source, st)
@@ -744,7 +749,7 @@ def _restore_config(text):
 
 
 def _commit_source(source, st=None):
-    binary = manager.mihomo_bin()
+    binary = _core_bin()
     if source:
         text, check_text = _render_pair(source, st)
         if binary:
@@ -919,7 +924,7 @@ def _status(st=None):
         "ok": True,
         "generated_at": int(time.time()),
         "core": {
-            "installed": bool(manager.mihomo_bin()),
+            "installed": bool(_core_bin()),
             "tun_core": _tun_core(),
             "version": core_version if api_up else "",
             "running": bool(api_up),
@@ -2676,7 +2681,7 @@ def doctor():
     controller = manager.controller_up()
     checks = []
 
-    binary = manager.mihomo_bin()
+    binary = _core_bin()
     if not binary:
         _doctor_check(checks, "mihomo", "fail", "not found", "install-core")
     else:

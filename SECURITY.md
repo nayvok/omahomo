@@ -30,7 +30,9 @@ version, and a minimal reproduction.
   replaces it. It does not grant passwordless root or a wildcard `sudoers`
   entry. The service executes the root-owned copy at
   `/usr/local/lib/omahomo/mihomo`; after a mihomo package update that copy is
-  only refreshed by running setup again.
+  only refreshed by running setup again. Plugin updates run as the user and
+  never rewrite the root-owned unit, polkit rule or core copy; setup is the
+  only path that does, and it requires explicit sudo authentication.
 - The dependency inventory, trust boundaries and advisory feeds for mihomo,
   Quickshell, Omarchy and OS-provided tools are in
   [DEPENDENCIES.md](DEPENDENCIES.md). Omahomo bundles none of them and has no

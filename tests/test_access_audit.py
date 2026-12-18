@@ -312,6 +312,24 @@ class OutdatedTunUnitAuditTests(IsolatedCase):
 
         self.assertTrue(commands.status()["core"]["tun_core"])
 
+    def test_status_keeps_a_current_service_core_when_package_is_gone(self):
+        env = FakeEnvironment(mixed_port=7890)
+        env.manager.mihomo_bin.return_value = ""
+        env.manager.service_core_bin.return_value = manager.UNIT_CORE
+        env.manager.unit_outdated.return_value = False
+        self.patch_environment(env)
+        self.write_state(modern_state())
+
+        result = commands.status()
+
+        self.assertTrue(result["core"]["installed"])
+        self.assertFalse(result["core"]["tun_core"])
+
+    def test_core_falls_back_to_the_current_service_copy(self):
+        with mock.patch.object(manager, "mihomo_bin", return_value=""), \
+                mock.patch.object(manager, "service_core_bin", return_value=manager.UNIT_CORE):
+            self.assertEqual(commands._core_bin(), manager.UNIT_CORE)
+
     def test_toggle_capture_refuses_tun_while_the_unit_is_outdated(self):
         env = self._outdated_env(tun_iface=False, cap=True)
         self.write_state(modern_state(enabled=True))

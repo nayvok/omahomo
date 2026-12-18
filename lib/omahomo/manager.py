@@ -73,6 +73,21 @@ def tun_core_bin():
     return ""
 
 
+def service_core_bin():
+    """Root-owned core used by an existing, current TUN service.
+
+    Setup copies the package core to ``UNIT_CORE`` so the service keeps
+    working if the package is later removed. Trust that copy only while the
+    installed unit exists and is current; re-running setup still needs a
+    package-owned source binary from ``tun_core_bin()``.
+    """
+    if not _root_locked_binary(UNIT_CORE):
+        return ""
+    if not unit_exists() or unit_outdated():
+        return ""
+    return UNIT_CORE
+
+
 def username():
     return os.environ.get("USER") or os.environ.get("LOGNAME") or ""
 
