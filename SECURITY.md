@@ -35,7 +35,10 @@ version, and a minimal reproduction.
   only path that does, and it requires explicit sudo authentication.
   `omahomo setup --install-core`, launched only by an explicit panel action or
   terminal command, runs the standard `omarchy pkg aur add mihomo-bin` in the
-  user's terminal before setup; it adds no passwordless privilege.
+  user's terminal before setup; it adds no passwordless privilege. An enable
+  request waiting for the service's capabilities stays bounded by the prompt
+  timeout, so a later capability change does not arm capture after the
+  request expired.
 - The dependency inventory, trust boundaries and advisory feeds for mihomo,
   Quickshell, Omarchy and OS-provided tools are in
   [DEPENDENCIES.md](DEPENDENCIES.md). Omahomo bundles none of them and has no
@@ -62,9 +65,12 @@ the host, refuses local, private, shared, link-local and other non-global
 addresses, and connects direct downloads to the validated address rather than
 resolving the name a second time. Redirect targets are checked and resolved
 before each hop. Inherited `http_proxy`/`https_proxy` settings are ignored;
-when a profile opts into the local mihomo proxy, that proxy performs the final
-CONNECT DNS lookup. A malicious provider can still serve a proxy configuration
-that routes traffic differently; only add providers you trust.
+when a profile opts into the local mihomo proxy, the validated target IP is
+sent in the CONNECT request while TLS SNI, certificate verification and the
+HTTP request Host header keep the original hostname, so the proxy does not
+resolve the subscription name independently. A malicious provider can still
+serve a proxy configuration that routes traffic differently; only add
+providers you trust.
 
 Rule-provider downloads and their redirects, and native provider proxy-group
 health-check URLs, are fetched by mihomo itself and are not checked by the

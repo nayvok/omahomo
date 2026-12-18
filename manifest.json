@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.nayvok.omahomo",
   "name": "Omahomo",
-  "version": "1.9.4",
+  "version": "1.9.5",
   "author": "nayvok",
   "license": "MIT",
   "description": "VPN client for the Omarchy bar: mihomo/Clash subscriptions, Xray share links, routing profiles and SOCKS5, system proxy or TUN capture.",

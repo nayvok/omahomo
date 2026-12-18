@@ -50,13 +50,39 @@ class _CheckedHTTPSConnection(http.client.HTTPSConnection):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._create_connection = self._create_checked_connection
+        self._pinned_tunnel_host = ""
+
+    def _tunnel(self):
+        pinned = self._pinned_tunnel_host
+        if not pinned:
+            raise SubscriptionError("subscription proxy target was not validated")
+        original_host = self._tunnel_host
+        original_headers = self._tunnel_headers
+        authority_host = "[%s]" % pinned if ":" in pinned else pinned
+        headers = {
+            key: value
+            for key, value in original_headers.items()
+            if key.lower() != "host"
+        }
+        headers["Host"] = "%s:%d" % (authority_host, self._tunnel_port)
+        self._tunnel_host = pinned
+        self._tunnel_headers = headers
+        try:
+            super()._tunnel()
+        finally:
+            self._tunnel_host = original_host
+            self._tunnel_headers = original_headers
 
     def _create_checked_connection(self, address, timeout, source_address):
         host, port = address
         if self._tunnel_host:
-            # The local proxy resolves the CONNECT target itself; validate
-            # that target before handing it to the proxy.
-            _remote_addresses(self._tunnel_host, self._tunnel_port or port)
+            # The local proxy resolves the CONNECT target itself. Validate the
+            # target here and send the proxy a checked IP address, so its own
+            # resolver cannot turn the request toward a local address. The
+            # original hostname stays in _tunnel_host for TLS SNI and certificate
+            # verification after the tunnel is open.
+            addresses = _remote_addresses(self._tunnel_host, self._tunnel_port or port)
+            self._pinned_tunnel_host = addresses[0][3][0]
             return socket.create_connection(address, timeout, source_address)
         addresses = _remote_addresses(host, port)
         last_error = None

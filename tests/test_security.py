@@ -269,12 +269,22 @@ class OutdatedTunUnitQmlTests(unittest.TestCase):
 
     def test_tun_auto_enable_waits_for_caps_and_keeps_intent(self):
         self.assertIn("readonly property bool tunCaps: !!core.tun_caps", self.service)
-        self.assertIn("onTunCapsChanged: root.enablePendingTun()", self.service)
+        self.assertIn("onTunCapsChanged: root.settleTunSetupIfReady()", self.service)
         self.assertIn("if (desired && !tunCaps) return", self.service)
         self.assertIn("if (captureLayers && captureLayers.tun === true)", self.service)
         self.assertIn("pendingTunAction = true", self.service)
         self.assertIn("root.settlePendingTunAction(", self.service)
         self.assertIn("if (setupLaunching) setupWatchdog.restart()", self.service)
+
+    def test_setup_expiry_survives_an_enabled_unit_until_capabilities_arrive(self):
+        ready = self.service.split("onTunReadyChanged:", 1)[1].split("readonly property bool running", 1)[0]
+        settle = self.service.split("function settleTunSetupIfReady(", 1)[1].split(
+            "function settlePendingTunAction", 1
+        )[0]
+        self.assertIn("if (root.settleTunSetupIfReady()) return", ready)
+        self.assertIn("if (tunSetupPrompt || pendingTunEnable) tunSetupPromptTimer.restart()", ready)
+        self.assertIn("if (!tunReady || (desired && !tunCaps)) return false", settle)
+        self.assertIn("tunSetupPromptTimer.stop()", settle)
 
     def test_runtime_tun_errors_are_not_hidden_as_resolved(self):
         localized = self.service.split("function localizedError(", 1)[1].split(

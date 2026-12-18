@@ -6,6 +6,21 @@ All notable changes to Omahomo are documented here. The format is based on
 
 ## Unreleased
 
+## 1.9.5 - 2026-12-18
+
+### Security
+
+- TUN setup no longer stops the prompt expiry when the service unit becomes
+  enabled while the active service still lacks its capabilities. The original
+  enable request stays bounded by the existing prompt timeout; once it
+  expires, a later capability change cannot enable TUN. TUN is still enabled
+  automatically as soon as the service is actually ready (or the VPN is off).
+- Proxied subscription downloads now send the proxy a destination IP that was
+  resolved and validated locally in the HTTPS CONNECT tunnel, while TLS SNI,
+  certificate verification and the request Host header keep the original
+  hostname. The local proxy no longer resolves the subscription hostname
+  independently, closing a DNS-based bypass of the local-address policy.
+
 ## 1.9.4 - 2026-12-18
 
 ### Fixed

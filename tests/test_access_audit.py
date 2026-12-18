@@ -1,3 +1,4 @@
+import io
 import os
 import pwd
 import shutil
@@ -122,6 +123,64 @@ class RotatedLogRepairTests(IsolatedCase):
 
 
 class SubscriptionHardeningTests(IsolatedCase):
+    class FakeProxySocket:
+        def __init__(self):
+            self.sent = b""
+            self.closed = False
+
+        def sendall(self, data):
+            self.sent += data
+
+        def makefile(self, *args, **kwargs):
+            return io.BytesIO(b"HTTP/1.1 200 Connection established\r\n\r\n")
+
+        def settimeout(self, timeout):
+            pass
+
+        def setsockopt(self, *args):
+            pass
+
+        def close(self):
+            self.closed = True
+
+    def test_proxy_connect_sends_a_validated_ip_and_keeps_tls_hostname(self):
+        proxy_sock = self.FakeProxySocket()
+        tls_sock = object()
+        context = mock.Mock()
+        context.wrap_socket.return_value = tls_sock
+        conn = subscription._CheckedHTTPSConnection("127.0.0.1", 8080, context=context)
+        conn.set_tunnel("rebind.example.test", 443)
+        addresses = [(socket.AF_INET, socket.SOCK_STREAM, 6, ("93.184.216.34", 443))]
+        with mock.patch.object(
+            subscription, "_remote_addresses", return_value=addresses
+        ) as resolve, mock.patch.object(
+            subscription.socket, "create_connection", return_value=proxy_sock
+        ) as create:
+            conn.connect()
+
+        resolve.assert_called_once_with("rebind.example.test", 443)
+        create.assert_called_once()
+        self.assertEqual(
+            proxy_sock.sent,
+            b"CONNECT 93.184.216.34:443 HTTP/1.1\r\nHost: 93.184.216.34:443\r\n\r\n",
+        )
+        context.wrap_socket.assert_called_once_with(
+            proxy_sock, server_hostname="rebind.example.test"
+        )
+        self.assertIs(conn.sock, tls_sock)
+        self.assertEqual(conn._tunnel_host, "rebind.example.test")
+
+    def test_proxy_connect_refuses_a_target_resolving_to_a_local_address(self):
+        local = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]
+        conn = subscription._CheckedHTTPSConnection("127.0.0.1", 8080, context=mock.Mock())
+        conn.set_tunnel("rebind.example.test", 443)
+        with mock.patch.object(
+            subscription.socket, "getaddrinfo", return_value=local
+        ), mock.patch.object(subscription.socket, "create_connection") as create:
+            with self.assertRaisesRegex(subscription.SubscriptionError, "resolves to a local address"):
+                conn.connect()
+        create.assert_not_called()
+
     def test_malformed_url_does_not_echo_the_token(self):
         with self.assertRaises(subscription.SubscriptionError) as caught:
             subscription.fetch(

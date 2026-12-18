@@ -81,15 +81,16 @@ Item {
       if (tunSetupPrompt || pendingTunEnable) tunSetupPromptTimer.restart()
     }
   }
-  onTunCapsChanged: root.enablePendingTun()
+  onTunCapsChanged: root.settleTunSetupIfReady()
   onTunReadyChanged: {
-    if (tunReady) {
-      tunSetupPrompt = false
-      setupLaunching = false
-      setupWatchdog.stop()
-      tunSetupPromptTimer.stop()
-      root.enablePendingTun()
-    }
+    if (!tunReady) return
+    setupLaunching = false
+    setupWatchdog.stop()
+    if (root.settleTunSetupIfReady()) return
+    // The unit is configured but the active service does not carry its
+    // capabilities yet. Keep the original request bounded by the prompt
+    // timer; a capability change after it expires must not enable TUN.
+    if (tunSetupPrompt || pendingTunEnable) tunSetupPromptTimer.restart()
   }
   readonly property bool running: !!core.running
   readonly property bool connected: !!(connection.enabled)
@@ -1081,6 +1082,10 @@ Item {
   function enablePendingTun() {
     if (!pendingTunEnable || busy || !tunReady) return
     if (desired && !tunCaps) return
+    tunSetupPrompt = false
+    setupLaunching = false
+    setupWatchdog.stop()
+    tunSetupPromptTimer.stop()
     if (captureLayers && captureLayers.tun === true) {
       pendingTunEnable = false
       return
@@ -1093,6 +1098,16 @@ Item {
       pendingTunAction = false
       pendingTunEnable = true
     }
+  }
+
+  function settleTunSetupIfReady() {
+    if (!tunReady || (desired && !tunCaps)) return false
+    tunSetupPrompt = false
+    setupLaunching = false
+    setupWatchdog.stop()
+    tunSetupPromptTimer.stop()
+    root.enablePendingTun()
+    return true
   }
 
   function settlePendingTunAction(success) {
